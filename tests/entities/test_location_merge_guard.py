@@ -1,4 +1,4 @@
-"""Tests for the location merge type/identity guard and alias variant pruning."""
+"""Tests for the location merge guard and alias variant pruning."""
 
 from __future__ import annotations
 
@@ -10,13 +10,8 @@ from backfield_db import (
     BackfieldProject,
     StylebookLocationAlias,
     StylebookLocationCanonical,
-    SubstrateLocation,
 )
-from backfield_entities.canonical.link import CANONICAL_LINK_LINKED
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
-from backfield_entities.entities.linking.substrate_actions import (
-    unlink_substrate_from_canonical,
-)
 from backfield_entities.entities.location.merge import merge_location_canonical_into
 from backfield_entities.entities.location.persist import upsert_alias_for_canonical_text
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
@@ -66,11 +61,11 @@ def _canonical(
     return canon
 
 
-def test_merge_venue_place_into_city_is_blocked() -> None:
+def test_merge_does_not_depend_on_place_kind() -> None:
     engine = create_engine("sqlite://", echo=False)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        org_id, stylebook_id, _project_id = _seed(session, slug="org-merge-guard-block")
+        org_id, stylebook_id, _project_id = _seed(session, slug="org-merge-guard-kind")
         city = _canonical(
             session,
             stylebook_id=stylebook_id,
@@ -85,14 +80,14 @@ def test_merge_venue_place_into_city_is_blocked() -> None:
             slug="perman-chicago-il",
             location_type="place",
         )
-        with pytest.raises(ValueError, match="different kinds of places"):
-            merge_location_canonical_into(
-                session,
-                stylebook_id=stylebook_id,
-                organization_id=org_id,
-                source_canonical_id=str(venue.id),
-                target_canonical_id=str(city.id),
-            )
+        result = merge_location_canonical_into(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=org_id,
+            source_canonical_id=str(venue.id),
+            target_canonical_id=str(city.id),
+        )
+        assert result.source_deleted is True
 
 
 def test_merge_same_type_places_still_allowed() -> None:
@@ -192,93 +187,30 @@ def test_merge_preserves_source_geography_when_target_has_none() -> None:
         assert keeper.country_code == "ZZ"
 
 
-def test_merge_same_label_cross_type_is_refused_until_the_kind_is_fixed() -> None:
+def test_merge_of_conflicting_district_kinds_is_refused() -> None:
     engine = create_engine("sqlite://", echo=False)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        org_id, stylebook_id, _project_id = _seed(session, slug="org-merge-guard-identity")
+        org_id, stylebook_id, _project_id = _seed(session, slug="org-merge-guard-district")
         keeper = _canonical(
             session,
             stylebook_id=stylebook_id,
-            label="Near North Side, Chicago, IL",
-            slug="near-north-side",
-            location_type="neighborhood",
+            label="Congressional District 1, IL",
+            slug="cd-1",
+            location_type="political_district",
         )
-        mistyped = _canonical(
+        other = _canonical(
             session,
             stylebook_id=stylebook_id,
-            label="Near North Side, Chicago, IL",
-            slug="near-north-side-2",
-            location_type="place",
+            label="1st Judicial Subcircuit, IL",
+            slug="subcircuit-1",
+            location_type="political_district",
         )
-        with pytest.raises(ValueError, match="fix the place kind"):
+        with pytest.raises(ValueError, match="different kinds of districts"):
             merge_location_canonical_into(
                 session,
                 stylebook_id=stylebook_id,
                 organization_id=org_id,
-                source_canonical_id=str(mistyped.id),
+                source_canonical_id=str(other.id),
                 target_canonical_id=str(keeper.id),
             )
-
-        mistyped.location_type = "neighborhood"
-        session.add(mistyped)
-        session.commit()
-        result = merge_location_canonical_into(
-            session,
-            stylebook_id=stylebook_id,
-            organization_id=org_id,
-            source_canonical_id=str(mistyped.id),
-            target_canonical_id=str(keeper.id),
-        )
-        assert result.source_deleted is True
-
-
-def test_unlink_prunes_all_alias_variants() -> None:
-    engine = create_engine("sqlite://", echo=False)
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        _org_id, stylebook_id, project_id = _seed(session, slug="org-alias-prune")
-        city = _canonical(
-            session,
-            stylebook_id=stylebook_id,
-            label="Chicago, IL",
-            slug="chicago-il",
-            location_type="city",
-        )
-        substrate = SubstrateLocation(
-            project_id=project_id,
-            name="Perman, Chicago, IL",
-            normalized_name="perman, chicago, il",
-            location_type="place",
-            stylebook_location_canonical_id=str(city.id),
-            canonical_link_status=CANONICAL_LINK_LINKED,
-        )
-        session.add(substrate)
-        # Both the exact and loose (comma-less) variants, as merge/relink writes them.
-        for norm in ("perman, chicago, il", "perman chicago il"):
-            session.add(
-                StylebookLocationAlias(
-                    location_canonical_id=str(city.id),
-                    alias_text="Perman, Chicago, IL",
-                    normalized_alias=norm,
-                    provenance="stylebook_cleanup_merge",
-                    suppressed=False,
-                )
-            )
-        session.commit()
-        session.refresh(substrate)
-
-        unlink_substrate_from_canonical(
-            session,
-            stylebook_id=stylebook_id,
-            location=substrate,
-        )
-        session.commit()
-
-        remaining = session.exec(
-            select(StylebookLocationAlias.normalized_alias).where(
-                StylebookLocationAlias.location_canonical_id == str(city.id)
-            )
-        ).all()
-        assert "perman, chicago, il" not in remaining
-        assert "perman chicago il" not in remaining

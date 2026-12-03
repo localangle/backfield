@@ -184,6 +184,25 @@ def named_location_heads_compatible(left: str, right: str) -> bool:
     return left_head.replace(" ", "") == right_head.replace(" ", "")
 
 
+def named_poi_names_match(
+    *,
+    substrate_location_type: str | None,
+    canonical_location_type: str | None,
+    substrate_name: str,
+    canonical_label: str,
+) -> bool:
+    """True when a named place row and a named place canonical share the same name head.
+
+    Used when re-checking a link ingest already made: the venue name is the identity, and the
+    geocoder often returns the venue without the street number the article gave.
+    """
+    substrate_lt = (substrate_location_type or "").strip().lower()
+    canonical_lt = (canonical_location_type or "").strip().lower()
+    if substrate_lt not in ("place", "point") or canonical_lt not in _NAMED_POI_TYPES:
+        return False
+    return named_location_heads_compatible(substrate_name, canonical_label)
+
+
 def named_location_identity_corroborated(
     *,
     substrate_name: str,

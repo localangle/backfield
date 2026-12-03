@@ -84,8 +84,8 @@ same shape.
 **Each item stands alone.** The response gives every item a `status`: `would_apply`, `applied`,
 `noop`, or `error`. An `error` has a `reason` code and a plain-language `message`; the others in
 the batch are unaffected. Reason codes: `run_not_open`, `ceiling_reached`, `not_found`,
-`same_canonical`, `linked_records_present`, `guard_refused` (the same checks the Stylebook app makes, such as different place
-kinds or conflicting metadata), `invalid_item`, `unknown_check`, `ledger_failed`, and `failed`. A
+`same_canonical`, `linked_records_present`, `guard_refused` (the same checks the Stylebook app makes, such as conflicting district
+kinds or conflicting metadata; a place's recorded kind never blocks a merge), `invalid_item`, `unknown_check`, `ledger_failed`, and `failed`. A
 repeat of something that already happened is a `noop`, so retrying is safe: `already_merged`,
 `already_present`, `already_suppressed`, `already_dismissed`, `not_dismissed`, `already_inactive`,
 `already_active`, `already_deleted`, `already_linked`, `already_deferred`, or `no_change`.

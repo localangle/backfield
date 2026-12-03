@@ -8,7 +8,10 @@ from typing import Any
 
 from backfield_db import SubstrateOrganization, SubstrateOrganizationMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.organization.enrichment import (
     fill_empty_organization_enrichment_from_substrate,
@@ -299,14 +302,29 @@ class OrganizationPersistHandler:
                     canonical_id=str(organization.stylebook_organization_canonical_id),
                     stylebook_id=ctx.stylebook_id,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_organization(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        organization=organization,
-                        provenance="substrate_ingest",
-                    )
-                    fill_empty_organization_enrichment_from_substrate(session, organization)
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="organization",
+                    substrate_row=organization,
+                    canonical_id=str(organization.stylebook_organization_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_organization(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            organization=organization,
+                            provenance="substrate_ingest",
+                        )
+                        fill_empty_organization_enrichment_from_substrate(session, organization)
+                    else:
+                        logger.warning(
+                            "Linked organization id=%s fails commit gate (%s); "
+                            "keeping existing link",
+                            organization.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),

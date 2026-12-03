@@ -83,7 +83,7 @@ type CandidateQueuePageProps<TCandidate extends QueueCandidateBase> = {
 export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
   config,
 }: CandidateQueuePageProps<TCandidate>) {
-  const { catalogBasePath, filterScopeSuffix } = useProjectCatalogScope()
+  const { catalogBasePath, catalogScopeSuffix } = useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const stylebookLabel = useSelectedStylebookLabel()
   const [, setSearchParams] = useSearchParams()
@@ -223,7 +223,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
       {queueToasts.created.isVisible && queueToasts.created.payload ? (
         <CandidateQueueCreatedToast
           title={config.copy.createdToastTitle}
-          canonicalHref={`${canonicalBasePath}/${queueToasts.created.payload.canonicalId}${filterScopeSuffix}`}
+          canonicalHref={`${canonicalBasePath}/${queueToasts.created.payload.canonicalId}${catalogScopeSuffix}`}
           canonicalLabel={queueToasts.created.payload.canonicalLabel}
           leaving={queueToasts.created.leaving}
           followupCheckingMessage={config.copy.followupCheckingMessage}
@@ -238,7 +238,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
         <CandidateQueueLinkedToast
           title={config.copy.linkedToastTitle}
           candidateLabel={queueToasts.linked.payload.candidateLabel}
-          canonicalHref={`${canonicalBasePath}/${queueToasts.linked.payload.canonicalId}${filterScopeSuffix}`}
+          canonicalHref={`${canonicalBasePath}/${queueToasts.linked.payload.canonicalId}${catalogScopeSuffix}`}
           canonicalLabel={queueToasts.linked.payload.canonicalLabel}
           leaving={queueToasts.linked.leaving}
           onDismiss={queueToasts.linked.dismissNow}
@@ -253,7 +253,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
               { label: crumbRoot.label, to: crumbRoot.to },
               {
                 label: config.copy.breadcrumbEntityLabel,
-                to: `${canonicalBasePath}${filterScopeSuffix}`,
+                to: `${canonicalBasePath}${catalogScopeSuffix}`,
               },
               { label: "Candidates" },
             ]}
@@ -290,7 +290,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
               </Select>
             </div>
           ) : null}
-          <Link to={`${canonicalBasePath}${filterScopeSuffix}`}>
+          <Link to={`${canonicalBasePath}${catalogScopeSuffix}`}>
             <Button variant="outline">{config.copy.canonicalButtonLabel}</Button>
           </Link>
         </div>

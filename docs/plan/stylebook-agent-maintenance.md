@@ -214,6 +214,8 @@ Design points:
   even when the labels match, for the UI, AI review, and the API alike.
   *Status 2026-11-23:* fixed in the shared guard. Records of different place kinds are now refused
   even when the labels match, for the UI, AI review, and the API alike.
+  *Status 2026-12-01:* reversed. A place's recorded kind no longer blocks a merge, for the UI, AI
+  review, and the API alike; only labels naming conflicting political-district kinds are refused.
 
 ### 5. What rules cannot settle
 

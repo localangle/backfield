@@ -8,7 +8,10 @@ from typing import Any
 
 from backfield_db import SubstratePerson, SubstratePersonMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.person.enrichment import (
     fill_empty_person_enrichment_from_substrate,
@@ -230,14 +233,28 @@ class PersonPersistHandler:
                     canonical_id=str(person.stylebook_person_canonical_id),
                     stylebook_id=ctx.stylebook_id,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_person(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        person=person,
-                        provenance="substrate_ingest",
-                    )
-                    fill_empty_person_enrichment_from_substrate(session, person)
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="person",
+                    substrate_row=person,
+                    canonical_id=str(person.stylebook_person_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_person(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            person=person,
+                            provenance="substrate_ingest",
+                        )
+                        fill_empty_person_enrichment_from_substrate(session, person)
+                    else:
+                        logger.warning(
+                            "Linked person id=%s fails commit gate (%s); keeping existing link",
+                            person.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),

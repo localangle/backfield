@@ -28,6 +28,8 @@ from agate_nodes.article_metadata.composer import (
     resolve_text,
 )
 from agate_nodes.article_metadata.parse import (
+    MissingMetadataFieldsError,
+    build_missing_fields_retry_suffix,
     normalize_llm_json_payload,
     parse_article_metadata_response,
     parse_multi_value_metadata_response,
@@ -53,6 +55,15 @@ _ARTICLE_METADATA_SYSTEM_MESSAGE = (
     "from the allowed slug list in the user prompt — no synonyms, rewordings, "
     "reordered compound labels, or invented labels."
 )
+
+
+def _correction_suffix(exc: ValueError, allowed_categories: list[str]) -> str | None:
+    """The corrective prompt addition for an answer worth one retry, or None to fail."""
+    if is_invalid_category_error(exc):
+        return build_category_retry_suffix(str(exc), allowed_categories)
+    if isinstance(exc, MissingMetadataFieldsError):
+        return build_missing_fields_retry_suffix(exc.missing_fields)
+    return None
 
 
 class ArticleMetadataInput(BaseModel):
@@ -273,16 +284,14 @@ class ArticleMetadataNode:
         try:
             article_metadata = build_metadata(fallback_to_other=False)
         except ValueError as exc:
-            if not is_invalid_category_error(exc):
+            correction = _correction_suffix(exc, allowed_categories)
+            if correction is None:
                 raise
             logger.warning(
-                "[ArticleMetadata] invalid category on first pass; retrying LLM (%s)",
+                "[ArticleMetadata] unusable answer on first pass; retrying LLM (%s)",
                 exc,
             )
-            current_prompt = current_prompt + build_category_retry_suffix(
-                str(exc),
-                allowed_categories,
-            )
+            current_prompt = current_prompt + correction
             try:
                 response_text = await call_metadata_llm(current_prompt)
             except TimeoutError as retry_exc:

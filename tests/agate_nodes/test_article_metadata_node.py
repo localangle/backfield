@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
 from agate_runtime.context import AgateEnvContext
 from agate_runtime.runners import run_article_metadata_runtime
 
@@ -308,3 +309,46 @@ def test_run_retries_once_before_other_fallback() -> None:
 
     assert mock_llm.call_count == 2
     assert out["article_metadata"]["category"] == "news_story"
+
+
+def test_run_retries_once_when_the_model_leaves_out_required_fields() -> None:
+    incomplete = {"category": "update_me"}
+    complete = {
+        "category": "update_me",
+        "rationale": "Timely reporting on a council vote.",
+        "confidence": 0.77,
+    }
+
+    with patch(
+        "agate_nodes.article_metadata.node_port.call_llm",
+        side_effect=[json.dumps(incomplete), json.dumps(complete)],
+    ) as call_llm:
+        out = run_article_metadata_runtime(
+            {"prompt_preset": "user_need"},
+            {"text": "Story body."},
+            AgateEnvContext(run_id="run-test"),
+        )
+
+    assert call_llm.call_count == 2
+    retry_prompt = call_llm.call_args_list[1].kwargs["prompt"]
+    assert "left out required fields" in retry_prompt
+    assert "`rationale`" in retry_prompt and "`confidence`" in retry_prompt
+    assert out["article_metadata"]["rationale"] == "Timely reporting on a council vote."
+    assert out["article_metadata"]["confidence"] == 0.77
+
+
+def test_run_fails_when_required_fields_are_still_missing_after_the_retry() -> None:
+    incomplete = {"category": "update_me"}
+
+    with patch(
+        "agate_nodes.article_metadata.node_port.call_llm",
+        side_effect=[json.dumps(incomplete), json.dumps(incomplete)],
+    ) as call_llm:
+        with pytest.raises(ValueError, match="Invalid article metadata response"):
+            run_article_metadata_runtime(
+                {"prompt_preset": "user_need"},
+                {"text": "Story body."},
+                AgateEnvContext(run_id="run-test"),
+            )
+
+    assert call_llm.call_count == 2

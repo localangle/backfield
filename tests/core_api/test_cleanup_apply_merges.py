@@ -318,8 +318,16 @@ def test_a_merge_the_guard_refuses_changes_nothing_and_does_not_stop_other_items
         "locations",
         stylebook_id=cleanup_world.stylebook_id,
         project_id=cleanup_world.project_id,
-        label="Springfield Park",
-        kind="park",
+        label="Congressional District 1, IL",
+        kind="political_district",
+    )
+    district = seed_entity(
+        cleanup_session,
+        "locations",
+        stylebook_id=cleanup_world.stylebook_id,
+        project_id=cleanup_world.project_id,
+        label="1st Judicial Subcircuit, IL",
+        kind="political_district",
     )
     left, right = _two_places(cleanup_session, cleanup_world)
     run_id = _open_run(cleanup_client, apply_headers)
@@ -329,14 +337,14 @@ def test_a_merge_the_guard_refuses_changes_nothing_and_does_not_stop_other_items
         apply_headers,
         run_id,
         [
-            _item("bad", mismatched.canonical_id, right.canonical_id),
+            _item("bad", mismatched.canonical_id, district.canonical_id),
             _item("good", left.canonical_id, right.canonical_id),
         ],
     )
 
     bad, good = response.json()["items"]
     assert (bad["status"], bad["reason"]) == ("error", "guard_refused")
-    assert "different kinds of places" in bad["message"]
+    assert "different kinds of districts" in bad["message"]
     assert good["status"] == "applied"
     cleanup_session.expire_all()
     assert cleanup_session.get(StylebookLocationCanonical, mismatched.canonical_id) is not None

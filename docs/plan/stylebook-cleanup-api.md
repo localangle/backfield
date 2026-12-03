@@ -321,6 +321,8 @@ Status after phase A (branch `feat/cleanup-shared-merge`):
    the labels match (the identity escape hatch allowed 169 of 182 mixed-kind pairs), and the UI error
    already tells the user to fix the kind first. Records with no kind are not blocked. The AI-review
    proposal builder uses the same guard, so it stops proposing such merges.
+   *Reversed 2026-12-01:* a place's recorded kind no longer blocks a merge; only conflicting
+   political-district kinds are refused.
 
 ## Phasing
 

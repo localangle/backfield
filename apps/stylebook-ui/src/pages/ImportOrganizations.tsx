@@ -121,7 +121,7 @@ function rowsToCsv(rows: Record<string, string>[], columns: string[]): string {
 
 export default function ImportOrganizations() {
   const { showError } = useAppMessage()
-  const { filterScopeSuffix, stylebookSlug, catalogBasePath } = useProjectCatalogScope()
+  const { catalogScopeSuffix, stylebookSlug, catalogBasePath } = useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const canEdit = useCanEditStylebook()
 
@@ -135,7 +135,7 @@ export default function ImportOrganizations() {
   const [loading, setLoading] = useState(false)
   const [importResult, setImportResult] = useState<ImportCsvResponse | null>(null)
 
-  const organizationsListHref = `${catalogBasePath}/organizations/canonical${filterScopeSuffix}`
+  const organizationsListHref = `${catalogBasePath}/organizations/canonical${catalogScopeSuffix}`
 
   const organizationPreviews: OrganizationPreview[] = useMemo(() => {
     if (!csvData.length) return []
@@ -277,7 +277,7 @@ export default function ImportOrganizations() {
           <h1 className="text-3xl font-bold">Import organizations</h1>
         </div>
         <div className="flex gap-2">
-          <Link to={`${catalogBasePath}/organizations/candidates${filterScopeSuffix}`}>
+          <Link to={`${catalogBasePath}/organizations/candidates${catalogScopeSuffix}`}>
             <Button variant="outline">Candidates</Button>
           </Link>
           <Link to={organizationsListHref}>
@@ -465,7 +465,7 @@ export default function ImportOrganizations() {
                     <li key={row.canonical_id}>
                       <Link
                         className="text-primary underline-offset-4 hover:underline"
-                        to={`${catalogBasePath}/organizations/canonical/${row.canonical_id}${filterScopeSuffix}`}
+                        to={`${catalogBasePath}/organizations/canonical/${row.canonical_id}${catalogScopeSuffix}`}
                       >
                         {row.label}
                       </Link>

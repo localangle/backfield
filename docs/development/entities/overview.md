@@ -84,6 +84,17 @@ policy allows, otherwise `DEFER`, and records
 `sync_link_commit_veto` in `canonical_review_reasons_json`. Manual Stylebook UI
 accepts and links are not gated—editors remain the escape hatch.
 
+Ingest also re-checks rows that are already linked. A broken link (missing or inactive
+canonical) is cleared and re-planned. For a link whose substrate name and canonical label
+are the same identity, a veto is recorded as `link_gate_veto_retained` in
+`canonical_review_reasons_json` and the link is kept; clearing it would mint a replacement
+canonical and orphan the old one. A link whose names differ is treated as corrupted and
+re-planned. The re-check of a location link does not require the article's street number to
+appear on a venue canonical whose address came from the geocoder; new links still do.
+Persist functions never overwrite an existing link: `apply_canonical_persist_plan` and
+`apply_canonical_persist_plan_review_only` skip a row that another worker or an earlier entry
+already linked while the model call ran.
+
 Person mismatch helpers treat dotted initials as equal (`CJ` / `C.J.`), allow a
 small nickname map where prefix checks fail (`Tom` / `Thomas`), and rescue links
 when the substrate name matches a trusted (non-`substrate_ingest`) alias on the
@@ -107,9 +118,11 @@ merge). If the survivor has no geometry, the merge also carries over the source'
 geometry and missing address/jurisdiction fields; if both have geometry, the survivor
 keeps its own unless the caller chooses the source's, and the merge result reports the
 source geometry it did not use. Connections move to the survivor before relinking, so
-pruning the source cannot close them. A location merge is refused when the two records
-have different place kinds, even when the labels match: fix the kind on one record first.
-Before an alias exists,
+pruning the source cannot close them. A location merge never depends on the recorded
+place kind: kinds are often wrong, and the person or agent reviewing the pair decides. The
+one refusal is two labels that name different kinds of political district (a judicial
+subcircuit and a congressional district), which are different jurisdictions that share a
+number. Before an alias exists,
 an exact street address or point can corroborate
 an expanded name only when its shorter named-place head is the same trailing
 three-or-more-word identity (for example, an added person's full name);
@@ -161,7 +174,7 @@ placename head so distinct named areas cannot share identity. Stylebook-derived
 substrate `external_id` values for fine-grained and admin location types include
 a normalized name suffix so a poisoned candidate UUID cannot collapse distinct
 places onto one substrate row. Already-linked ingest paths re-validate before
-alias refresh and clear/re-plan on mismatch.
+alias refresh; see the sync link commit gate above for when a failing link is kept or re-planned.
 
 Organization duplicate review compares active canonicals only. Its bounded
 label variants include a compact punctuation-and-spacing form for labels of at

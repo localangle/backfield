@@ -9,7 +9,10 @@ from typing import Any
 
 from backfield_db import SubstrateLocation, SubstrateLocationMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.location.persist import (
     apply_canonical_persist_plan,
@@ -216,14 +219,29 @@ class LocationPersistHandler:
                     canonical_id=str(loc.stylebook_location_canonical_id),
                     stylebook_id=int(ctx.stylebook_id),
                     entry=entry,
+                    existing_link=True,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_location(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        location=loc,
-                        provenance="substrate_ingest",
-                    )
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="location",
+                    substrate_row=loc,
+                    canonical_id=str(loc.stylebook_location_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_location(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            location=loc,
+                            provenance="substrate_ingest",
+                        )
+                    else:
+                        logger.warning(
+                            "Linked location id=%s fails commit gate (%s); keeping existing link",
+                            loc.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),

@@ -270,48 +270,14 @@ def test_location_mismatch_loop_alias_not_flagged() -> None:
     )
 
 
-def test_location_merge_blocked_venue_into_containing_city() -> None:
-    assert location_merge_pair_blocked(
+def test_location_merge_is_never_blocked_by_place_kind() -> None:
+    assert not location_merge_pair_blocked(
         source_label="Perman, Chicago, IL",
-        source_location_type="place",
         target_label="Chicago, IL",
-        target_location_type="city",
     )
-
-
-def test_location_merge_blocked_is_symmetric_for_city_keeper_order() -> None:
-    assert location_merge_pair_blocked(
-        source_label="Chicago, IL",
-        source_location_type="city",
-        target_label="Fox32, Chicago, IL",
-        target_location_type="place",
-    )
-
-
-def test_location_merge_allowed_same_type() -> None:
     assert not location_merge_pair_blocked(
-        source_label="Chicago Shakespeare Theatre, Chicago, IL",
-        source_location_type="place",
-        target_label="Chicago Shakespeare Theater, Chicago, IL",
-        target_location_type="place",
-    )
-
-
-def test_location_merge_blocked_same_label_cross_type() -> None:
-    assert location_merge_pair_blocked(
         source_label="Near North Side, Chicago, IL",
-        source_location_type="place",
         target_label="Near North Side, Chicago, IL",
-        target_location_type="neighborhood",
-    )
-
-
-def test_location_merge_allowed_missing_types() -> None:
-    assert not location_merge_pair_blocked(
-        source_label="Kentucky",
-        source_location_type=None,
-        target_label="Kentucky, US",
-        target_location_type="state",
     )
 
 
@@ -358,31 +324,17 @@ def test_location_mismatch_same_kind_congressional_district_not_flagged() -> Non
     )
 
 
-def test_location_merge_blocked_political_district_into_same_named_city() -> None:
-    """Identity escape hatch must not merge a district canonical into its city."""
-    assert location_merge_pair_blocked(
-        source_label="Chicago, IL",
-        source_location_type="political_district",
-        target_label="Chicago, IL",
-        target_location_type="city",
-    )
-
-
 def test_location_merge_blocked_conflicting_district_kinds() -> None:
     assert location_merge_pair_blocked(
         source_label="1st Judicial Subcircuit, IL",
-        source_location_type="political_district",
         target_label="Congressional District 1, IL",
-        target_location_type="political_district",
     )
 
 
 def test_location_merge_allowed_same_kind_political_districts() -> None:
     assert not location_merge_pair_blocked(
         source_label="Congressional District 13, Illinois, US",
-        source_location_type="political_district",
         target_label="Congressional District 13, IL",
-        target_location_type="political_district",
     )
 
 

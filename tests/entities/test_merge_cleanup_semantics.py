@@ -431,20 +431,20 @@ def test_location_merge_carries_source_metadata_and_refuses_conflicts() -> None:
             )
 
 
-# --- Fix 9: the shared guard refuses mixed kinds -----------------------------------------------
+# --- Fix 9: place kind never blocks a merge ----------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("source_label", "source_type", "target_label", "target_type"),
     [
-        # One place with the wrong kind: fix the kind first, then merge.
+        # One place with the wrong kind.
         ("115 Bourbon St, New Orleans, LA", "address", "115 Bourbon St, New Orleans, LA", "place"),
         ("Near North Side, Chicago, IL", "place", "Near North Side, Chicago, IL", "neighborhood"),
-        # Different places that share a name.
+        # Records the reviewer judged to be the same, whatever their recorded kinds.
         ("Lincoln Park, Chicago, IL", "neighborhood", "Lincoln Park, Chicago, IL", "place"),
     ],
 )
-def test_location_merge_refuses_mixed_kinds_even_when_labels_match(
+def test_location_merge_ignores_the_recorded_place_kind(
     source_label: str, source_type: str, target_label: str, target_type: str
 ) -> None:
     with _session() as session:
@@ -456,11 +456,11 @@ def test_location_merge_refuses_mixed_kinds_even_when_labels_match(
             session, stylebook_id=stylebook_id, label=target_label, location_type=target_type
         )
         session.commit()
-        with pytest.raises(ValueError, match="different kinds of places"):
-            merge_location_canonical_into(
-                session,
-                stylebook_id=stylebook_id,
-                organization_id=organization_id,
-                source_canonical_id=str(source.id),
-                target_canonical_id=str(target.id),
-            )
+        result = merge_location_canonical_into(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=organization_id,
+            source_canonical_id=str(source.id),
+            target_canonical_id=str(target.id),
+        )
+        assert result.source_deleted is True

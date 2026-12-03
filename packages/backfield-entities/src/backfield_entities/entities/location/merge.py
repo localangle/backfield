@@ -273,16 +273,11 @@ def merge_location_canonical_into(
         raise ValueError("source canonical not in this stylebook")
     if target is None or int(target.stylebook_id) != int(stylebook_id):
         raise ValueError("target canonical not in this stylebook")
-    if location_merge_pair_blocked(
-        source_label=str(source.label),
-        source_location_type=source.location_type,
-        target_label=str(target.label),
-        target_location_type=target.location_type,
-    ):
+    if location_merge_pair_blocked(source_label=str(source.label), target_label=str(target.label)):
         raise ValueError(
-            "These records look like different kinds of places "
+            "These records name different kinds of districts "
             f"({source.label!r} vs {target.label!r}) and cannot be merged. "
-            "If they really are the same place, fix the place kind on one record first."
+            "If they really are the same district, correct the name on one record first."
         )
 
     source_meta, target_meta_by_type = _preflight_meta_merge(

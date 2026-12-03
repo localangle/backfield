@@ -18,19 +18,35 @@ from backfield_db import (
     SubstratePerson,
 )
 from backfield_entities.canonical.link_commit_gate import (
+    LINK_GATE_VETO_RETAINED_CODE,
     VETO_CANONICAL_INACTIVE,
+    VETO_CANONICAL_MISSING,
     VETO_CANONICAL_SELF_INCONSISTENT,
+    VETO_CONTENT_SANITY_BLOCKED,
     VETO_OBVIOUS_NAME_MISMATCH,
     coerce_blocked_link_plan,
+    retain_link_after_veto,
     sync_link_commit_blocked,
 )
 from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
+from backfield_entities.entities.location.persist import (
+    apply_canonical_persist_plan as apply_location_plan,
+)
+from backfield_entities.entities.location.persist import (
+    apply_canonical_persist_plan_review_only as apply_location_plan_review_only,
+)
 from backfield_entities.entities.location.persist import refresh_aliases_for_linked_location
+from backfield_entities.entities.organization.persist import (
+    apply_canonical_persist_plan as apply_organization_plan,
+)
 from backfield_entities.entities.organization.recall import (
     canonical_ids_from_organization_name_keys,
+)
+from backfield_entities.entities.person.persist import (
+    apply_canonical_persist_plan as apply_person_plan,
 )
 from backfield_entities.entities.person.recall import canonical_ids_from_person_name_keys
 from backfield_entities.entities.person.types import normalize_person_text
@@ -514,3 +530,211 @@ def test_trusted_alias_only_keeps_editorial_organization_alias() -> None:
             trusted_alias_only=True,
         )
         assert trusted == [str(canon.id)]
+
+
+def _venue_with_street_number_in_article(
+    session: Session,
+    *,
+    stylebook_id: int,
+    project_id: int,
+) -> tuple[StylebookLocationCanonical, SubstrateLocation]:
+    """A venue the geocoder found by name, while the article also gave a street number."""
+    canonical = StylebookLocationCanonical(
+        stylebook_id=stylebook_id,
+        label="Bottom Lounge, Chicago, IL",
+        slug="bottom-lounge",
+        location_type="place",
+        country_code="US",
+        subdivision_code="IL",
+        status="active",
+        formatted_address="Bottom Lounge, West Side, Chicago, IL, USA",
+        geometry_type="Point",
+        geometry_json={"type": "Point", "coordinates": [-87.66, 41.88]},
+    )
+    session.add(canonical)
+    session.flush()
+    location = SubstrateLocation(
+        project_id=project_id,
+        name="Bottom Lounge, Chicago, IL",
+        normalized_name="bottom lounge, chicago, il",
+        location_type="place",
+        status="resolved",
+        canonical_link_status="linked",
+        stylebook_location_canonical_id=str(canonical.id),
+        formatted_address="Bottom Lounge, West Side, Chicago, IL, USA",
+        geometry_type="Point",
+        geometry_json={"type": "Point", "coordinates": [-87.66, 41.88]},
+        source_details_json={
+            "place_extract_components": {
+                "place": {"name": "Bottom Lounge"},
+                "address": "1375 W. Lake St.",
+                "city": "Chicago",
+                "state": {"abbr": "IL"},
+                "country": {"abbr": "US"},
+            }
+        },
+    )
+    session.add(location)
+    session.commit()
+    return canonical, location
+
+
+def test_existing_venue_link_does_not_require_the_article_street_number() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        common = {
+            "entity_type": "location",
+            "substrate_row": location,
+            "canonical_id": str(canonical.id),
+            "stylebook_id": sb_id,
+        }
+
+        # A new link still needs the street number, so same-name branches stay apart.
+        assert sync_link_commit_blocked(session, **common) == VETO_CONTENT_SANITY_BLOCKED
+        # A link ingest already made is only re-checked for the venue name.
+        assert sync_link_commit_blocked(session, **common, existing_link=True) is None
+
+
+def test_existing_venue_link_still_blocked_when_names_differ() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        location.name = "Empty Bottle, Chicago, IL"
+        location.normalized_name = "empty bottle, chicago, il"
+        session.add(location)
+        session.commit()
+
+        assert (
+            sync_link_commit_blocked(
+                session,
+                entity_type="location",
+                substrate_row=location,
+                canonical_id=str(canonical.id),
+                stylebook_id=sb_id,
+                existing_link=True,
+            )
+            is not None
+        )
+
+
+def test_retain_link_after_veto_keeps_same_name_link_and_records_reason_once() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        location.canonical_review_reasons_json = [{"code": "linked_exact_identity"}]
+        kwargs = {
+            "entity_type": "location",
+            "substrate_row": location,
+            "canonical_id": str(canonical.id),
+            "veto_code": VETO_CONTENT_SANITY_BLOCKED,
+        }
+
+        assert retain_link_after_veto(session, **kwargs)
+        assert retain_link_after_veto(session, **kwargs)
+
+        assert location.canonical_review_reasons_json == [
+            {"code": "linked_exact_identity"},
+            {"code": LINK_GATE_VETO_RETAINED_CODE, "veto_code": VETO_CONTENT_SANITY_BLOCKED},
+        ]
+
+
+def test_retain_link_after_veto_refuses_broken_or_mismatched_links() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        common = {
+            "entity_type": "location",
+            "substrate_row": location,
+            "canonical_id": str(canonical.id),
+        }
+
+        # A link to a missing or inactive canonical is broken and must be re-planned.
+        assert not retain_link_after_veto(session, **common, veto_code=VETO_CANONICAL_MISSING)
+        assert not retain_link_after_veto(session, **common, veto_code=VETO_CANONICAL_INACTIVE)
+        # A link whose names differ is a corrupted link, not the row's own canonical.
+        location.name = "Empty Bottle, Chicago, IL"
+        assert not retain_link_after_veto(session, **common, veto_code=VETO_CONTENT_SANITY_BLOCKED)
+        assert location.canonical_review_reasons_json is None
+
+
+def test_persist_plans_never_overwrite_an_existing_link() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        location_canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        person_canonical = StylebookPersonCanonical(
+            stylebook_id=sb_id, label="Jane Doe", slug="jane-doe"
+        )
+        organization_canonical = StylebookOrganizationCanonical(
+            stylebook_id=sb_id,
+            label="Example Foundation",
+            slug="example-foundation",
+            organization_type="nonprofit",
+        )
+        session.add_all((person_canonical, organization_canonical))
+        session.flush()
+        person = SubstratePerson(
+            project_id=project_id,
+            name="Jane Doe",
+            normalized_name="jane doe",
+            canonical_link_status="linked",
+            stylebook_person_canonical_id=str(person_canonical.id),
+        )
+        organization = SubstrateOrganization(
+            project_id=project_id,
+            name="Example Foundation",
+            normalized_name="example foundation",
+            organization_type="nonprofit",
+            canonical_link_status="linked",
+            stylebook_organization_canonical_id=str(organization_canonical.id),
+        )
+        session.add_all((person, organization))
+        session.commit()
+        materialize = CanonicalPersistPlan(decision=CanonicalPersistDecision.MATERIALIZE_NEW)
+        defer = CanonicalPersistPlan(decision=CanonicalPersistDecision.DEFER)
+
+        apply_location_plan(
+            session,
+            stylebook_id=sb_id,
+            location=location,
+            plan=materialize,
+            places_bucket="resolved",
+            auto_apply_canonicalization=True,
+        )
+        apply_location_plan_review_only(
+            session, stylebook_id=sb_id, location=location, plan=defer, places_bucket="resolved"
+        )
+        apply_person_plan(
+            session, stylebook_id=sb_id, person=person, plan=materialize, people_bucket="resolved"
+        )
+        apply_organization_plan(
+            session,
+            stylebook_id=sb_id,
+            organization=organization,
+            plan=materialize,
+            organizations_bucket="resolved",
+        )
+        session.commit()
+
+        assert location.stylebook_location_canonical_id == str(location_canonical.id)
+        assert location.canonical_link_status == "linked"
+        assert person.stylebook_person_canonical_id == str(person_canonical.id)
+        assert organization.stylebook_organization_canonical_id == str(organization_canonical.id)
+        assert len(session.exec(select(StylebookLocationCanonical)).all()) == 1
+        assert len(session.exec(select(StylebookPersonCanonical)).all()) == 1
+        assert len(session.exec(select(StylebookOrganizationCanonical)).all()) == 1

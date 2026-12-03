@@ -358,7 +358,9 @@ deliberate short-term choice; chunked or averaged embeddings would be a future c
 
 GPT-5.6 and GPT-6 extract completions (`gpt-5.6` Sol/Terra/Luna, `gpt-6` Luna, and
 later) always send `reasoning_effort=none` and an explicit completion budget (default
-8,192 tokens, retried once if the JSON is empty or truncated). Do not fall back to
+8,192 tokens). If the reply is cut off by that limit, it is retried once with four times the
+budget, up to the model's own output limit and 65,536 tokens; a reply that ended normally but
+is not valid JSON is retried once with the same budget. Do not fall back to
 `minimal` for 5.6; it does not support it. Place, Person, and Organization Extract send
 `reasoning_effort=low` to the original GPT-5 family (`gpt-5`, `gpt-5-mini`,
 `gpt-5-nano`): at `minimal`, nano answers the extract prompt with an empty list for

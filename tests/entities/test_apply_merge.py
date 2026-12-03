@@ -113,13 +113,21 @@ def test_apply_merge_surfaces_guard_refusals_without_side_effects() -> None:
     with _session() as session:
         organization_id, stylebook_id, _project_id = _seed(session)
         city = _location(
-            session, stylebook_id=stylebook_id, label="Chicago, IL", location_type="city"
+            session,
+            stylebook_id=stylebook_id,
+            label="Congressional District 1, IL",
+            location_type="political_district",
         )
-        venue = _location(session, stylebook_id=stylebook_id, label="Perman, Chicago, IL")
+        venue = _location(
+            session,
+            stylebook_id=stylebook_id,
+            label="1st Judicial Subcircuit, IL",
+            location_type="political_district",
+        )
         session.commit()
         reindex = _RecordingReindex()
 
-        with pytest.raises(ValueError, match="different kinds of places"):
+        with pytest.raises(ValueError, match="different kinds of districts"):
             apply_merge(
                 session,
                 MergeRequest(

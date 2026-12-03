@@ -105,7 +105,7 @@ export default function PersonDetail() {
   const { showError, showConfirm } = useAppMessage()
   const {
     projectFilterSlug,
-    filterScopeSuffix,
+    catalogScopeSuffix,
     stylebookSlug,
     catalogBasePath,
   } = useProjectCatalogScope()
@@ -139,8 +139,8 @@ export default function PersonDetail() {
     const base = `${catalogBasePath}/people/canonical`
     const qs = searchParams.toString()
     if (qs) return `${base}?${qs}`
-    return filterScopeSuffix ? `${base}${filterScopeSuffix}` : base
-  }, [catalogBasePath, searchParams, filterScopeSuffix])
+    return catalogScopeSuffix ? `${base}${catalogScopeSuffix}` : base
+  }, [catalogBasePath, searchParams, catalogScopeSuffix])
 
   const orderedTypeOptions = useMemo(
     () => personTypeManualSelectOptions(personType),
@@ -399,9 +399,9 @@ export default function PersonDetail() {
   const similarDetailHref = useCallback(
     (canonicalId: string) => {
       const base = `${catalogBasePath}/people/canonical/${encodeURIComponent(canonicalId)}`
-      return filterScopeSuffix ? `${base}${filterScopeSuffix}` : base
+      return catalogScopeSuffix ? `${base}${catalogScopeSuffix}` : base
     },
-    [catalogBasePath, filterScopeSuffix],
+    [catalogBasePath, catalogScopeSuffix],
   )
 
   const entityProfileLines = useMemo(

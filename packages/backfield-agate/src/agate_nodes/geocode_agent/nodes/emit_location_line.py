@@ -813,6 +813,70 @@ def clamp_admin_location_display_line(
     return got
 
 
+_AREA_DISPLAY_TYPES = frozenset({"neighborhood", "region_city"})
+
+
+def _leading_article_free_key(segment: str) -> str:
+    """Casefolded segment without a leading ``the`` so ``the Loop`` equals ``Loop``."""
+    folded = " ".join((segment or "").casefold().split())
+    return folded[4:] if folded.startswith("the ") else folded
+
+
+def restore_area_name_on_city_level_line(
+    location_type: str,
+    location_text: str,
+    components: dict[str, Any] | None,
+    line: str,
+) -> str:
+    """
+    Put the named neighborhood or region back when a display line collapsed to the city.
+
+    The display-format model sometimes answers ``Chicago, IL`` for ``South Chicago, Chicago, IL``.
+    Only that exact collapse is repaired: the line starts with the city while the extracted
+    location starts with a different, finer-grained name.
+    """
+    lt = (location_type or "").strip().lower()
+    if lt not in _AREA_DISPLAY_TYPES:
+        return line
+    comps = components if isinstance(components, dict) else {}
+    city = str(comps.get("city") or "").strip()
+    area = (location_text or "").split(",")[0].strip()
+    first_segment = (line or "").split(",")[0].strip()
+    if not (city and area and first_segment):
+        return line
+    if _leading_article_free_key(first_segment) != _leading_article_free_key(city):
+        return line
+    if _leading_article_free_key(area) == _leading_article_free_key(city):
+        return line
+    return refine_location_display_line(f"{area}, {line}")
+
+
+_CHAIN_VENUE_DISPLAY_TYPES = frozenset({"place", "point"})
+
+
+def chain_venue_display_line(
+    location_type: str,
+    components: dict[str, Any] | None,
+    line: str,
+) -> str | None:
+    """Add the street address to a chain venue so each branch gets its own name.
+
+    ``Starbucks, Chicago, IL`` becomes ``Starbucks, 5807 S. Western Ave., Chicago, IL``. Returns
+    ``None`` when the row has no street address with a house number, or when the first segment
+    of ``line`` is not a venue name.
+    """
+    if (location_type or "").strip().lower() not in _CHAIN_VENUE_DISPLAY_TYPES:
+        return None
+    comps = components if isinstance(components, dict) else {}
+    address = comps.get("address")
+    street = address.strip() if isinstance(address, str) else ""
+    venue = _first_comma_segment(line)
+    if not _address_house_number(street) or not venue or _address_house_number(venue):
+        return None
+    parts = [venue, street, _component_label(comps, "city"), _state_abbr_from_components(comps)]
+    return refine_location_display_line(", ".join(part for part in parts if part))
+
+
 def _heuristic_emit_location(
     location_type: str,
     location_text: str,
@@ -932,7 +996,10 @@ async def compute_emit_location_line(
             components,
             address_clamped,
         )
-        return restore_preferred_place_head_casing(clamped, preferred_head)
+        area_restored = restore_area_name_on_city_level_line(
+            location_type, location_text, components, clamped
+        )
+        return restore_preferred_place_head_casing(area_restored, preferred_head)
 
     emit_mc = _evaluation_ai_model_config_id_for_emit(state)
     if not has_llm_auth(openai_key, emit_mc):
@@ -987,6 +1054,10 @@ async def compute_emit_location_line(
         return _finalize(_heuristic_emit_location(location_type, location_text, formatted_address))
 
     refined = refine_location_display_line(loc)
+    if payload.get("chain_venue") is True:
+        chain_line = chain_venue_display_line(location_type, components, refined)
+        if chain_line is not None:
+            return _finalize(chain_line)
     polished = await _maybe_polish_with_llm(
         refined,
         polish_model,

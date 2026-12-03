@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import litellm
 import pytest
+from backfield_ai import completion
 from backfield_ai.completion import (
     _GPT56_DEFAULT_MAX_COMPLETION_TOKENS,
     LiteLLMCompletionRejectedError,
@@ -18,6 +19,7 @@ from backfield_ai.completion import (
     completion_text_sync,
 )
 from backfield_ai.constants import COST_ESTIMATE_SOURCE_LITELLM
+from backfield_ai.prompt_budget import ModelContextLimits
 
 
 class _Msg:
@@ -374,7 +376,7 @@ def test_completion_text_sync_gpt56_retries_truncated_json(
     assert result.text == '{"people":[]}'
     assert len(calls) == 2
     assert calls[0]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
-    assert calls[1]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS * 2
+    assert calls[1]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
     assert calls[0]["reasoning_effort"] == "none"
     assert calls[1]["reasoning_effort"] == "none"
 
@@ -400,6 +402,82 @@ def test_completion_text_sync_gpt56_rejects_truncated_json_after_retry(
         )
     assert "truncated or invalid JSON" in str(ctx.value)
     assert ctx.value.result.text.startswith('{"people":')
+
+
+def test_completion_text_sync_content_filter_is_not_retried_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_completion(**kwargs: object) -> object:
+        calls.append(dict(kwargs))
+        return _ok_resp('{"people":[["Ann","","",0,"un","x","ot",[["Ann said', "content_filter")
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_kw: 0.0)
+
+    with pytest.raises(LiteLLMCompletionRejectedError) as ctx:
+        completion_text_sync(
+            litellm_model="gpt-5.6-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            api_key="sk-test",
+            max_tokens=None,
+            temperature=None,
+            timeout=30.0,
+            force_json_response=True,
+        )
+    assert len(calls) == 1
+    assert "content filter" in str(ctx.value)
+
+
+def test_completion_text_sync_content_filter_error_names_the_filter_that_fired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = _ok_resp('{"people":[["Ann","","",0,"un","x","ot",[["Ann said', "content_filter")
+    response.choices[0].provider_specific_fields = {  # type: ignore[attr-defined]
+        "content_filter_results": {
+            "hate": {"filtered": False, "severity": "safe"},
+            "protected_material_text": {"filtered": True, "detected": True},
+        }
+    }
+    monkeypatch.setattr(litellm, "completion", lambda **_kw: response)
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_kw: 0.0)
+
+    with pytest.raises(LiteLLMCompletionRejectedError) as ctx:
+        completion_text_sync(
+            litellm_model="gpt-5.6-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            api_key="sk-test",
+            max_tokens=None,
+            temperature=None,
+            timeout=30.0,
+            force_json_response=True,
+        )
+    assert "filter=protected_material_text" in str(ctx.value)
+
+
+def test_completion_text_sync_truncated_json_error_shows_the_end_of_a_long_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looping = '{"people":[' + '["Ann","","",0,"un","x","ot",[["Ann said hi.",1]]],' * 40
+
+    monkeypatch.setattr(litellm, "completion", lambda **_kw: _ok_resp(looping))
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_kw: 0.0)
+
+    with pytest.raises(LiteLLMCompletionRejectedError) as ctx:
+        completion_text_sync(
+            litellm_model="gpt-5.6-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            api_key="sk-test",
+            max_tokens=None,
+            temperature=None,
+            timeout=30.0,
+            force_json_response=True,
+            allow_max_tokens_bump=False,
+        )
+    message = str(ctx.value)
+    assert f"output_chars={len(looping)}" in message
+    assert ", tail=" in message
 
 
 def test_completion_text_sync_gpt6_defaults_and_retries_truncated_json(
@@ -429,9 +507,66 @@ def test_completion_text_sync_gpt6_defaults_and_retries_truncated_json(
     assert result.text == '{"people":[]}'
     assert len(calls) == 2
     assert calls[0]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
-    assert calls[1]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS * 2
+    assert calls[1]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
     assert calls[0]["reasoning_effort"] == "none"
     assert calls[0]["temperature"] == 0.0
+
+
+def test_completion_text_sync_gpt6_grows_the_budget_after_a_length_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_completion(**kwargs: object) -> object:
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            return _ok_resp('{"people":[["Iain D. Johnston","Judge","",1,"jud"', "length")
+        return _ok_resp('{"people":[]}')
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    monkeypatch.setattr(litellm, "completion_cost", lambda **_kw: 0.0)
+
+    completion_text_sync(
+        litellm_model="openai/gpt-6-luna",
+        messages=[{"role": "user", "content": "hi"}],
+        api_key="sk-test",
+        max_tokens=None,
+        temperature=0.0,
+        timeout=30.0,
+        force_json_response=True,
+    )
+
+    assert calls[0]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
+    assert calls[1]["max_tokens"] == 32768
+
+
+@pytest.mark.parametrize(
+    ("model_limit", "current", "finish", "expected"),
+    [
+        (128_000, 8192, "length", 32768),
+        (128_000, 32768, "length", 65536),
+        (128_000, 65536, "length", None),
+        (16_384, 8192, "length", 16384),
+        (16_384, 16384, "length", None),
+        (None, 8192, "length", 32768),
+        (128_000, 512, "length", 8192),
+        (128_000, 8192, "stop", 8192),
+    ],
+)
+def test_retry_max_tokens_respects_the_model_limit_and_the_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+    model_limit: int | None,
+    current: int,
+    finish: str,
+    expected: int | None,
+) -> None:
+    monkeypatch.setattr(
+        completion,
+        "resolve_model_context_limits",
+        lambda model: ModelContextLimits(model, 100_000, model_limit, "test"),
+    )
+
+    assert completion._retry_max_tokens("openai/gpt-6-luna", current, finish) == expected
 
 
 def test_completion_text_sync_retries_empty_output_on_length(
