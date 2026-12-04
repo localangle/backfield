@@ -67,7 +67,7 @@ export default function LocationDetail() {
   const orgMapDefault = useOrgMapDefaultViewport()
   const {
     projectFilterSlug,
-    filterScopeSuffix,
+    catalogScopeSuffix,
     stylebookSlug,
     catalogBasePath,
   } = useProjectCatalogScope()
@@ -108,8 +108,8 @@ export default function LocationDetail() {
     const base = `${catalogBasePath}/locations/canonical`
     const qs = searchParams.toString()
     if (qs) return `${base}?${qs}`
-    return filterScopeSuffix ? `${base}${filterScopeSuffix}` : base
-  }, [catalogBasePath, searchParams, filterScopeSuffix])
+    return catalogScopeSuffix ? `${base}${catalogScopeSuffix}` : base
+  }, [catalogBasePath, searchParams, catalogScopeSuffix])
 
   const loadCanonical = useCallback(
     async (canonicalId: string, sbSlug: string, quiet = false): Promise<boolean> => {
@@ -396,9 +396,9 @@ export default function LocationDetail() {
   const similarDetailHref = useCallback(
     (canonicalId: string) => {
       const base = `${catalogBasePath}/locations/canonical/${encodeURIComponent(canonicalId)}`
-      return filterScopeSuffix ? `${base}${filterScopeSuffix}` : base
+      return catalogScopeSuffix ? `${base}${catalogScopeSuffix}` : base
     },
-    [catalogBasePath, filterScopeSuffix],
+    [catalogBasePath, catalogScopeSuffix],
   )
 
   const entityProfileLines = useMemo(

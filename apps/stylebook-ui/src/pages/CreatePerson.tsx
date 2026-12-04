@@ -34,7 +34,7 @@ const CREATE_PERSON_TYPE_NONE = "__none__"
 export default function CreatePerson() {
   const { showMessage, showError } = useAppMessage()
   const navigate = useNavigate()
-  const { filterScopeSuffix, stylebookSlug, catalogBasePath, projectFilterSlug } =
+  const { catalogScopeSuffix, stylebookSlug, catalogBasePath, projectFilterSlug } =
     useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const canEdit = useCanEditStylebook()
@@ -53,7 +53,7 @@ export default function CreatePerson() {
     [],
   )
 
-  const peopleListHref = `${catalogBasePath}/people/canonical${filterScopeSuffix}`
+  const peopleListHref = `${catalogBasePath}/people/canonical${catalogScopeSuffix}`
 
   const handleSubmit = async () => {
     if (!stylebookSlug) return
@@ -76,7 +76,7 @@ export default function CreatePerson() {
         },
         projectFilterSlug || undefined,
       )
-      navigate(`${catalogBasePath}/people/canonical/${person.id}${filterScopeSuffix}`)
+      navigate(`${catalogBasePath}/people/canonical/${person.id}${catalogScopeSuffix}`)
     } catch (error) {
       console.error("Failed to create person:", error)
       showError(

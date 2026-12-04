@@ -13,16 +13,22 @@ import litellm
 
 from backfield_ai.cost_estimate import litellm_estimated_cost_from_response
 from backfield_ai.json_clean import clean_json_response_text
+from backfield_ai.prompt_budget import resolve_model_context_limits
 
 litellm.drop_params = True
 
 logger = logging.getLogger(__name__)
 
-# Upper bound when bumping an explicit ``max_tokens`` after empty JSON + finish_reason=length.
-_MAX_OUTPUT_RETRY_CEILING = 1_048_576
-# GPT-5.6 omits a usable provider default for visible JSON; LiteLLM remaps this to
+# Largest completion budget the one-time retry will ask for, even when the model allows more.
+# A reply this long is almost always a long legitimate list; anything beyond is likely a
+# runaway that would only cost more, so the ceiling bounds the cost of a bad call.
+_MAX_OUTPUT_RETRY_CEILING = 65_536
+# Each retry after a length cut-off asks for this many times the previous budget.
+_OUTPUT_RETRY_GROWTH = 4
+# GPT-5.6 / GPT-6 omit a usable provider default for visible JSON; LiteLLM remaps this to
 # ``max_completion_tokens`` (visible + reasoning tokens).
 _GPT56_DEFAULT_MAX_COMPLETION_TOKENS = 8192
+_JSON_EXTRACT_DEFAULT_MAX_COMPLETION_TOKENS = _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
 
 
 @dataclass(frozen=True)
@@ -247,6 +253,17 @@ def _is_gpt56_family(litellm_model: str) -> bool:
     return _provider_model_id_from_litellm(litellm_model).startswith("gpt-5.6")
 
 
+def _is_gpt6_family(litellm_model: str) -> bool:
+    """True for ``gpt-6`` and named variants (e.g. luna)."""
+    major = _gpt_major_version(_provider_model_id_from_litellm(litellm_model))
+    return major is not None and major >= 6
+
+
+def _needs_json_completion_guardrails(litellm_model: str) -> bool:
+    """Models that need an explicit completion budget and truncated-JSON retry for JSON extract."""
+    return _is_gpt56_family(litellm_model) or _is_gpt6_family(litellm_model)
+
+
 def _assistant_json_is_parseable(text: str) -> bool:
     """Whether assistant text is parseable JSON after fence stripping."""
     candidate = clean_json_response_text(text)
@@ -260,19 +277,43 @@ def _assistant_json_is_parseable(text: str) -> bool:
 
 
 def _effective_max_tokens(litellm_model: str, max_tokens: int | None) -> int | None:
-    """Caller cap, or a GPT-5.6 default so JSON extract is not left uncapped."""
+    """Caller cap, or a GPT-5.6 / GPT-6 default so JSON extract is not left uncapped."""
     if max_tokens is not None:
         return max_tokens
-    if _is_gpt56_family(litellm_model):
-        return _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
+    if _needs_json_completion_guardrails(litellm_model):
+        return _JSON_EXTRACT_DEFAULT_MAX_COMPLETION_TOKENS
     return None
 
 
-def _bumped_max_tokens(current: int) -> int | None:
-    bumped = min(max(current * 2, 8192), _MAX_OUTPUT_RETRY_CEILING)
-    if bumped <= current:
+def _retry_max_tokens(litellm_model: str, current: int, finish: str | None) -> int | None:
+    """Budget for the one-time retry, or None when a retry cannot help.
+
+    A reply cut off by the length limit is retried with a larger budget, up to the model's own
+    output limit and ``_MAX_OUTPUT_RETRY_CEILING``. A reply that ended normally but was unusable
+    (invalid JSON) was not short of budget, so it is simply asked again with the same one.
+    """
+    if finish != "length":
+        return current
+    model_limit = resolve_model_context_limits(litellm_model).max_output_tokens
+    ceiling = min(model_limit or _MAX_OUTPUT_RETRY_CEILING, _MAX_OUTPUT_RETRY_CEILING)
+    grown = min(max(current * _OUTPUT_RETRY_GROWTH, 8192), ceiling)
+    if grown <= current:
         return None
-    return bumped
+    return grown
+
+
+def _filtered_content_categories(choice: object) -> str:
+    """Name the provider filter categories that fired, when the provider reports them."""
+    fields = getattr(choice, "provider_specific_fields", None)
+    results = fields.get("content_filter_results") if isinstance(fields, dict) else None
+    if not isinstance(results, dict):
+        return "the provider did not say which"
+    fired = sorted(
+        name
+        for name, verdict in results.items()
+        if isinstance(verdict, dict) and (verdict.get("filtered") or verdict.get("detected"))
+    )
+    return ", ".join(fired) if fired else "the provider did not say which"
 
 
 def _needs_output_budget_retry(
@@ -283,10 +324,13 @@ def _needs_output_budget_retry(
     litellm_model: str,
 ) -> bool:
     """Retry once when the model spent the budget before usable JSON arrived."""
+    if finish == "content_filter":
+        # The provider stopped the reply on purpose; asking again gets the same answer.
+        return False
     if text == "" and finish == "length":
         return True
     if (
-        _is_gpt56_family(litellm_model)
+        _needs_json_completion_guardrails(litellm_model)
         and force_json_response
         and text != ""
         and not _assistant_json_is_parseable(text)
@@ -298,15 +342,15 @@ def _needs_output_budget_retry(
 def _gpt5_reasoning_effort_for_simple_completion(litellm_model: str) -> str | None:
     """Use the lowest supported reasoning setting so short completions emit visible text.
 
-    GPT-5.6 supports ``none`` and does not support ``minimal``. Force ``none`` even when
-    LiteLLM's model map is missing or stale, so extract/JSON calls do not spend the
-    completion budget on hidden reasoning.
+    GPT-5.6 and GPT-6 support ``none`` and can spend the completion budget on hidden
+    reasoning when uncapped. Force ``none`` for those families so extract/JSON calls
+    emit visible text. Other GPT-5 models pick the lowest LiteLLM-supported effort.
     """
     model_id = _provider_model_id_from_litellm(litellm_model)
+    if _is_gpt6_family(litellm_model) or _is_gpt56_family(litellm_model):
+        return "none"
     if not model_id.startswith("gpt-5"):
         return None
-    if _is_gpt56_family(litellm_model):
-        return "none"
     try:
         from litellm.llms.openai.chat.gpt_5_transformation import OpenAIGPT5Config
 
@@ -348,9 +392,10 @@ def completion_text_sync(
     """Single LiteLLM completion (no Backfield-level retries here).
 
     When ``max_tokens`` is None, it is omitted so the provider applies model defaults
-    (recommended for most OpenAI models). GPT-5.6 is the exception: those models get an
-    explicit completion budget so JSON extract is not truncated by hidden reasoning.
-    LiteLLM remaps ``max_tokens`` to ``max_completion_tokens`` for the GPT-5 family.
+    (recommended for most OpenAI models). GPT-5.6 and GPT-6 are the exception: those
+    models get an explicit completion budget so JSON extract is not truncated by hidden
+    reasoning. LiteLLM remaps ``max_tokens`` to ``max_completion_tokens`` for the GPT-5
+    family (and GPT-6 when the provider expects the same shape).
     """
     kwargs: dict[str, Any] = {
         "model": litellm_model,
@@ -416,8 +461,8 @@ def completion_text_sync(
         )
 
     # Reasoning models can exhaust max_completion_tokens on hidden reasoning before any
-    # visible assistant text is emitted. GPT-5.6 can also stop with truncated nonempty
-    # JSON. Retry once with a larger cap when that happens.
+    # visible assistant text is emitted. GPT-5.6 / GPT-6 can also stop with truncated
+    # nonempty JSON. Retry once with a larger cap when that happens.
     if allow_max_tokens_bump and _needs_output_budget_retry(
         text=text,
         finish=finish,
@@ -427,17 +472,17 @@ def completion_text_sync(
         current = kwargs.get("max_tokens")
         if current is not None:
             current_cap = int(current)
-            bumped = _bumped_max_tokens(current_cap)
-            if bumped is not None:
+            retry_cap = _retry_max_tokens(litellm_model, current_cap, finish)
+            if retry_cap is not None:
                 logger.info(
                     "LiteLLM unusable JSON output; retry max_tokens=%s (was %s, "
                     "finish_reason=%s, empty=%s)",
-                    bumped,
+                    retry_cap,
                     current_cap,
                     finish,
                     text == "",
                 )
-                kwargs["max_tokens"] = bumped
+                kwargs["max_tokens"] = retry_cap
                 resp = litellm.completion(**kwargs)
                 choice = resp.choices[0]
                 msg = choice.message
@@ -455,6 +500,25 @@ def completion_text_sync(
         provider="litellm",
         outcome="success",
     )
+
+    if (
+        force_json_response
+        and finish == "content_filter"
+        and (text == "" or not _assistant_json_is_parseable(text))
+    ):
+        partial = _build_completion_result(
+            resp=resp,
+            litellm_model=litellm_model,
+            text=text,
+            latency_ms=latency_ms,
+        )
+        raise LiteLLMCompletionRejectedError(
+            "The model provider's content filter stopped the reply before it was complete "
+            f"(model={litellm_model!r}, output_chars={len(text)}, "
+            f"filter={_filtered_content_categories(choice)}). Retrying the same input "
+            "gives the same result.",
+            result=partial,
+        )
 
     if force_json_response and text == "":
         prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
@@ -479,7 +543,7 @@ def completion_text_sync(
 
     if (
         force_json_response
-        and _is_gpt56_family(litellm_model)
+        and _needs_json_completion_guardrails(litellm_model)
         and text != ""
         and not _assistant_json_is_parseable(text)
     ):
@@ -488,6 +552,8 @@ def completion_text_sync(
         if mt_display is None:
             mt_display = "omitted (provider default)"
         preview = text[:400]
+        # The end of a cut-off reply shows whether the model was repeating itself.
+        tail = text[-300:] if len(text) > 700 else ""
         partial = _build_completion_result(
             resp=resp,
             litellm_model=litellm_model,
@@ -498,7 +564,9 @@ def completion_text_sync(
             "LiteLLM returned truncated or invalid JSON while JSON output was required "
             f"(model={litellm_model!r}, finish_reason={finish!r}, "
             f"max_tokens={mt_display}, approx_prompt_chars={prompt_chars}, "
-            f"preview={preview!r}).",
+            f"output_chars={len(text)}, preview={preview!r}"
+            + (f", tail={tail!r}" if tail else "")
+            + ").",
             result=partial,
         )
 

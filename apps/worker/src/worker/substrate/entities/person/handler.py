@@ -8,7 +8,10 @@ from typing import Any
 
 from backfield_db import SubstratePerson, SubstratePersonMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.person.enrichment import (
     fill_empty_person_enrichment_from_substrate,
@@ -174,8 +177,21 @@ class PersonPersistHandler:
         # Editorial preservation is counted on the post-upsert retire pass.
         preserved = 0
         pending_adjudication: list[_PendingPersonAdjudication] = []
-        adj_model = (ctx.settings.adjudication_model or "").strip() or "gpt-5-nano"
+        adj_model: str | None = None
+        adj_config_id: str | None = None
         ai_assisted = ctx.settings.canonicalization_mode == "ai_assisted"
+
+        def _adjudication_llm() -> tuple[str, str | None]:
+            nonlocal adj_model, adj_config_id
+            if adj_model is None:
+                from worker.substrate.adjudication_llm import resolve_adjudication_llm
+
+                adj_model, adj_config_id = resolve_adjudication_llm(
+                    session,
+                    project_id=ctx.project_id,
+                    settings=ctx.settings,
+                )
+            return adj_model, adj_config_id
 
         lock_person_rows(
             session,
@@ -230,14 +246,28 @@ class PersonPersistHandler:
                     canonical_id=str(person.stylebook_person_canonical_id),
                     stylebook_id=ctx.stylebook_id,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_person(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        person=person,
-                        provenance="substrate_ingest",
-                    )
-                    fill_empty_person_enrichment_from_substrate(session, person)
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="person",
+                    substrate_row=person,
+                    canonical_id=str(person.stylebook_person_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_person(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            person=person,
+                            provenance="substrate_ingest",
+                        )
+                        fill_empty_person_enrichment_from_substrate(session, person)
+                    else:
+                        logger.warning(
+                            "Linked person id=%s fails commit gate (%s); keeping existing link",
+                            person.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),
@@ -271,13 +301,14 @@ class PersonPersistHandler:
                     and plan_requires_llm_person_canonical_adjudication(plan, person)
                 )
                 if needs_llm:
+                    model, model_config_id = _adjudication_llm()
                     prepared = prepare_person_adjudication(
                         session,
                         plan=plan,
                         person=person,
                         stylebook_id=ctx.stylebook_id,
-                        model=adj_model,
-                        model_config_id=ctx.settings.adjudication_ai_model_config_id,
+                        model=model,
+                        model_config_id=model_config_id,
                         article_text=ctx.article_text,
                         mention_texts=_mention_texts_from_entry(entry),
                     )

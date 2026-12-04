@@ -15,6 +15,7 @@ ActivitySource = Literal[
     "manual_ui",
     "cleanup_check",
     "cleanup_ai",
+    "cleanup_api",
     "candidate_ai",
     "ingest_pipeline",
     "connections",
@@ -25,9 +26,12 @@ EntityType = Literal["location", "person", "organization", "check", "connection"
 EVENT_CANONICAL_CREATED = "canonical_created"
 EVENT_CANONICAL_UPDATED = "canonical_updated"
 EVENT_CANONICAL_DELETED = "canonical_deleted"
+EVENT_CANONICAL_RETIRED = "canonical_retired"
+EVENT_CANONICAL_REINSTATED = "canonical_reinstated"
 EVENT_CANONICAL_MERGED = "canonical_merged"
 EVENT_SUBSTRATE_LINKED = "substrate_linked"
 EVENT_SUBSTRATE_UNLINKED = "substrate_unlinked"
+EVENT_CANDIDATE_DEFERRED = "candidate_deferred"
 EVENT_CONNECTION_CREATED = "connection_created"
 EVENT_CONNECTION_UPDATED = "connection_updated"
 EVENT_CONNECTION_DELETED = "connection_deleted"
@@ -36,6 +40,7 @@ EVENT_CONNECTION_REOPENED = "connection_reopened"
 EVENT_CONNECTION_EVIDENCE_ADDED = "connection_evidence_added"
 EVENT_CLEANUP_KEEP = "cleanup_keep"
 EVENT_CLEANUP_KEEP_SEPARATE = "cleanup_keep_separate"
+EVENT_CLEANUP_REOPEN = "cleanup_reopen"
 EVENT_CLEANUP_DELETE = "cleanup_delete"
 EVENT_CLEANUP_MERGE = "cleanup_merge"
 EVENT_AI_REVIEW_STARTED = "ai_review_started"

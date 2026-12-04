@@ -628,6 +628,7 @@ def test_run_db_output_succeeds_when_inference_raises(mock_collect: MagicMock) -
                     "canonicalization_mode": "ai_assisted",
                     "auto_apply_canonicalization": True,
                     "auto_connections_enabled": True,
+                    "adjudication_model": "gpt-test",
                 },
                 {"data": consolidated},
             )

@@ -12,7 +12,6 @@ from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_QUESTIONABLE_ORG_LLM_MODEL = "gpt-5-nano"
 DEFAULT_QUESTIONABLE_ORG_BATCH_SIZE = 50
 DEFAULT_SAMPLE_MENTION_MAX_COUNT = 3
 DEFAULT_SAMPLE_MENTION_MAX_LEN = 220
@@ -284,12 +283,14 @@ def review_questionable_organization_batches(
     candidates: list[QuestionableOrganizationCandidate],
     *,
     call_llm: Callable[..., str],
-    model: str = DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
+    model: str,
     model_config_id: str | None = None,
     batch_size: int = DEFAULT_QUESTIONABLE_ORG_BATCH_SIZE,
     max_workers: int = 1,
 ) -> dict[str, QuestionableOrganizationReviewResult]:
     """Run batched LLM review and return parsed results keyed by canonical id."""
+    if not (model or "").strip():
+        raise ValueError("questionable organization review requires a model id")
     if not candidates:
         return {}
     accepted: dict[str, QuestionableOrganizationReviewResult] = {}

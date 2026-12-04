@@ -32,8 +32,11 @@ class DbOutputCanonicalSettings(BaseModel):
     )
     auto_apply_canonicalization: bool = True
     adjudication_model: str = Field(
-        default="gpt-5-nano",
-        description="Provider model id for AI-assisted adjudication (legacy default when unset).",
+        default="",
+        description=(
+            "Provider model id for AI-assisted adjudication. When empty (and no catalog pin), "
+            "runtime uses the project generative default."
+        ),
     )
     adjudication_ai_model_config_id: str | None = Field(
         default=None,
@@ -88,11 +91,15 @@ class DbOutputCanonicalSettings(BaseModel):
 def resolved_connections_llm(
     settings: DbOutputCanonicalSettings,
 ) -> tuple[str, str | None]:
-    """Return the model and config id used for connection inference."""
+    """Return the model and config id used for connection inference.
+
+    Falls back to adjudication node fields when connections fields are empty.
+    Callers that still see empty values should resolve the project generative default.
+    """
     connections_model = settings.connections_model.strip()
     if connections_model:
         return connections_model, settings.connections_ai_model_config_id
-    adjudication_model = settings.adjudication_model.strip() or "gpt-5-nano"
+    adjudication_model = settings.adjudication_model.strip()
     return adjudication_model, settings.adjudication_ai_model_config_id
 
 

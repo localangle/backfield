@@ -171,3 +171,62 @@ def test_migrate_connection_kg_inventory_json(monkeypatch, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["connection_total"] == 12
     assert payload["inventory_only"] is True
+
+
+def test_repair_area_location_labels_dry_run_json(monkeypatch, capsys) -> None:
+    from backfield_entities.entities.location.repair_area_labels import (
+        AreaLabelRepair,
+        AreaLabelRepairResult,
+    )
+
+    report = AreaLabelRepairResult(
+        repairs=[
+            AreaLabelRepair(
+                location_id=7,
+                old_name="Chicago, IL",
+                new_name="Pilsen, Chicago, IL",
+                action="create_canonical",
+                old_canonical_id="old",
+                new_canonical_id="new",
+            )
+        ],
+        pruned_canonical_count=1,
+    )
+    monkeypatch.setattr(
+        "backfield_cli.repair_area_location_labels.get_engine",
+        lambda: create_engine("sqlite://"),
+    )
+    monkeypatch.setattr(
+        "backfield_cli.repair_area_location_labels.repair_area_location_labels",
+        lambda _session, **_kwargs: report,
+    )
+
+    assert main(["repair-area-location-labels", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "dry-run"
+    assert payload["action_counts"] == {"create_canonical": 1}
+    assert payload["pruned_canonical_count"] == 1
+    assert payload["repairs"][0]["new_name"] == "Pilsen, Chicago, IL"
+
+
+def test_repair_chain_venue_labels_passes_excluded_venues(monkeypatch, capsys) -> None:
+    from backfield_entities.entities.location.repair_area_labels import AreaLabelRepairResult
+
+    seen: dict[str, object] = {}
+
+    def fake_repair(_session, **kwargs):
+        seen.update(kwargs)
+        return AreaLabelRepairResult()
+
+    monkeypatch.setattr(
+        "backfield_cli.repair_chain_venue_labels.get_engine",
+        lambda: create_engine("sqlite://"),
+    )
+    monkeypatch.setattr(
+        "backfield_cli.repair_chain_venue_labels.repair_chain_venue_labels", fake_repair
+    )
+
+    assert main(["repair-chain-venue-labels", "--exclude-venue", "McCormick Place", "--json"]) == 0
+    assert seen["exclude_venues"] == ("McCormick Place",)
+    assert seen["dry_run"] is True
+    assert json.loads(capsys.readouterr().out)["mode"] == "dry-run"

@@ -17,20 +17,19 @@ from backfield_db import (
 )
 from backfield_entities.activity import (
     EVENT_CANONICAL_CREATED,
-    EVENT_CANONICAL_DELETED,
     EVENT_CANONICAL_UPDATED,
     log_stylebook_activity_safe,
 )
-from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
 from backfield_entities.catalog.search import catalog_label_alias_ilike_filter
-from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
+from backfield_entities.cleanup.edit_ops import UI_RENAME_ALIAS_PROVENANCE, apply_field_edits
+from backfield_entities.cleanup.entity_models import cleanup_entity_models
+from backfield_entities.cleanup.removal_ops import RemovalActivity, delete_canonical
 from backfield_entities.entities.person.persist import create_standalone_canonical
 from backfield_entities.entities.person.types import (
     PERSON_TYPE_VALUES,
-    derive_person_sort_key,
     normalize_person_type,
 )
-from backfield_events import record_canonical_deleted, record_canonical_updated
+from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import case, exists, literal
@@ -198,6 +197,7 @@ def _linked_substrate_counts(
 def _canonical_filters(
     *,
     stylebook_id: int,
+    status: Literal["active", "inactive", "all"],
     q: str | None,
     type_filter: str | None,
     public_figure: bool | None,
@@ -207,6 +207,8 @@ def _canonical_filters(
     project_ids: list[int],
 ) -> list[ColumnElement[bool]]:
     filters: list[ColumnElement[bool]] = [StylebookPersonCanonical.stylebook_id == stylebook_id]
+    if status != "all":
+        filters.append(StylebookPersonCanonical.status == status)
     q_text = (q or "").strip()
     if q_text:
         filters.append(
@@ -364,6 +366,10 @@ def list_canonical_people(
         description="Optional project slug to filter evidence/counts.",
     ),
     q: str | None = None,
+    status: Literal["active", "inactive", "all"] = Query(
+        "active",
+        description="Canonical status to list. Active records are shown by default.",
+    ),
     type_filter: str | None = Query(None),
     public_figure: bool | None = Query(None),
     title_filter: str | None = Query(
@@ -404,6 +410,7 @@ def list_canonical_people(
 
     filters = _canonical_filters(
         stylebook_id=int(sb.id),
+        status=status,
         q=q,
         type_filter=type_filter,
         public_figure=public_figure,
@@ -617,34 +624,16 @@ def patch_canonical_person(
         raise HTTPException(status_code=404, detail="Canonical person not found")
 
     updates = body.model_dump(exclude_unset=True)
-    if "label" in updates and updates["label"] is not None:
-        canon.label = str(updates["label"]).strip()
-    if "person_type" in updates:
-        v = updates["person_type"]
-        if v is None:
-            canon.person_type = None
-        else:
-            canon.person_type = normalize_person_type(str(v).strip() or None)
-    if "title" in updates:
-        v = updates["title"]
-        if v is None:
-            canon.title = None
-        else:
-            s = str(v).strip()
-            canon.title = s if s else None
-    if "affiliation" in updates:
-        v = updates["affiliation"]
-        if v is None:
-            canon.affiliation = None
-        else:
-            s = str(v).strip()
-            canon.affiliation = s if s else None
-    if "public_figure" in updates and updates["public_figure"] is not None:
-        canon.public_figure = bool(updates["public_figure"])
-    if "sort_key" in updates:
-        canon.sort_key = derive_person_sort_key(canon.label, explicit=updates["sort_key"])
-    elif "label" in updates and updates["label"] is not None:
-        canon.sort_key = derive_person_sort_key(canon.label)
+    try:
+        apply_field_edits(
+            session,
+            cleanup_entity_models("people"),
+            canon,
+            updates,
+            old_label_alias_provenance=UI_RENAME_ALIAS_PROVENANCE,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     log_stylebook_activity_safe(
         session,
@@ -706,52 +695,23 @@ def delete_canonical_person(
     if canon is None or int(canon.stylebook_id) != int(sb.id):
         raise HTTPException(status_code=404, detail="Canonical person not found")
 
-    linked = session.exec(
-        select(SubstratePerson).where(
-            SubstratePerson.stylebook_person_canonical_id == str(canon.id),
-        )
-    ).all()
-    for person in linked:
-        person.stylebook_person_canonical_id = None
-        person.canonical_link_status = CANONICAL_LINK_PENDING
-        person.canonical_review_reasons_json = [
-            {
-                "code": "reset_pending_after_canonical_deleted",
-                "deleted_canonical_id": str(canon.id),
-            }
-        ]
-        session.add(person)
-
-    log_stylebook_activity_safe(
+    outcome = delete_canonical(
         session,
+        cleanup_entity_models("people"),
+        canon,
         stylebook_id=int(sb.id),
-        actor_type="user",
-        actor_user_id=_created_by_user_id(auth),
-        source="manual_ui",
-        event_type=EVENT_CANONICAL_DELETED,
-        entity_type="person",
-        entity_id=str(canon.id),
-        entity_label=str(canon.label),
-        payload_json={"unlinked_substrate_count": len(linked)},
+        organization_id=int(sb.organization_id),
+        activity=RemovalActivity(
+            actor_type="user",
+            actor_user_id=_created_by_user_id(auth),
+            source="manual_ui",
+        ),
     )
-    record_canonical_deleted(
-        session,
-        stylebook_id=int(sb.id),
-        entity_type="person",
-        canonical_id=str(canon.id),
-        label=str(canon.label),
-    )
-    close_open_connections_for_canonical(
-        session,
-        entity_type="person",
-        canonical_id=str(canon.id),
-    )
-    session.delete(canon)
     session.commit()
     return {
         "message": "deleted",
-        "id": str(canon.id),
-        "unlinked_substrate_count": len(linked),
+        "id": outcome.canonical_id,
+        "unlinked_substrate_count": len(outcome.released_records),
     }
 
 

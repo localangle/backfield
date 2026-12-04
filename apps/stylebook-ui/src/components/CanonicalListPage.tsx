@@ -49,7 +49,7 @@ export function CanonicalListPage<
   TUrlState extends CanonicalListBaseUrlState<TSort>,
 >({ config }: CanonicalListPageProps<TCanonical, TSort, TUrlState>) {
   const { showError } = useAppMessage()
-  const { filterScopeSuffix, stylebookSlug, catalogBasePath } = useProjectCatalogScope()
+  const { catalogScopeSuffix, stylebookSlug, catalogBasePath } = useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const canEdit = useCanEditStylebook()
   const perPage = config.perPage ?? 25
@@ -197,13 +197,13 @@ export function CanonicalListPage<
           <h1 className="text-3xl font-bold">{config.pageTitle}</h1>
         </div>
         <div className="flex gap-2">
-          <Link to={`${catalogBasePath}/${config.routeSegment}/candidates${filterScopeSuffix}`}>
+          <Link to={`${catalogBasePath}/${config.routeSegment}/candidates${catalogScopeSuffix}`}>
             <Button variant="outline">Candidates</Button>
           </Link>
-          <Link to={`${catalogBasePath}/${config.routeSegment}/create${filterScopeSuffix}`}>
+          <Link to={`${catalogBasePath}/${config.routeSegment}/create${catalogScopeSuffix}`}>
             <Button variant="outline">Create</Button>
           </Link>
-          <Link to={`${catalogBasePath}/import/${config.routeSegment}${filterScopeSuffix}`}>
+          <Link to={`${catalogBasePath}/import/${config.routeSegment}${catalogScopeSuffix}`}>
             <Button variant="outline">Import</Button>
           </Link>
         </div>

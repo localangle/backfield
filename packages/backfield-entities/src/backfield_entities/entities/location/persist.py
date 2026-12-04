@@ -33,6 +33,7 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_PENDING,
     CANONICAL_LINK_WAIVED,
 )
+from backfield_entities.canonical.link_commit_gate import log_plan_skipped_for_linked_row
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.canonical.slug import (
     allocate_unique_canonical_slug,
@@ -40,6 +41,7 @@ from backfield_entities.canonical.slug import (
 )
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
 from backfield_entities.entities.location.catalog_provenance import (
+    is_location_alias_trusted_for_link_checks,
     is_location_catalog_editorial_provenance,
 )
 from backfield_entities.entities.location.policy import plan_has_ambiguous_canonical_match
@@ -136,9 +138,21 @@ def upsert_alias_for_canonical_text(
         )
     else:
         existing.alias_text = str(alias_text)
-        existing.provenance = provenance
+        existing_rank = _location_alias_provenance_rank(str(existing.provenance))
+        incoming_rank = _location_alias_provenance_rank(provenance)
+        if incoming_rank > existing_rank:
+            existing.provenance = provenance
         existing.suppressed = False
         session.add(existing)
+
+
+def _location_alias_provenance_rank(provenance: str | None) -> int:
+    """Keep routine ingest refreshes from erasing a reviewed alias decision."""
+    if is_location_catalog_editorial_provenance(provenance):
+        return 3
+    if is_location_alias_trusted_for_link_checks(provenance):
+        return 2
+    return 1
 
 
 def _upsert_alias_for_canonical(
@@ -473,6 +487,13 @@ def apply_canonical_persist_plan_review_only(
     places_bucket: str,
 ) -> None:
     """Queue for review: pending, no Stylebook FK, with reasons and optional suggestion."""
+    existing_canonical_id = location.stylebook_location_canonical_id
+    if existing_canonical_id is not None:
+        # Another worker or an earlier entry already linked this row; never overwrite it.
+        log_plan_skipped_for_linked_row(
+            entity_type="location", row_id=location.id, canonical_id=str(existing_canonical_id)
+        )
+        return
     _ = places_bucket
     _ = stylebook_id
     reasons: list[dict[str, Any]] = [dict(r) for r in plan.resolution_reasons]
@@ -556,6 +577,13 @@ def apply_canonical_persist_plan(
     auto_apply_canonicalization: bool = False,
 ) -> None:
     """Apply policy outcome: defer (pending, no Stylebook rows), link, or materialize."""
+    existing_canonical_id = location.stylebook_location_canonical_id
+    if existing_canonical_id is not None:
+        # Another worker or an earlier entry already linked this row; never overwrite it.
+        log_plan_skipped_for_linked_row(
+            entity_type="location", row_id=location.id, canonical_id=str(existing_canonical_id)
+        )
+        return
     reasons = [dict(r) for r in plan.resolution_reasons]
     has_suggestion = any(
         isinstance(r, dict) and str(r.get("code") or "") == "canonical_suggestion" for r in reasons

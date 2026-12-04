@@ -9,7 +9,10 @@ from typing import Any
 
 from backfield_db import SubstrateLocation, SubstrateLocationMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.location.persist import (
     apply_canonical_persist_plan,
@@ -164,8 +167,21 @@ class LocationPersistHandler:
         skipped = 0
         preserved = 0
         pending_adjudication: list[_PendingLocationAdjudication] = []
-        adj_model = (ctx.settings.adjudication_model or "").strip() or "gpt-5-nano"
+        adj_model: str | None = None
+        adj_config_id: str | None = None
         ai_assisted = ctx.settings.canonicalization_mode == "ai_assisted"
+
+        def _adjudication_llm() -> tuple[str, str | None]:
+            nonlocal adj_model, adj_config_id
+            if adj_model is None:
+                from worker.substrate.adjudication_llm import resolve_adjudication_llm
+
+                adj_model, adj_config_id = resolve_adjudication_llm(
+                    session,
+                    project_id=ctx.project_id,
+                    settings=ctx.settings,
+                )
+            return adj_model, adj_config_id
 
         fingerprints, external_identities = location_identities_for_entries(
             project_id=ctx.project_id, entries=_iter_place_entries(places)
@@ -216,14 +232,29 @@ class LocationPersistHandler:
                     canonical_id=str(loc.stylebook_location_canonical_id),
                     stylebook_id=int(ctx.stylebook_id),
                     entry=entry,
+                    existing_link=True,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_location(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        location=loc,
-                        provenance="substrate_ingest",
-                    )
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="location",
+                    substrate_row=loc,
+                    canonical_id=str(loc.stylebook_location_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_location(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            location=loc,
+                            provenance="substrate_ingest",
+                        )
+                    else:
+                        logger.warning(
+                            "Linked location id=%s fails commit gate (%s); keeping existing link",
+                            loc.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),
@@ -254,13 +285,14 @@ class LocationPersistHandler:
                 )
                 needs_llm = ai_assisted and plan_requires_llm_canonical_adjudication(plan, loc)
                 if needs_llm:
+                    model, model_config_id = _adjudication_llm()
                     prepared = prepare_location_adjudication(
                         session,
                         plan=plan,
                         location=loc,
                         stylebook_id=ctx.stylebook_id,
-                        model=adj_model,
-                        model_config_id=ctx.settings.adjudication_ai_model_config_id,
+                        model=model,
+                        model_config_id=model_config_id,
                     )
                     if prepared is not None and loc.id is not None:
                         pending_adjudication.append(

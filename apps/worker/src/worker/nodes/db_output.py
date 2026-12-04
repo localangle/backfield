@@ -38,6 +38,7 @@ from sqlmodel import Session
 from worker.flags.replace_geography import clear_replace_article_geography_flags
 from worker.semantic_indexing.embed import embed_pending_semantic_documents_for_db_output
 from worker.substrate import persist_from_consolidated
+from worker.substrate.adjudication_llm import resolve_connections_llm_for_project
 from worker.substrate.canonical.llm_call_policy import (
     ADJUDICATION_LLM_MAX_RETRIES,
     ADJUDICATION_LLM_TIMEOUT_S,
@@ -331,6 +332,11 @@ def _persist_db_output_in_session(
             settings=settings,
             run_id=run_id,
             processed_item_id=processed_item_id,
+            resolve_model=lambda: resolve_connections_llm_for_project(
+                session,
+                project_id=project_id,
+                settings=settings,
+            ),
             call_llm=lambda prompt, **kwargs: call_llm(
                 prompt,
                 openai_api_key=os.getenv("OPENAI_API_KEY"),
@@ -523,6 +529,11 @@ def run_db_output(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
                 settings=settings,
                 run_id=run_id,
                 processed_item_id=processed_item_id,
+                resolve_model=lambda: resolve_connections_llm_for_project(
+                    session,
+                    project_id=project_id,
+                    settings=settings,
+                ),
                 call_llm=lambda prompt, **kwargs: call_llm(
                     prompt,
                     openai_api_key=os.getenv("OPENAI_API_KEY"),

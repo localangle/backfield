@@ -8,7 +8,10 @@ from typing import Any
 
 from backfield_db import SubstrateOrganization, SubstrateOrganizationMention
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_UNLINKED
-from backfield_entities.canonical.link_commit_gate import sync_link_commit_blocked
+from backfield_entities.canonical.link_commit_gate import (
+    retain_link_after_veto,
+    sync_link_commit_blocked,
+)
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
 from backfield_entities.entities.organization.enrichment import (
     fill_empty_organization_enrichment_from_substrate,
@@ -159,6 +162,7 @@ def _queue_adjudication_or_apply(
     work: _OrgCanonicalWork,
     pending_adjudication: list[_PendingOrgAdjudication],
     adj_model: str,
+    adj_config_id: str | None,
 ) -> None:
     organization = work.organization
     plan = work.plan
@@ -169,7 +173,7 @@ def _queue_adjudication_or_apply(
             organization=organization,
             stylebook_id=int(ctx.stylebook_id),  # type: ignore[arg-type]
             model=adj_model,
-            model_config_id=ctx.settings.adjudication_ai_model_config_id,
+            model_config_id=adj_config_id,
         )
         if prepared is not None:
             pending_adjudication.append(
@@ -240,8 +244,21 @@ class OrganizationPersistHandler:
         preserved = 0
         pending_variant_recall: list[_OrgCanonicalWork] = []
         pending_adjudication: list[_PendingOrgAdjudication] = []
-        adj_model = (ctx.settings.adjudication_model or "").strip() or "gpt-5-nano"
+        adj_model: str | None = None
+        adj_config_id: str | None = None
         ai_assisted = ctx.settings.canonicalization_mode == "ai_assisted"
+
+        def _adjudication_llm() -> tuple[str, str | None]:
+            nonlocal adj_model, adj_config_id
+            if adj_model is None:
+                from worker.substrate.adjudication_llm import resolve_adjudication_llm
+
+                adj_model, adj_config_id = resolve_adjudication_llm(
+                    session,
+                    project_id=ctx.project_id,
+                    settings=ctx.settings,
+                )
+            return adj_model, adj_config_id
 
         lock_organization_rows(
             session,
@@ -299,14 +316,29 @@ class OrganizationPersistHandler:
                     canonical_id=str(organization.stylebook_organization_canonical_id),
                     stylebook_id=ctx.stylebook_id,
                 )
-                if veto is None:
-                    refresh_aliases_for_linked_organization(
-                        session,
-                        stylebook_id=ctx.stylebook_id,
-                        organization=organization,
-                        provenance="substrate_ingest",
-                    )
-                    fill_empty_organization_enrichment_from_substrate(session, organization)
+                retained = veto is not None and retain_link_after_veto(
+                    session,
+                    entity_type="organization",
+                    substrate_row=organization,
+                    canonical_id=str(organization.stylebook_organization_canonical_id),
+                    veto_code=veto,
+                )
+                if veto is None or retained:
+                    if veto is None:
+                        refresh_aliases_for_linked_organization(
+                            session,
+                            stylebook_id=ctx.stylebook_id,
+                            organization=organization,
+                            provenance="substrate_ingest",
+                        )
+                        fill_empty_organization_enrichment_from_substrate(session, organization)
+                    else:
+                        logger.warning(
+                            "Linked organization id=%s fails commit gate (%s); "
+                            "keeping existing link",
+                            organization.id,
+                            veto,
+                        )
                     _upsert_mention_and_occurrence(
                         session,
                         article_id=int(ctx.article_id),
@@ -375,13 +407,14 @@ class OrganizationPersistHandler:
                 elif ai_assisted and plan_requires_llm_organization_canonical_adjudication(
                     plan, organization
                 ):
+                    model, model_config_id = _adjudication_llm()
                     prepared = prepare_organization_adjudication(
                         session,
                         plan=plan,
                         organization=organization,
                         stylebook_id=ctx.stylebook_id,
-                        model=adj_model,
-                        model_config_id=ctx.settings.adjudication_ai_model_config_id,
+                        model=model,
+                        model_config_id=model_config_id,
                     )
                     if prepared is not None:
                         pending_adjudication.append(
@@ -451,14 +484,15 @@ class OrganizationPersistHandler:
             ]
             commit_session_before_session_free_llm(session)
             max_workers = canonical_adjudication_max_concurrent()
+            model, model_config_id = _adjudication_llm()
             variant_results = run_callables_parallel(
                 [
                     lambda spec=spec: llm_suggest_organization_name_variants(
                         name=spec.name,
                         normalized_name=spec.normalized_name,
                         organization_type=spec.organization_type,
-                        model=adj_model,
-                        model_config_id=ctx.settings.adjudication_ai_model_config_id,
+                        model=model,
+                        model_config_id=model_config_id,
                     )
                     for spec in variant_specs
                 ],
@@ -491,6 +525,7 @@ class OrganizationPersistHandler:
                         auto_apply_canonicalization=ctx.settings.auto_apply_canonicalization,
                     )
                 if ai_assisted:
+                    model, model_config_id = _adjudication_llm()
                     _queue_adjudication_or_apply(
                         session,
                         ctx,
@@ -501,7 +536,8 @@ class OrganizationPersistHandler:
                             plan=plan,
                         ),
                         pending_adjudication=pending_adjudication,
-                        adj_model=adj_model,
+                        adj_model=model,
+                        adj_config_id=model_config_id,
                     )
                 else:
                     _apply_organization_plan_and_mention(

@@ -89,26 +89,29 @@ class GeocodeAgentParams(BaseModel):
         description="Stylebook id for DB-backed cache (worker: BACKFIELD_PROJECT_ID + useCache)",
     )
     evaluationModel: str = Field(
-        default="gpt-5-nano",
-        description="OpenAI model for judging ambiguous geocoder results and refining location display lines",
+        default="",
+        description=(
+            "Provider model id for judging ambiguous geocoder results and refining location "
+            "display lines (set via node panel / catalog pin)"
+        ),
     )
     geographicReasoningModel: str = Field(
-        default="gpt-5-nano",
+        default="",
         description=(
-            "OpenAI model for geographic research and decision-making during external geocode "
-            "(place addressability, search queries, candidate selection)"
+            "Provider model id for geographic research and decision-making during external "
+            "geocode (place addressability, search queries, candidate selection)"
         ),
     )
     geographicEstimationModel: str = Field(
-        default="gpt-5-nano",
+        default="",
         description=(
-            "OpenAI model for LLM geometry estimation when geocoders cannot resolve a location "
-            "(intersection points, region/street/natural bounding boxes)"
+            "Provider model id for LLM geometry estimation when geocoders cannot resolve a "
+            "location (Overpass intersection helpers, region/street/natural bounding boxes)"
         ),
     )
     routerModel: str = Field(
-        default="gpt-5-nano",
-        description="OpenAI model for post-cache route_strategy JSON",
+        default="",
+        description="Provider model id for post-cache route_strategy JSON",
     )
     evaluationAiModelConfigId: Optional[str] = Field(
         default=None,
@@ -143,18 +146,18 @@ class GeocodeAgentParams(BaseModel):
 
     @model_validator(mode="after")
     def _coerce_empty_model_strings(self) -> "GeocodeAgentParams":
-        """Saved graphs may persist empty strings, which override Field defaults and break routing."""
-        defaults = (
-            ("evaluationModel", "gpt-5-nano"),
-            ("routerModel", "gpt-5-nano"),
-            ("geographicReasoningModel", "gpt-5-nano"),
-            ("geographicEstimationModel", "gpt-5-nano"),
+        """Normalize blank legacy model strings; catalog pins remain the preferred source."""
+        keys = (
+            "evaluationModel",
+            "routerModel",
+            "geographicReasoningModel",
+            "geographicEstimationModel",
         )
         updates: dict[str, str] = {}
-        for key, default in defaults:
+        for key in keys:
             raw = getattr(self, key)
-            if not (str(raw) if raw is not None else "").strip():
-                updates[key] = default
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                updates[key] = ""
         if updates:
             return self.model_copy(update=updates)
         return self

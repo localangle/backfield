@@ -175,7 +175,7 @@ def test_build_proposals_from_partition_merge_and_keep_separate() -> None:
     assert {tuple(proposal.member_ids) for proposal in keep} == {("a", "c"), ("b", "c")}
 
 
-def test_build_proposals_skips_location_merge_across_incompatible_place_kinds() -> None:
+def test_build_proposals_ignores_place_kind_for_location_merges() -> None:
     members = [
         CleanupClusterMember(
             id="city",
@@ -203,24 +203,24 @@ def test_build_proposals_skips_location_merge_across_incompatible_place_kinds() 
         members=members,
         groups=groups,
     )
-    assert [proposal for proposal in proposals if proposal.action == "merge"] == []
+    assert [proposal.action for proposal in proposals] == ["merge"]
 
 
-def test_build_proposals_allows_location_merge_of_same_label_cross_type() -> None:
+def test_build_proposals_skips_location_merge_across_conflicting_district_kinds() -> None:
     members = [
         CleanupClusterMember(
             id="keeper",
-            label="Near North Side, Chicago, IL",
+            label="Congressional District 1, IL",
             linked_substrate_count=4,
             mention_count=9,
-            location_type="neighborhood",
+            location_type="political_district",
         ),
         CleanupClusterMember(
             id="dupe",
-            label="Near North Side, Chicago, IL",
+            label="1st Judicial Subcircuit, IL",
             linked_substrate_count=0,
             mention_count=0,
-            location_type="place",
+            location_type="political_district",
         ),
     ]
     groups = parse_cluster_partition_response(
@@ -234,5 +234,4 @@ def test_build_proposals_allows_location_merge_of_same_label_cross_type() -> Non
         members=members,
         groups=groups,
     )
-    merge = next(proposal for proposal in proposals if proposal.action == "merge")
-    assert merge.target_canonical_id == "keeper"
+    assert [proposal for proposal in proposals if proposal.action == "merge"] == []

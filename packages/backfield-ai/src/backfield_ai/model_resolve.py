@@ -80,9 +80,9 @@ def resolve_geocode_litellm_models(
     router_id = getattr(params, "routerAiModelConfigId", None)
     geo_id = getattr(params, "geographicReasoningAiModelConfigId", None)
     est_id = getattr(params, "geographicEstimationAiModelConfigId", None)
-    eval_fallback = str(params.evaluationModel)
-    router_fallback = str(params.routerModel)
-    geo_fallback = str(getattr(params, "geographicReasoningModel", None) or "gpt-5-nano")
+    eval_fallback = str(getattr(params, "evaluationModel", None) or "").strip()
+    router_fallback = str(getattr(params, "routerModel", None) or "").strip()
+    geo_fallback = str(getattr(params, "geographicReasoningModel", None) or "").strip()
     est_fallback = str(getattr(params, "geographicEstimationModel", None) or "").strip()
 
     if eval_id:
@@ -418,6 +418,23 @@ def resolve_generative_default_model_config_id(
         "Multiple generative models are enabled for this project. Set a default generative "
         "model on the project Models tab.",
     )
+
+
+def resolve_generative_default_provider_model(
+    session: Session,
+    project_id: int,
+) -> tuple[str, str]:
+    """Return ``(provider_model_id, model_config_id)`` for the project generative default."""
+    config_id = resolve_generative_default_model_config_id(session, project_id)
+    cfg = session.get(BackfieldAiModelConfig, config_id)
+    if cfg is None:
+        raise EmbeddingConfigurationError("Configured generative model not found.")
+    provider_model = str(cfg.provider_model_id or "").strip()
+    if not provider_model:
+        raise EmbeddingConfigurationError(
+            "Configured generative model has no provider model id."
+        )
+    return provider_model, config_id
 
 
 def resolve_semantic_hyde_model_config_id(

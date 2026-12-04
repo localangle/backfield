@@ -37,7 +37,7 @@ export default function Index() {
   const {
     projectScopeSlug,
     workflowScopeSuffix,
-    filterScopeSuffix,
+    catalogScopeSuffix,
     stylebookSlug,
     catalogBasePath,
   } = useProjectCatalogScope()
@@ -79,7 +79,7 @@ export default function Index() {
   }, [projectScopeSlug, stylebookSlug, workflowProjectsReady, hasWorkflowProjects])
 
   const handleEntityTypeClick = (card: (typeof ENTITY_HOME_CARDS)[number]) => {
-    const suffix = card.canonicalFirst ? filterScopeSuffix : workflowScopeSuffix
+    const suffix = card.canonicalFirst ? catalogScopeSuffix : workflowScopeSuffix
     const pathSegment = card.canonicalFirst ? "canonical" : "candidates"
     navigate(`${catalogBasePath}/${card.routeSegment}/${pathSegment}${suffix}`)
   }

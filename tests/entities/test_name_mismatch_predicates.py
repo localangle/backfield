@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from backfield_entities.entities.location.catalog_provenance import (
+    is_location_alias_trusted_for_link_checks,
+    is_location_catalog_editorial_provenance,
+)
 from backfield_entities.entities.location.link_identity import (
     location_link_is_obvious_mismatch,
     location_merge_pair_blocked,
+    location_names_are_obvious_variants,
     location_names_share_obvious_identity,
+)
+from backfield_entities.entities.organization.catalog_provenance import (
+    is_organization_catalog_editorial_provenance,
 )
 from backfield_entities.entities.organization.name_mismatch import (
     organization_link_is_obvious_mismatch,
@@ -153,6 +161,12 @@ def test_organization_mismatch_editorial_alias_rescued() -> None:
     )
 
 
+def test_organization_maintenance_provenance_is_editorial() -> None:
+    assert is_organization_catalog_editorial_provenance(
+        "stylebook_agent_organization_maintenance"
+    )
+
+
 def test_organization_mismatch_equal_normalized_rescued() -> None:
     assert not organization_link_is_obvious_mismatch(
         substrate_name="Chicago Police Department",
@@ -256,48 +270,14 @@ def test_location_mismatch_loop_alias_not_flagged() -> None:
     )
 
 
-def test_location_merge_blocked_venue_into_containing_city() -> None:
-    assert location_merge_pair_blocked(
-        source_label="Perman, Chicago, IL",
-        source_location_type="place",
-        target_label="Chicago, IL",
-        target_location_type="city",
-    )
-
-
-def test_location_merge_blocked_is_symmetric_for_city_keeper_order() -> None:
-    assert location_merge_pair_blocked(
-        source_label="Chicago, IL",
-        source_location_type="city",
-        target_label="Fox32, Chicago, IL",
-        target_location_type="place",
-    )
-
-
-def test_location_merge_allowed_same_type() -> None:
+def test_location_merge_is_never_blocked_by_place_kind() -> None:
     assert not location_merge_pair_blocked(
-        source_label="Chicago Shakespeare Theatre, Chicago, IL",
-        source_location_type="place",
-        target_label="Chicago Shakespeare Theater, Chicago, IL",
-        target_location_type="place",
+        source_label="Perman, Chicago, IL",
+        target_label="Chicago, IL",
     )
-
-
-def test_location_merge_allowed_same_label_cross_type() -> None:
     assert not location_merge_pair_blocked(
         source_label="Near North Side, Chicago, IL",
-        source_location_type="place",
         target_label="Near North Side, Chicago, IL",
-        target_location_type="neighborhood",
-    )
-
-
-def test_location_merge_allowed_missing_types() -> None:
-    assert not location_merge_pair_blocked(
-        source_label="Kentucky",
-        source_location_type=None,
-        target_label="Kentucky, US",
-        target_location_type="state",
     )
 
 
@@ -344,31 +324,17 @@ def test_location_mismatch_same_kind_congressional_district_not_flagged() -> Non
     )
 
 
-def test_location_merge_blocked_political_district_into_same_named_city() -> None:
-    """Identity escape hatch must not merge a district canonical into its city."""
-    assert location_merge_pair_blocked(
-        source_label="Chicago, IL",
-        source_location_type="political_district",
-        target_label="Chicago, IL",
-        target_location_type="city",
-    )
-
-
 def test_location_merge_blocked_conflicting_district_kinds() -> None:
     assert location_merge_pair_blocked(
         source_label="1st Judicial Subcircuit, IL",
-        source_location_type="political_district",
         target_label="Congressional District 1, IL",
-        target_location_type="political_district",
     )
 
 
 def test_location_merge_allowed_same_kind_political_districts() -> None:
     assert not location_merge_pair_blocked(
         source_label="Congressional District 13, Illinois, US",
-        source_location_type="political_district",
         target_label="Congressional District 13, IL",
-        target_location_type="political_district",
     )
 
 
@@ -383,3 +349,58 @@ def test_location_mismatch_case_only_difference_not_flagged() -> None:
         canonical_label="YMCA, West Garfield Park, Chicago, IL",
         canonical_location_type="place",
     )
+
+
+def test_location_identity_ignores_spelling_accents_and_apostrophes() -> None:
+    same_place_pairs = [
+        ("Chopin Theatre, Chicago, IL", "Chopin Theater, Chicago, IL"),
+        ("Taquería La Paz, Chicago, IL", "Taqueria La Paz, Chicago, IL"),
+        ("Fitzgerald\u2019s, Berwyn, IL", "Fitzgeralds, Berwyn, IL"),
+        ("Saint Sabina, Chicago, IL", "St. Sabina, Chicago, IL"),
+    ]
+    for substrate_name, canonical_label in same_place_pairs:
+        assert location_names_share_obvious_identity(substrate_name, canonical_label)
+
+
+def test_location_variants_run_together_words_and_shortened_names() -> None:
+    assert location_names_are_obvious_variants(
+        substrate_name="LaSalle Corridor, Chicago, IL",
+        substrate_location_type="place",
+        canonical_label="La Salle Corridor, Chicago, IL",
+        canonical_location_type="place",
+    )
+    assert location_names_are_obvious_variants(
+        substrate_name="Raven Theatre, Edgewater, Chicago, IL",
+        substrate_location_type="place",
+        canonical_label="Raven, Edgewater, Chicago, IL",
+        canonical_location_type="place",
+    )
+
+
+def test_location_variants_do_not_cover_a_place_inside_a_neighborhood() -> None:
+    """``Lincoln Park`` is a word subset of ``Lincoln Park Zoo`` but they are different places."""
+    assert not location_names_are_obvious_variants(
+        substrate_name="Lincoln Park Zoo, Chicago, IL",
+        substrate_location_type="place",
+        canonical_label="Lincoln Park, Chicago, IL",
+        canonical_location_type="neighborhood",
+    )
+
+
+def test_location_variants_reject_unrelated_names() -> None:
+    assert not location_names_are_obvious_variants(
+        substrate_name="Southside Recycling, East Side, Chicago, IL",
+        substrate_location_type="place",
+        canonical_label="General Iron, Southeast Side, Chicago, IL",
+        canonical_location_type="place",
+    )
+
+
+def test_cleanup_aliases_are_trusted_for_link_checks_but_not_editorial() -> None:
+    trusted = ("stylebook_cleanup_merge", "stylebook_cleanup_ai_review", "stylebook_ui_link")
+    for provenance in trusted:
+        assert is_location_alias_trusted_for_link_checks(provenance)
+    assert not is_location_alias_trusted_for_link_checks("substrate_ingest")
+    assert not is_location_alias_trusted_for_link_checks(None)
+    # Pruning protection stays limited to intentional catalog rows.
+    assert not is_location_catalog_editorial_provenance("stylebook_cleanup_merge")

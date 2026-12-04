@@ -3430,3 +3430,100 @@ def test_linked_neighborhood_mismatch_skips_alias_refresh_and_replans() -> None:
         assert not any("uptown" in str(a.normalized_alias) for a in aliases)
         if refreshed.stylebook_location_canonical_id is not None:
             assert str(refreshed.stylebook_location_canonical_id) == uptown_id
+
+
+def test_linked_row_that_fails_gate_keeps_its_own_canonical() -> None:
+    """A same-name link the gate objects to is kept, not replaced by a new canonical."""
+    engine = create_engine("sqlite://", echo=False)
+    SQLModel.metadata.create_all(engine)
+    uptown_pt = {"type": "Point", "coordinates": [-87.65, 41.97]}
+
+    with Session(engine) as session:
+        project_id = _bootstrap_project(session, org_slug="org-keep", project_slug="proj-keep")
+        proj = session.get(BackfieldProject, project_id)
+        assert proj is not None
+        ws = session.get(BackfieldWorkspace, int(proj.workspace_id))  # type: ignore[arg-type]
+        sb_id = int(ws.stylebook_id)
+
+        # The canonical contradicts itself (declared polygon, point payload), so the gate objects.
+        uptown = StylebookLocationCanonical(
+            stylebook_id=sb_id,
+            label="Uptown, Chicago, IL",
+            slug="uptown-chicago-il",
+            location_type="neighborhood",
+            status="active",
+            geometry_json=uptown_pt,
+            geometry_type="Polygon",
+            formatted_address="Uptown, Chicago, IL",
+        )
+        session.add(uptown)
+        session.commit()
+        session.refresh(uptown)
+        uptown_id = str(uptown.id)
+
+        loc = SubstrateLocation(
+            project_id=project_id,
+            name="Uptown, Chicago, IL",
+            normalized_name="uptown, chicago, il",
+            location_type="neighborhood",
+            status="active",
+            external_source="stylebook_location",
+            external_id=f"stylebook:{uptown_id}:uptown-chicago-il",
+            identity_fingerprint="fp-uptown-keep",
+            formatted_address="Uptown, Chicago, IL",
+            geometry_json=uptown_pt,
+            geometry_type="Point",
+            stylebook_location_canonical_id=uptown_id,
+            canonical_link_status=CANONICAL_LINK_LINKED,
+            source_kind="agate_geocode",
+        )
+        session.add(loc)
+        session.add(AgateRun(id="run-keep", graph_id="graph-keep", status="pending"))
+        session.commit()
+        session.refresh(loc)
+        loc_id = int(loc.id)  # type: ignore[arg-type]
+
+        persist_from_consolidated(
+            session,
+            project_id=project_id,
+            graph_id="graph-keep",
+            run_id="run-keep",
+            consolidated={
+                "text": "A story from Uptown.",
+                "url": "https://example.com/uptown-keep",
+                "places": {
+                    "areas": {
+                        "states": [],
+                        "counties": [],
+                        "cities": [],
+                        "neighborhoods": [
+                            _neighborhood_entry(
+                                entry_id="n:up-keep",
+                                name="Uptown, Chicago, IL",
+                                canonical_id=uptown_id,
+                                geometry=uptown_pt,
+                            )
+                        ],
+                        "regions": [],
+                        "other": [],
+                    },
+                    "points": [],
+                    "needs_review": [],
+                },
+            },
+            db_output_params={"auto_apply_canonicalization": True, "stylebook_id": sb_id},
+        )
+        session.commit()
+
+        refreshed = session.get(SubstrateLocation, loc_id)
+        assert refreshed is not None
+        assert refreshed.stylebook_location_canonical_id == uptown_id
+        assert refreshed.canonical_link_status == CANONICAL_LINK_LINKED
+        reasons = refreshed.canonical_review_reasons_json or []
+        assert any(r.get("code") == "link_gate_veto_retained" for r in reasons)
+        assert len(session.exec(select(SubstrateLocation)).all()) == 1
+        assert len(session.exec(select(StylebookLocationCanonical)).all()) == 1
+        mentions = session.exec(
+            select(SubstrateLocationMention).where(SubstrateLocationMention.location_id == loc_id)
+        ).all()
+        assert len(mentions) == 1

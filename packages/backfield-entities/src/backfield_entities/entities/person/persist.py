@@ -30,6 +30,7 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_UNLINKED,
     CANONICAL_LINK_WAIVED,
 )
+from backfield_entities.canonical.link_commit_gate import log_plan_skipped_for_linked_row
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.canonical.slug import flush_new_canonical_with_slug_retry
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
@@ -450,6 +451,13 @@ def apply_canonical_persist_plan_review_only(
     plan: CanonicalPersistPlan,
     people_bucket: str,
 ) -> None:
+    existing_canonical_id = person.stylebook_person_canonical_id
+    if existing_canonical_id is not None:
+        # Another worker or an earlier entry already linked this row; never overwrite it.
+        log_plan_skipped_for_linked_row(
+            entity_type="person", row_id=person.id, canonical_id=str(existing_canonical_id)
+        )
+        return
     _ = stylebook_id
     _ = people_bucket
     reasons: list[dict[str, Any]] = [dict(r) for r in plan.resolution_reasons]
@@ -518,6 +526,13 @@ def apply_canonical_persist_plan(
     provenance: str = "substrate_ingest",
     auto_apply_canonicalization: bool = False,
 ) -> None:
+    existing_canonical_id = person.stylebook_person_canonical_id
+    if existing_canonical_id is not None:
+        # Another worker or an earlier entry already linked this row; never overwrite it.
+        log_plan_skipped_for_linked_row(
+            entity_type="person", row_id=person.id, canonical_id=str(existing_canonical_id)
+        )
+        return
     _ = people_bucket
     _ = auto_apply_canonicalization
     reasons = [dict(r) for r in plan.resolution_reasons]

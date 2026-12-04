@@ -255,7 +255,7 @@ def _location_merge_group_blocked(
     *,
     keeper_id: str,
 ) -> bool:
-    """True when any member pairs with the keeper across incompatible place kinds."""
+    """True when any member pairs with the keeper across conflicting district kinds."""
     keeper = next((member for member in group_members if str(member.id) == keeper_id), None)
     if keeper is None:
         return False
@@ -263,10 +263,7 @@ def _location_merge_group_blocked(
         if str(member.id) == keeper_id:
             continue
         if location_merge_pair_blocked(
-            source_label=str(member.label),
-            source_location_type=member.location_type,
-            target_label=str(keeper.label),
-            target_location_type=keeper.location_type,
+            source_label=str(member.label), target_label=str(keeper.label)
         ):
             return True
     return False
@@ -288,8 +285,8 @@ def build_proposals_from_partition(
         group_members = [by_id[member_id] for member_id in group.member_ids if member_id in by_id]
         if len(group_members) >= 2:
             keeper_id = choose_keeper_member_id(group_members)
-            # Never propose merging incompatible place kinds (e.g. a venue into its
-            # containing city); leave those groups for manual review instead.
+            # Never propose merging conflicting district kinds; leave those groups for
+            # manual review instead.
             if check_id == "duplicate-locations" and _location_merge_group_blocked(
                 group_members, keeper_id=keeper_id
             ):

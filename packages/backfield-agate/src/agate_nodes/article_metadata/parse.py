@@ -6,12 +6,49 @@ import json
 import logging
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 from agate_nodes.article_metadata.category_labels import resolve_allowed_category
 from agate_nodes.article_metadata.presets import MAX_MULTI_VALUE_COUNT
 
 logger = logging.getLogger(__name__)
+
+
+class MissingMetadataFieldsError(ValueError):
+    """The model answered but left out required fields (a retry can usually fix it)."""
+
+    def __init__(self, message: str, *, missing_fields: list[str]) -> None:
+        super().__init__(message)
+        self.missing_fields = missing_fields
+
+
+def build_missing_fields_retry_suffix(missing_fields: list[str]) -> str:
+    """Prompt suffix for a single corrective LLM retry after required fields were omitted."""
+    names = ", ".join(f"`{name}`" for name in missing_fields)
+    return (
+        "\n\n## Correction required\n"
+        f"Your previous JSON left out required fields: {names}.\n"
+        "Respond again with ONLY valid JSON that includes every field in the output format, "
+        "each with a real value (never empty).\n"
+    )
+
+
+def _missing_fields_from_validation_error(exc: Exception) -> list[str]:
+    """Names of required fields the model left out, or [] when anything else went wrong."""
+    if not isinstance(exc, ValidationError):
+        return []
+    errors = exc.errors()
+    if not errors or any(error["type"] != "missing" for error in errors):
+        return []
+    return [str(error["loc"][0]) for error in errors if error["loc"]]
+
+
+def _validation_failure(message: str, exc: Exception) -> ValueError:
+    """A ValueError for a failed validation; retryable when only required fields are missing."""
+    missing = _missing_fields_from_validation_error(exc)
+    if missing:
+        return MissingMetadataFieldsError(message, missing_fields=missing)
+    return ValueError(message)
 
 
 class ArticleMetadataLLMResponse(BaseModel):
@@ -415,7 +452,7 @@ def parse_article_metadata_response(
     try:
         parsed = ArticleMetadataLLMResponse.model_validate(data)
     except Exception as exc:
-        raise ValueError(f"Invalid article metadata response: {exc}") from exc
+        raise _validation_failure(f"Invalid article metadata response: {exc}", exc) from exc
 
     allowed = {label.strip() for label in allowed_categories if label.strip()}
     resolved_category = resolve_allowed_category(
@@ -465,7 +502,9 @@ def parse_multi_value_metadata_response(
             parsed = ArticleMetadataLLMResponse.model_validate(normalized)
         except Exception as exc:
             preview = raw_item if isinstance(raw_item, dict) else repr(raw_item)
-            raise ValueError(f"Invalid subject entry: {exc}; raw={preview!r}") from exc
+            raise _validation_failure(
+                f"Invalid subject entry: {exc}; raw={preview!r}", exc
+            ) from exc
         resolved_category = resolve_allowed_category(
             parsed.category,
             allowed,

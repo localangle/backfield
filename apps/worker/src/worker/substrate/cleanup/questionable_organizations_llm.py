@@ -8,14 +8,11 @@ from backfield_ai.catalog_runtime import resolve_llm_auth_for_model_config
 from backfield_ai.credentials import merge_project_and_org_llm_api_keys
 from backfield_ai.embeddings import EmbeddingConfigurationError
 from backfield_ai.litellm_model import effective_litellm_model_row
-from backfield_ai.model_resolve import resolve_generative_default_model_config_id
+from backfield_ai.model_resolve import resolve_generative_default_provider_model
 from backfield_db import BackfieldAiModelConfig, BackfieldProject
 from backfield_entities.quality.check_runs import CleanupRunScope
 from backfield_entities.quality.finders._questionable_organization_evidence import (
     organization_project_ids,
-)
-from backfield_entities.quality.llm_questionable_organizations import (
-    DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
 )
 from sqlmodel import Session
 
@@ -53,7 +50,9 @@ def resolve_questionable_organization_llm_context(
         raise ValueError(f"Project {project_id} not found.")
 
     try:
-        model_config_id = resolve_generative_default_model_config_id(session, project_id)
+        provider_model, model_config_id = resolve_generative_default_provider_model(
+            session, project_id
+        )
     except EmbeddingConfigurationError as exc:
         raise ValueError(str(exc)) from exc
 
@@ -61,7 +60,6 @@ def resolve_questionable_organization_llm_context(
     if cfg is None:
         raise ValueError("Configured generative model not found.")
 
-    provider_model = str(cfg.provider_model_id or DEFAULT_QUESTIONABLE_ORG_LLM_MODEL).strip()
     overlay = merge_project_and_org_llm_api_keys(session, project_id)
     _lm, catalog_key, api_base = resolve_llm_auth_for_model_config(
         session,

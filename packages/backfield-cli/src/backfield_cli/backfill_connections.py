@@ -12,6 +12,8 @@ from typing import Any
 
 from backfield_ai.agate_llm_bridge import call_llm_tracked_sync
 from backfield_ai.credentials import merge_project_and_org_llm_api_keys
+from backfield_ai.embeddings import EmbeddingConfigurationError
+from backfield_ai.model_resolve import resolve_generative_default_provider_model
 from backfield_ai.tracking_context import (
     LlmAttemptTrackingContext,
     attach_llm_tracking_context,
@@ -38,7 +40,11 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--after-article-id", type=int, default=0)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--max-requests-per-article", type=int, default=16)
-    parser.add_argument("--model", default="gpt-5-nano")
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Provider model id (default: project generative default)",
+    )
     parser.add_argument("--model-config-id")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--report", type=Path)
@@ -159,15 +165,26 @@ def run(args: argparse.Namespace) -> int:
             "articles": [],
             "resume_cursor": args.after_article_id,
         }
+        explicit_model = (args.model or "").strip() or None
+        explicit_config_id = (args.model_config_id or "").strip() or None
         settings = DbOutputCanonicalSettings(
-            adjudication_model=str(args.model),
-            adjudication_ai_model_config_id=args.model_config_id,
+            adjudication_model=explicit_model or "",
+            adjudication_ai_model_config_id=explicit_config_id,
         )
         for article in articles:
             article_id = int(article.id)  # type: ignore[arg-type]
             project_id = int(article.project_id)
             with Session(get_engine()) as session:
                 overlay = merge_project_and_org_llm_api_keys(session, project_id)
+                if explicit_model or explicit_config_id:
+                    conn_model, conn_config_id = explicit_model or "", explicit_config_id
+                else:
+                    try:
+                        conn_model, conn_config_id = resolve_generative_default_provider_model(
+                            session, project_id
+                        )
+                    except EmbeddingConfigurationError as exc:
+                        raise ValueError(str(exc)) from exc
                 tracking_token = attach_llm_tracking_context(
                     LlmAttemptTrackingContext(project_id=project_id, run_id=None)
                 )
@@ -179,6 +196,8 @@ def run(args: argparse.Namespace) -> int:
                             article_id=article_id,
                             article_text=str(article.text or ""),
                             settings=settings,
+                            model=conn_model,
+                            model_config_id=conn_config_id,
                             call_llm=_call_llm,
                             max_requests=int(args.max_requests_per_article),
                             defer_overflow=False,

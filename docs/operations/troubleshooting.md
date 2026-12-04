@@ -110,11 +110,20 @@ This serializes nodes within each item; it does not change concurrency across di
 ## Extract nodes fail with truncated JSON
 
 Person, Organization, and Place Extract can fail with `Unterminated string` or similar
-JSON parse errors when a GPT-5.6 model (Terra/Luna especially) spends the completion
-budget on hidden reasoning and returns a half-written object. Backfield forces
-`reasoning_effort=none` and an explicit `max_completion_tokens` for `gpt-5.6*` and
-retries once when the JSON is truncated. If failures persist, add Document Chunker or
-switch the extract node to GPT-5.5.
+JSON parse errors when a GPT-5.6 or GPT-6 model (Terra/Luna especially) spends the
+completion budget on hidden reasoning and returns a half-written object. Backfield
+forces `reasoning_effort=none` and an explicit `max_completion_tokens` for `gpt-5.6*`
+and `gpt-6*`. When a reply is cut off by that budget it retries once with a larger one (four
+times the budget, up to the model's output limit and 65,536 tokens); a reply that ended
+normally but is not valid JSON is retried once with the same budget. If failures persist, add
+Document Chunker or switch the extract node to GPT-5.5. A failed call's error message shows
+`output_chars` and the last 300 characters of the reply: a repeating tail means the model
+looped, which a larger budget will not fix.
+
+If the error says the model provider's content filter stopped the reply (`finish_reason`
+`content_filter`), the provider blocked the output partway through, usually on an article
+about violence. Backfield does not retry it, because the same input gets the same block.
+Re-run the item with a different model on that node, or accept the failure for that article.
 
 ## Extract nodes succeed but return no entities
 
@@ -137,6 +146,33 @@ PostGIS geography rejects shapes with an edge half the globe wide, such as an LL
 natural place covering the whole world (for example "the Moon"). Saved places now drop such
 geometry and keep the place without a boundary (logged as `Dropping geometry too wide to
 store`), and the natural-place estimate rejects boxes 180 degrees or wider.
+
+## Neighborhoods or regions show a city-level name
+
+If many different neighborhoods or regions in the Stylebook duplicate-locations list are named
+only `Chicago, IL` (city and state), the display-label step shortened them. This is fixed for new
+runs: the label keeps the named area first (`South Chicago, Chicago, IL`). Rows saved earlier
+are repaired with `backfield repair-area-location-labels`. It renames each row and moves it to
+the canonical for its real name (the one the geocoder already matched, an existing canonical
+with the same label, or a new one), then removes canonicals left empty. It is a dry run unless
+you add `--apply`; `--project-id N` limits it to one project and `--json` lists every change.
+Row identity is left as it was, so a later run of the same article creates a correctly named
+row beside the repaired one instead of reusing it; both link to the same canonical. Rows whose
+geocode was rejected are skipped and reported so a person can decide.
+
+## Different branches of a chain look like duplicates
+
+Several `Starbucks, Chicago, IL` entries in the duplicate-locations list are usually different
+stores. For new runs, the display-label step marks chain venues (one branch of a brand with
+many locations) and, when the article gave a street address with a house number, writes the
+street into the name: `Starbucks, 5807 S. Western Ave., Chicago, IL`. One-of-a-kind places keep
+the plain label. Chains saved earlier are repaired with `backfield repair-chain-venue-labels`
+(dry run unless `--apply`). It treats a venue as a chain when rows with the same name in the
+same city sit at four or more places at least 500 meters apart, renames each branch, and gives
+it its own canonical. A large single venue found at several addresses can look like a chain, so
+review the dry run's venue list and pass `--exclude-venue "Name"` (repeatable) for any that are
+not. The street is written as the article gave it, so the same store described two ways
+(`S. State St.` and `South State Street`) can still appear twice.
 
 ## Provider or secret errors
 

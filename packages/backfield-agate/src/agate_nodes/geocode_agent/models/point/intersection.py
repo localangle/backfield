@@ -42,7 +42,7 @@ class Intersection(Point):
         raw = getattr(self, "_geographic_reasoning_llm_model", None)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
-        return "gpt-5-nano"
+        return ""
 
     def _geographic_reasoning_model_config_id(self) -> str | None:
         raw = getattr(self, "_geographic_reasoning_ai_model_config_id", None)
@@ -102,14 +102,19 @@ class Intersection(Point):
         self,
         openai_api_key: Optional[str],
     ) -> Optional[GeocodingResult]:
-        if not has_llm_auth(openai_api_key, self._geographic_reasoning_model_config_id()):
+        if not has_llm_auth(openai_api_key, self._geographic_estimation_model_config_id()):
             return None
 
         try:
             search_text = self._original_text or self.name
             if self._geocode_hints and self._geocode_hints.strip():
                 search_text = f"{search_text}\n\nGeocode hints: {self._geocode_hints.strip()}"
-            intersections, queries = await find_intersection_coordinates_from_text(search_text, openai_api_key)
+            intersections, queries = await find_intersection_coordinates_from_text(
+                search_text,
+                openai_api_key,
+                model=self._geographic_estimation_litellm_model(),
+                model_config_id=self._geographic_estimation_model_config_id(),
+            )
             for idx, query in enumerate(queries):
                 logger.info("Overpass query %d for %s: %s", idx + 1, self.name, query[:200])
 

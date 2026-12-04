@@ -38,6 +38,9 @@ Stylebook-scoped families under `/v1/stylebooks/{stylebook_slug}` provide list/s
 - `/canonical-organizations`
 
 Canonical identifiers are UUID strings. Catalog responses expose immutable slugs for stable links. Project filters narrow mention and evidence counts without changing catalog ownership.
+Canonical location, person, and organization lists return active records by default; use
+`status=inactive` for retained audit rows or `status=all` for both. The location `PATCH` does not
+accept `status`; records are retired through the cleanup API.
 
 Location geometry uses GeoJSON `Point`, `Polygon`, or `MultiPolygon` with longitude-latitude coordinate order. Canonical and saved-place geometry PATCH routes write GeoJSON together with PostGIS `geometry`, `geometry_type`, and H3 (article geo-search requires PostGIS; a write that cannot bind PostGIS is rejected rather than leaving GeoJSON/H3 updated alone). Editors can copy a canonical location’s current geography onto selected linked saved places with `POST /v1/stylebooks/{stylebook_slug}/canonical-locations/{id}/geometry/apply-to-substrates`. That write marks those saved places so later ingest does not replace the editorial shape, and it deletes matching project geocode-cache rows.
 
@@ -116,7 +119,9 @@ project-scoped content such as metadata and connections.
 - duplicate checks for locations, people, and organizations;
 - missing-geometry and canonical/entity mismatch checks;
 - questionable-person and questionable-organization checks with keep, delete, and bulk actions;
-- merge and empty-canonical deletion actions for all current canonical domains;
+- merge and empty-canonical deletion actions for all current canonical domains. Merges (and AI-review
+  merges) share one apply path, `backfield_entities.cleanup.apply_merge`, that runs the merge, queues
+  the semantic reindex, and writes the activity row;
 - dismissal recording;
 - optional AI review with proposal listing, acceptance, rejection, status, and cancellation.
   AI review resolves provider credentials from the selected Agate model config and organization

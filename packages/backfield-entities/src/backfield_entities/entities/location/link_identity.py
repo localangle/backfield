@@ -9,8 +9,12 @@ from backfield_entities.canonical.jurisdiction import district_kind_keywords_con
 from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 from backfield_entities.ingest.geocode_cache.sanity import cache_hit_sane_for_substrate
+from backfield_entities.text.match_normalize import match_fold_key
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+# Spelling variants of the same word, compared as one token.
+_SPELLING_VARIANTS: dict[str, str] = {"theatre": "theater", "centre": "center", "saint": "st"}
 
 _LOCATION_STOP_WORDS: frozenset[str] = frozenset(
     {
@@ -98,7 +102,10 @@ def normalize_location_alias_key(value: str | None) -> str:
 
 
 def _compare_key(text: str) -> str:
-    return _NON_ALNUM_RE.sub(" ", (text or "").strip().lower()).strip()
+    """Lowercase, accent-folded key with apostrophes dropped and spelling variants unified."""
+    folded = match_fold_key(text).replace("'", "")
+    tokens = _NON_ALNUM_RE.sub(" ", folded).split()
+    return " ".join(_SPELLING_VARIANTS.get(token, token) for token in tokens)
 
 
 def _first_segment_key(text: str) -> str:
@@ -203,6 +210,39 @@ def location_names_share_obvious_identity(
     return len(head_shared) >= 2
 
 
+_MIN_VARIANT_TOKEN_CHARS = 4
+
+
+def location_names_are_obvious_variants(
+    *,
+    substrate_name: str,
+    substrate_location_type: str | None,
+    canonical_label: str,
+    canonical_location_type: str | None,
+) -> bool:
+    """True when two names of comparable places are one name spelled or shortened differently.
+
+    Looser than ``location_names_share_obvious_identity``, so it is only for review lists, where
+    a missed flag is cheap. The link-commit gate must not use it: ``Lincoln Park`` is a subset of
+    ``Lincoln Park Zoo``. Covers the same words run together (``LaSalle`` / ``La Salle``) and one
+    name containing every meaningful word of the other (``Raven`` / ``Raven Theatre``).
+    """
+    if not types_are_comparable(substrate_location_type, canonical_location_type):
+        return False
+    substrate_head = _strip_leading_the(_first_segment_key(substrate_name))
+    canonical_head = _strip_leading_the(_first_segment_key(canonical_label))
+    if not substrate_head or not canonical_head:
+        return False
+    if substrate_head.replace(" ", "") == canonical_head.replace(" ", ""):
+        return True
+    substrate_tokens = _meaningful_location_tokens(substrate_head)
+    canonical_tokens = _meaningful_location_tokens(canonical_head)
+    shorter, longer = sorted((substrate_tokens, canonical_tokens), key=len)
+    if not shorter or sum(len(token) for token in shorter) < _MIN_VARIANT_TOKEN_CHARS:
+        return False
+    return shorter <= longer
+
+
 _MUNICIPALITY_LOCATION_TYPES: frozenset[str] = frozenset({"city", "town", "village"})
 
 
@@ -232,31 +272,15 @@ def location_district_kind_conflict(
     return district_kind_keywords_conflict(substrate_texts, canonical_texts)
 
 
-def location_merge_pair_blocked(
-    *,
-    source_label: str,
-    source_location_type: str | None,
-    target_label: str,
-    target_location_type: str | None,
-) -> bool:
-    """True when merging these canonicals would be an obvious scale/kind error.
+def location_merge_pair_blocked(*, source_label: str, target_label: str) -> bool:
+    """True when the labels name conflicting kinds of political district.
 
-    Blocks merges across deny-listed ``location_type`` pairs (e.g. a venue ``place``
-    into its containing ``city``) unless the labels clearly name the same place —
-    the identity escape hatch keeps mistyped rows of the same place mergeable.
-    Political-district conflicts are blocked without the escape hatch: a district
-    canonical labeled like its city is still not the city.
+    A place's recorded kind never blocks a merge: kinds are often wrong, and a person or agent
+    reviewing the pair decides. Only labels that name different district kinds (a judicial
+    subcircuit and a congressional district, say) are refused, because those are different
+    jurisdictions that happen to share a number.
     """
-    if location_district_kind_conflict(
-        substrate_texts=(source_label,),
-        substrate_location_type=source_location_type,
-        canonical_texts=(target_label,),
-        canonical_location_type=target_location_type,
-    ):
-        return True
-    if types_are_comparable(source_location_type, target_location_type):
-        return False
-    return not location_names_share_obvious_identity(source_label, target_label)
+    return district_kind_keywords_conflict((source_label,), (target_label,))
 
 
 def location_link_is_obvious_mismatch(
@@ -270,6 +294,7 @@ def location_link_is_obvious_mismatch(
     canonical_label: str,
     canonical_location_type: str | None,
     editorial_alias_keys: frozenset[str] | set[str] | None = None,
+    corroborated_identity_match: bool = False,
 ) -> bool:
     """True when a linked substrate row is clearly not the same place as the canonical label."""
     # District-kind conflicts flag before the editorial-alias and equal-name rescues:
@@ -294,8 +319,10 @@ def location_link_is_obvious_mismatch(
     # wording); place-head conflict is too brittle there (Eighth Ward vs Ward 8).
     s_lt = (substrate_location_type or "").strip().lower()
     c_lt = (canonical_location_type or "").strip().lower()
-    if "political_district" not in (s_lt, c_lt) and location_place_heads_conflict(
-        location_text, canonical_label
+    if (
+        not corroborated_identity_match
+        and "political_district" not in (s_lt, c_lt)
+        and location_place_heads_conflict(location_text, canonical_label)
     ):
         return True
 
@@ -307,6 +334,7 @@ def location_link_is_obvious_mismatch(
         match_formatted_address=formatted_address,
         match_location_type=canonical_location_type,
         match_geometry_type=geometry_type,
+        corroborated_identity_match=corroborated_identity_match,
     ):
         return False
 

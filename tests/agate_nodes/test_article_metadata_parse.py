@@ -6,6 +6,7 @@ import json
 
 import pytest
 from agate_nodes.article_metadata.parse import (
+    MissingMetadataFieldsError,
     parse_article_metadata_response,
     parse_subject_metadata_response,
 )
@@ -34,6 +35,24 @@ def test_rejects_category_not_in_prompt_list() -> None:
             },
             allowed_categories=["Politics", "Sports"],
         )
+
+
+def test_missing_required_fields_are_reported_as_retryable() -> None:
+    with pytest.raises(MissingMetadataFieldsError) as caught:
+        parse_article_metadata_response(
+            {"category": "Politics"},
+            allowed_categories=["Politics", "Sports"],
+        )
+    assert sorted(caught.value.missing_fields) == ["confidence", "rationale"]
+
+
+def test_a_bad_value_is_not_reported_as_missing_fields() -> None:
+    with pytest.raises(ValueError) as caught:
+        parse_article_metadata_response(
+            {"category": "Politics", "rationale": "Centers on an election.", "confidence": 1.2},
+            allowed_categories=["Politics", "Sports"],
+        )
+    assert not isinstance(caught.value, MissingMetadataFieldsError)
 
 
 def test_rejects_confidence_out_of_range() -> None:

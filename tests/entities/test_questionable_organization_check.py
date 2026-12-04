@@ -138,6 +138,7 @@ def test_build_questionable_organization_check_items_uses_llm_for_cross_catalog_
             session,
             scope=scope,
             call_llm=mock_call_llm,
+            model="test-model",
         )
         trump_items = [item for item in items if item.item_key == trump_id]
         assert len(trump_items) == 1
@@ -192,6 +193,7 @@ def test_build_questionable_organization_check_items_uses_mock_llm_for_non_auto_
             session,
             scope=scope,
             call_llm=mock_call_llm,
+            model="test-model",
         )
         assert llm_called["value"] is True
         descriptor_items = [item for item in items if item.item_key == descriptor_id]
@@ -236,5 +238,6 @@ def test_build_questionable_organization_check_items_hides_dismissed_rows(
             session,
             scope=scope,
             call_llm=mock_call_llm,
+            model="test-model",
         )
         assert all(item.item_key != trump_id for item in items)

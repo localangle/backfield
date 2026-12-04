@@ -140,7 +140,7 @@ export default function CreateLocation() {
   const { showMessage, showError, showConfirm } = useAppMessage()
   const navigate = useNavigate()
   const orgMapDefault = useOrgMapDefaultViewport()
-  const { filterScopeSuffix, catalogBasePath, stylebookSlug, projectFilterSlug } =
+  const { catalogScopeSuffix, catalogBasePath, stylebookSlug, projectFilterSlug } =
     useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const canEdit = useCanEditStylebook()
@@ -233,7 +233,7 @@ export default function CreateLocation() {
         },
         projectFilterSlug || projectSlug || undefined,
       )
-      navigate(`${catalogBasePath}/locations/canonical/${location.id}${filterScopeSuffix}`)
+      navigate(`${catalogBasePath}/locations/canonical/${location.id}${catalogScopeSuffix}`)
     } catch (error) {
       console.error("Failed to create location:", error)
       showError(
@@ -245,7 +245,7 @@ export default function CreateLocation() {
   }
 
   const handleCancel = () => {
-    navigate(`${catalogBasePath}/locations/canonical${filterScopeSuffix}`)
+    navigate(`${catalogBasePath}/locations/canonical${catalogScopeSuffix}`)
   }
 
   const geometrySource = geometryEditing ? geometryDraft : geometry
@@ -312,7 +312,7 @@ export default function CreateLocation() {
           className="mb-3"
           items={[
             { label: crumbRoot.label, to: crumbRoot.to },
-            { label: "Locations", to: `${catalogBasePath}/locations/canonical${filterScopeSuffix}` },
+            { label: "Locations", to: `${catalogBasePath}/locations/canonical${catalogScopeSuffix}` },
             { label: "Create" },
           ]}
         />

@@ -33,7 +33,7 @@ const CREATE_ORGANIZATION_TYPE_NONE = ORGANIZATION_TYPE_SELECT_NONE
 export default function CreateOrganization() {
   const { showMessage, showError } = useAppMessage()
   const navigate = useNavigate()
-  const { filterScopeSuffix, stylebookSlug, catalogBasePath, projectFilterSlug } =
+  const { catalogScopeSuffix, stylebookSlug, catalogBasePath, projectFilterSlug } =
     useProjectCatalogScope()
   const crumbRoot = useScopeBreadcrumbRoot()
   const canEdit = useCanEditStylebook()
@@ -47,7 +47,7 @@ export default function CreateOrganization() {
     [],
   )
 
-  const organizationsListHref = `${catalogBasePath}/organizations/canonical${filterScopeSuffix}`
+  const organizationsListHref = `${catalogBasePath}/organizations/canonical${catalogScopeSuffix}`
 
   const handleSubmit = async () => {
     if (!stylebookSlug) return
@@ -66,7 +66,7 @@ export default function CreateOrganization() {
         },
         projectFilterSlug || undefined,
       )
-      navigate(`${catalogBasePath}/organizations/canonical/${org.id}${filterScopeSuffix}`)
+      navigate(`${catalogBasePath}/organizations/canonical/${org.id}${catalogScopeSuffix}`)
     } catch (error) {
       console.error("Failed to create organization:", error)
       showError(
