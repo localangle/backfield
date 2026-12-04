@@ -63,4 +63,31 @@ describe('createRunFailureCopy', () => {
     expect(copy.title).toBe('Nothing to run')
     expect(copy.description).toContain('no JSON files')
   })
+
+  it('explains folders where every file was already processed', () => {
+    const copy = createRunFailureCopy(
+      new Error(
+        'API error: 400 - {"detail":"No new JSON files to process under s3://bucket/prefix/: all 3 were already processed."}',
+      ),
+    )
+    expect(copy.title).toBe('Nothing new to process')
+    expect(copy.description).toContain('Reprocess completed files')
+  })
+
+  it('explains folders with no usable files', () => {
+    const copy = createRunFailureCopy(
+      new Error(
+        'API error: 400 - {"detail":"No new JSON files with a non-empty text field under s3://bucket/prefix/."}',
+      ),
+    )
+    expect(copy.title).toBe('Nothing to run')
+    expect(copy.description).toContain('article text')
+  })
+
+  it('explains folders that cannot be opened', () => {
+    const copy = createRunFailureCopy(
+      new Error('API error: 400 - {"detail":"Could not read s3://bucket/prefix/: NoSuchBucket"}'),
+    )
+    expect(copy.title).toBe('Folder not available')
+  })
 })

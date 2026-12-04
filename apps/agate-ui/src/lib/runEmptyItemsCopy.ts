@@ -54,6 +54,27 @@ export function createRunFailureCopy(error: unknown): RunEmptyItemsCopy {
         'This folder has no JSON files to process. Add files to the folder, then try again.',
     }
   }
+  if (/No new JSON files to process under s3:\/\//i.test(message)) {
+    return {
+      title: 'Nothing new to process',
+      description:
+        'Every file in this folder was already processed successfully. Add new files, or turn on “Reprocess completed files” in S3 Input to run them again.',
+    }
+  }
+  if (/No new JSON files with a non-empty text field under s3:\/\//i.test(message)) {
+    return {
+      title: 'Nothing to run',
+      description:
+        'None of the new files in this folder have article text to process. Check the files, then try again.',
+    }
+  }
+  if (/Could not read s3:\/\//i.test(message)) {
+    return {
+      title: 'Folder not available',
+      description:
+        'We could not open this folder. Check that the bucket and folder exist and that access is set up, then try again.',
+    }
+  }
   return {
     title: 'Run failed',
     description: 'Failed to create run. Please check the console for details and try again.',
