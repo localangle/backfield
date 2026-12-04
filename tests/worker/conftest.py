@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from backfield_db import (
     AgateGraph,
@@ -10,10 +12,34 @@ from backfield_db import (
     BackfieldWorkspace,
 )
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
+from backfield_entities.ingest.db_output_settings import DbOutputCanonicalSettings
 from sqlmodel import Session, SQLModel, create_engine
 from worker import tasks as worker_tasks
 
 from tests.worker.s3_batch_helpers import spec_with_s3
+
+# Production falls back to project generative.default when the DBOutput node leaves
+# adjudication unset. Worker unit tests rarely seed that role, so inject a pin.
+_TEST_ADJUDICATION_MODEL = "test-adjudication-model"
+
+
+@pytest.fixture(autouse=True)
+def _default_adjudication_model_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = DbOutputCanonicalSettings.from_node_params
+
+    def _wrapped(raw: dict[str, Any] | None = None) -> DbOutputCanonicalSettings:
+        settings = original(raw)
+        if (settings.adjudication_model or "").strip():
+            return settings
+        if (settings.adjudication_ai_model_config_id or "").strip():
+            return settings
+        return settings.model_copy(update={"adjudication_model": _TEST_ADJUDICATION_MODEL})
+
+    monkeypatch.setattr(
+        DbOutputCanonicalSettings,
+        "from_node_params",
+        staticmethod(_wrapped),
+    )
 
 
 @pytest.fixture

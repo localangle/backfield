@@ -206,6 +206,7 @@ def test_review_questionable_organization_batches_raises_when_all_batches_fail()
         review_questionable_organization_batches(
             candidates,
             call_llm=failing_call_llm,
+            model="test-model",
         )
 
 
@@ -242,6 +243,7 @@ def test_review_questionable_organization_batches_runs_batches_in_parallel() -> 
     review_questionable_organization_batches(
         candidates,
         call_llm=mock_call_llm,
+        model="test-model",
         batch_size=1,
         max_workers=4,
     )
