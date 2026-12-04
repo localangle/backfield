@@ -8,7 +8,8 @@ classifiers = [
     "Private :: Do Not Upload",
 ]
 dependencies = [
-    "fastapi>=0.109.0",
+    # <0.142: 0.142+ enables native OTel telemetry that breaks /health under our Docker installs.
+    "fastapi>=0.109.0,<0.142",
     "itsdangerous>=2.1.0",
     "backfield-db",
     "backfield-observability",
