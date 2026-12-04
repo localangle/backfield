@@ -99,7 +99,7 @@ RUN pip install --no-cache-dir -e /app/packages/backfield-db \
     && pip install --no-cache-dir -e /app/packages/backfield-auth \
     && pip install --no-cache-dir -e /app/packages/backfield-cli \
     && pip install --no-cache-dir \
-        "fastapi>=0.109.0" \
+        "fastapi>=0.109.0,<0.142" \
         "uvicorn[standard]>=0.27.0" \
         "celery>=5.3.0" \
         "redis>=5.0.0" \
