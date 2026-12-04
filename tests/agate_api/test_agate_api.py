@@ -1014,7 +1014,7 @@ def test_s3_graph_run_enqueues_batch_setup(monkeypatch, client: TestClient):
 
     monkeypatch.setattr(runs.celery_app, "send_task", fake_send_task)
     monkeypatch.setattr(
-        "agate_runtime.run_trigger.preflight_s3_batch_has_json_objects",
+        "agate_runtime.run_trigger.preflight_s3_batch_has_runnable_files",
         lambda *_a, **_k: None,
     )
 
@@ -1073,7 +1073,7 @@ def test_s3_graph_run_empty_prefix_returns_400(monkeypatch, client: TestClient):
 
     monkeypatch.setattr(runs.celery_app, "send_task", fake_send_task)
     monkeypatch.setattr(
-        "agate_runtime.run_trigger.preflight_s3_batch_has_json_objects",
+        "agate_runtime.run_trigger.preflight_s3_batch_has_runnable_files",
         _reject,
     )
 

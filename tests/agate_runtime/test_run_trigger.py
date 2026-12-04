@@ -192,7 +192,7 @@ def test_trigger_agate_run_s3_empty_prefix_raises_without_creating_run(
     def _reject(*_a: object, **_k: object) -> None:
         raise ValueError("No JSON objects found under s3://saved-bucket/saved/prefix/")
 
-    monkeypatch.setattr(run_trigger_mod, "preflight_s3_batch_has_json_objects", _reject)
+    monkeypatch.setattr(run_trigger_mod, "preflight_s3_batch_has_runnable_files", _reject)
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -226,7 +226,7 @@ def test_trigger_agate_run_s3_preflight_passes_and_enqueues(
 
     monkeypatch.setattr(
         run_trigger_mod,
-        "preflight_s3_batch_has_json_objects",
+        "preflight_s3_batch_has_runnable_files",
         lambda *_a, **_k: None,
     )
 
@@ -251,3 +251,25 @@ def test_trigger_agate_run_s3_preflight_passes_and_enqueues(
         assert result.processed_item is None
         assert result.run.status == "pending"
         assert enqueued == [("worker.tasks.execute_s3_batch_setup", [result.run.id])]
+
+
+def test_preflight_turns_s3_access_errors_into_value_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agate_runtime import run_trigger as run_trigger_mod
+    from botocore.exceptions import ClientError
+
+    def _no_such_bucket(*_a: object, **_k: object) -> None:
+        raise ClientError({"Error": {"Code": "NoSuchBucket"}}, "ListObjectsV2")
+
+    monkeypatch.setattr(run_trigger_mod, "merge_project_and_org_llm_api_keys", lambda *_a: {})
+    monkeypatch.setattr(run_trigger_mod, "s3_client_from_env", lambda **_k: object())
+    monkeypatch.setattr(run_trigger_mod, "ensure_s3_prefix_has_new_usable_file", _no_such_bucket)
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        with pytest.raises(ValueError, match="Could not read s3://saved-bucket.*NoSuchBucket"):
+            run_trigger_mod.preflight_s3_batch_has_runnable_files(
+                session, project_id=1, spec=_s3_spec()
+            )

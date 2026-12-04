@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from agate_runtime.s3_batch import S3ObjectListing, sha256_hex
+from agate_runtime.s3_ledger_lookup import find_row_for_fingerprint, unchanged_object_keys
 from backfield_db import (
     AgateGraph,
     AgateProcessedItem,
@@ -25,11 +26,9 @@ from worker import tasks as worker_tasks
 from worker.s3_ingestion_ledger import (
     S3_INGESTION_EXTERNAL_SOURCE,
     claim_ledger_revision,
-    find_row_for_fingerprint,
     find_succeeded_matching_metadata,
     mark_ledger_needs_attention,
     mark_ledger_succeeded,
-    unchanged_object_keys,
 )
 from worker.substrate.content.article import _upsert_article
 

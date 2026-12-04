@@ -74,24 +74,6 @@ def _is_json_object_key(key: str) -> bool:
     return bool(key) and key.endswith(".json") and not key.endswith("/")
 
 
-def prefix_has_json_object(s3_client: Any, *, bucket: str, prefix: str) -> bool:
-    """Return True as soon as one ``*.json`` object exists under ``prefix``."""
-    token: str | None = None
-    while True:
-        kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
-        if token:
-            kwargs["ContinuationToken"] = token
-        resp = s3_client.list_objects_v2(**kwargs)
-        for obj in resp.get("Contents") or []:
-            if _is_json_object_key(str(obj.get("Key") or "")):
-                return True
-        if not resp.get("IsTruncated"):
-            return False
-        token = resp.get("NextContinuationToken")
-        if not token:
-            return False
-
-
 def list_json_objects_under_prefix(
     s3_client: Any, *, bucket: str, prefix: str
 ) -> list[S3ObjectListing]:

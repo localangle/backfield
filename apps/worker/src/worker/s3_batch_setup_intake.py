@@ -17,6 +17,7 @@ from agate_runtime.s3_batch import (
     parse_s3_text_json_document,
     sha256_hex,
 )
+from agate_runtime.s3_ledger_lookup import find_row_for_fingerprint, unchanged_object_keys
 from backfield_db import AgateProcessedItem, AgateRun
 from sqlalchemy.sql import Select
 from sqlmodel import Session, select
@@ -31,8 +32,6 @@ from worker.s3_batch_intake import (
 from worker.s3_ingestion_ledger import (
     attach_processed_item,
     claim_ledger_revision,
-    find_row_for_fingerprint,
-    unchanged_object_keys,
 )
 
 logger = logging.getLogger(__name__)

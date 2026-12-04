@@ -10,6 +10,7 @@ from typing import Any
 
 from backfield_ai.credentials import merge_project_and_org_llm_api_keys
 from backfield_db import AgateGraph, AgateProcessedItem, AgateRun
+from botocore.exceptions import ClientError
 from sqlmodel import Session
 
 from agate_runtime.graph_validation import validate_graph_invariants
@@ -17,14 +18,13 @@ from agate_runtime.json_input_batch import graph_spec_json_contains_json_input_b
 from agate_runtime.nodes.json_input import json_input_output_from_dict
 from agate_runtime.run_graph_spec import merge_run_result_payload
 from agate_runtime.s3_batch import (
-    empty_s3_prefix_message,
     first_s3_input_params,
     graph_spec_json_contains_s3_input,
-    prefix_has_json_object,
     s3_input_bucket_and_prefix,
     s3_max_files_from_params,
 )
 from agate_runtime.s3_credentials import env_overlay, s3_client_from_env
+from agate_runtime.s3_preflight import ensure_s3_prefix_has_new_usable_file
 from agate_runtime.single_item import build_single_item_input_from_graph_spec_json
 from agate_runtime.types import GraphSpec, NodeConfig
 
@@ -163,25 +163,38 @@ def apply_inputs_to_spec(
     return GraphSpec(name=spec.name, nodes=updated_nodes, edges=list(spec.edges))
 
 
-def preflight_s3_batch_has_json_objects(
+def preflight_s3_batch_has_runnable_files(
     session: Session,
     *,
     project_id: int,
     spec: GraphSpec,
 ) -> None:
-    """Raise ``ValueError`` when the S3Input prefix has no ``*.json`` objects.
+    """Raise ``ValueError`` when an S3 batch run would have nothing to process.
 
-    Uses project/org integration secrets (same source as the worker). Does not create a run.
+    Covers an empty or unreadable folder, a folder whose files were all already processed, and
+    a folder with no usable documents. Uses project/org integration secrets (same source as the
+    worker). Does not create a run.
     """
-    bucket, prefix = s3_input_bucket_and_prefix(first_s3_input_params(spec))
+    params = first_s3_input_params(spec)
+    bucket, prefix = s3_input_bucket_and_prefix(params)
     overlay = merge_project_and_org_llm_api_keys(session, int(project_id))
     with env_overlay(overlay):
         s3_client = s3_client_from_env(
             missing_credentials_message=_S3_PREFLIGHT_MISSING_CREDENTIALS
         )
-        has_json = prefix_has_json_object(s3_client, bucket=bucket, prefix=prefix)
-    if not has_json:
-        raise ValueError(empty_s3_prefix_message(bucket=bucket, prefix=prefix))
+        try:
+            ensure_s3_prefix_has_new_usable_file(
+                session,
+                s3_client,
+                project_id=int(project_id),
+                bucket=bucket,
+                prefix=prefix,
+                source_id=str(params.get("source_id") or "").strip(),
+                reprocess_unchanged=bool(params.get("reprocess_unchanged")),
+            )
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code") or "unknown error")
+            raise ValueError(f"Could not read s3://{bucket}/{prefix}: {code}") from exc
 
 
 def trigger_agate_run(
@@ -208,8 +221,8 @@ def trigger_agate_run(
         input_doc, source_file = build_single_item_input_from_graph_spec_json(effective_json)
 
     if is_s3_batch:
-        # Reject empty prefixes before inserting AgateRun so the runs list stays clean.
-        preflight_s3_batch_has_json_objects(
+        # Reject runs with nothing to process before inserting AgateRun (keeps the list clean).
+        preflight_s3_batch_has_runnable_files(
             session,
             project_id=int(graph.project_id),
             spec=effective,

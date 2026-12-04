@@ -257,7 +257,7 @@ def test_public_run_s3_override_pins_spec(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "agate_runtime.run_trigger.preflight_s3_batch_has_json_objects",
+        "agate_runtime.run_trigger.preflight_s3_batch_has_runnable_files",
         lambda *_a, **_k: None,
     )
     raw_key = _service_key_with_trigger(public_runs_client)
@@ -302,7 +302,7 @@ def test_public_run_s3_empty_prefix_returns_400(
         raise ValueError("No JSON objects found under s3://override-bucket/override/prefix/")
 
     monkeypatch.setattr(
-        "agate_runtime.run_trigger.preflight_s3_batch_has_json_objects",
+        "agate_runtime.run_trigger.preflight_s3_batch_has_runnable_files",
         _reject,
     )
     raw_key = _service_key_with_trigger(public_runs_client)
