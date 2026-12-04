@@ -2282,7 +2282,6 @@ def execute_cleanup_ai_review(review_id: str) -> None:
                 organization_id=organization_id,
                 provider_model_id=review.provider_model_id,
                 ai_model_config_id=review.ai_model_config_id,
-                default_model="gpt-5-nano",
             )
         except ValueError as exc:
             _fail_cleanup_ai_review(engine, review_id, str(exc))
@@ -2484,7 +2483,7 @@ def execute_candidate_ai_review(review_id: str) -> None:
     entity_type: str = ""
     stylebook_id = 0
     project_id = 0
-    model = "gpt-5-nano"
+    model = ""
     model_config_id: str | None = None
     candidate_ids: list[int] = []
     with Session(engine) as session:
@@ -2500,8 +2499,19 @@ def execute_candidate_ai_review(review_id: str) -> None:
         entity_type = str(review.entity_type).strip()
         stylebook_id = int(review.stylebook_id)
         project_id = int(review.project_id)
-        model = (review.provider_model_id or "").strip() or "gpt-5-nano"
-        model_config_id = review.ai_model_config_id
+        model = (review.provider_model_id or "").strip()
+        model_config_id = (review.ai_model_config_id or "").strip() or None
+        if not model and not model_config_id:
+            from backfield_ai.embeddings import EmbeddingConfigurationError
+            from backfield_ai.model_resolve import resolve_generative_default_provider_model
+
+            try:
+                model, model_config_id = resolve_generative_default_provider_model(
+                    session, project_id
+                )
+            except EmbeddingConfigurationError as exc:
+                _fail_candidate_ai_review(engine, review_id, str(exc))
+                return
         try:
             candidate_ids = list_open_candidate_ids_for_review(
                 session,

@@ -90,7 +90,7 @@ class Address(Point):
         raw = getattr(self, "_geographic_reasoning_llm_model", None)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
-        return "gpt-5-nano"
+        return ""
 
     def _geographic_reasoning_model_config_id(self) -> str | None:
         raw = getattr(self, "_geographic_reasoning_ai_model_config_id", None)

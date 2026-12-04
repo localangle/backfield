@@ -158,6 +158,9 @@ def run_auto_connections_for_db_output(
     max_requests: int = MAX_TOTAL_CONNECTION_REQUESTS,
     defer_overflow: bool = False,
     dry_run: bool = False,
+    model: str | None = None,
+    model_config_id: str | None = None,
+    resolve_model: Callable[[], tuple[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """Infer and persist high-confidence connections after substrate persistence."""
     eligibility = evaluate_auto_connections_eligibility(settings)
@@ -174,7 +177,18 @@ def run_auto_connections_for_db_output(
             reason=eligibility.reason,
         )
 
-    model, model_config_id = resolved_connections_llm(settings)
+    if model is None and model_config_id is None:
+        if resolve_model is not None:
+            model, model_config_id = resolve_model()
+        else:
+            model, model_config_id = resolved_connections_llm(settings)
+    model = (model or "").strip()
+    model_config_id = (model_config_id or "").strip() or None
+    if not model and not model_config_id:
+        raise ValueError(
+            "No connection inference model configured. Set connections/adjudication "
+            "on Backfield Output, or set a project generative default."
+        )
 
     try:
         context = collect_auto_connection_article_context(

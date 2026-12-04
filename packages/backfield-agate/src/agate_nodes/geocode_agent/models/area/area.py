@@ -204,7 +204,7 @@ class Area(Location):
         raw = getattr(self, "_geographic_reasoning_llm_model", None)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
-        return "gpt-5-nano"
+        return ""
 
     def _geographic_reasoning_model_config_id(self) -> str | None:
         raw = getattr(self, "_geographic_reasoning_ai_model_config_id", None)
@@ -231,7 +231,7 @@ class Area(Location):
         raw = getattr(self, "_evaluation_llm_model", None)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
-        return "gpt-5-nano"
+        return ""
 
     def _is_clear_match(self, result: GeocodingResult) -> bool:
         """Determine if a geocoding result is conclusively correct without LLM evaluation."""

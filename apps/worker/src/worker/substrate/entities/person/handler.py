@@ -177,8 +177,21 @@ class PersonPersistHandler:
         # Editorial preservation is counted on the post-upsert retire pass.
         preserved = 0
         pending_adjudication: list[_PendingPersonAdjudication] = []
-        adj_model = (ctx.settings.adjudication_model or "").strip() or "gpt-5-nano"
+        adj_model: str | None = None
+        adj_config_id: str | None = None
         ai_assisted = ctx.settings.canonicalization_mode == "ai_assisted"
+
+        def _adjudication_llm() -> tuple[str, str | None]:
+            nonlocal adj_model, adj_config_id
+            if adj_model is None:
+                from worker.substrate.adjudication_llm import resolve_adjudication_llm
+
+                adj_model, adj_config_id = resolve_adjudication_llm(
+                    session,
+                    project_id=ctx.project_id,
+                    settings=ctx.settings,
+                )
+            return adj_model, adj_config_id
 
         lock_person_rows(
             session,
@@ -288,13 +301,14 @@ class PersonPersistHandler:
                     and plan_requires_llm_person_canonical_adjudication(plan, person)
                 )
                 if needs_llm:
+                    model, model_config_id = _adjudication_llm()
                     prepared = prepare_person_adjudication(
                         session,
                         plan=plan,
                         person=person,
                         stylebook_id=ctx.stylebook_id,
-                        model=adj_model,
-                        model_config_id=ctx.settings.adjudication_ai_model_config_id,
+                        model=model,
+                        model_config_id=model_config_id,
                         article_text=ctx.article_text,
                         mention_texts=_mention_texts_from_entry(entry),
                     )

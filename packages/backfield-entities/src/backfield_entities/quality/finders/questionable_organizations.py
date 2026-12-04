@@ -27,7 +27,6 @@ from backfield_entities.quality.finders._questionable_organization_prefilter imp
 )
 from backfield_entities.quality.llm_questionable_organizations import (
     DEFAULT_QUESTIONABLE_ORG_BATCH_SIZE,
-    DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
     QuestionableOrganizationCandidate,
     QuestionableOrganizationReviewResult,
     review_questionable_organization_batches,
@@ -120,7 +119,7 @@ def build_questionable_organization_check_items(
     *,
     scope: CleanupRunScope,
     call_llm: Callable[..., str],
-    model: str = DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
+    model: str,
     model_config_id: str | None = None,
     batch_size: int = DEFAULT_QUESTIONABLE_ORG_BATCH_SIZE,
     threshold: int = PREFILTER_SCORE_THRESHOLD,

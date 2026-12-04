@@ -295,7 +295,13 @@ def test_find_intersection_stops_after_first_query_fails(
 
     results, queries = asyncio.run(
         overpass_module.find_intersection_coordinates(
-            "Wells St", "Lake St", 41.8, -87.6, "key", radius=1000
+            "Wells St",
+            "Lake St",
+            41.8,
+            -87.6,
+            "key",
+            radius=1000,
+            model="test-model",
         )
     )
 
@@ -322,7 +328,11 @@ def test_estimate_overpass_parameters_does_not_block_event_loop(
 
         ticker_task = asyncio.create_task(ticker())
         try:
-            params = await overpass_module.estimate_overpass_parameters("Wells St, Chicago", "key")
+            params = await overpass_module.estimate_overpass_parameters(
+                "Wells St, Chicago",
+                "key",
+                model="test-model",
+            )
         finally:
             ticker_task.cancel()
         return params, ticks

@@ -58,9 +58,6 @@ from backfield_entities.quality.finders.questionable_organizations import (
 from backfield_entities.quality.finders.questionable_people import (
     build_questionable_person_check_items,
 )
-from backfield_entities.quality.llm_questionable_organizations import (
-    DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
-)
 from backfield_entities.quality.types import (
     CleanupLocationGeographyIssueRow,
     CleanupNameMismatchIssueRow,
@@ -365,11 +362,16 @@ def build_cleanup_check_items(
     if check_id == "questionable-organization-canonicals":
         if call_llm is None:
             raise ValueError("questionable-organization-canonicals requires call_llm")
+        if not (questionable_org_model or "").strip():
+            raise ValueError(
+                "questionable-organization-canonicals requires a model "
+                "(resolve the project generative default before calling)"
+            )
         return build_questionable_organization_check_items(
             session,
             scope=scope,
             call_llm=call_llm,
-            model=questionable_org_model or DEFAULT_QUESTIONABLE_ORG_LLM_MODEL,
+            model=str(questionable_org_model).strip(),
             model_config_id=questionable_org_model_config_id,
             max_workers=questionable_org_max_workers,
         )

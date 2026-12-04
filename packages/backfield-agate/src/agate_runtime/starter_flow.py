@@ -79,7 +79,6 @@ def starter_geocode_flow_graph_spec() -> GraphSpec:
                     "stylebook_matching_enabled": True,
                     "canonicalization_mode": "ai_assisted",
                     "auto_apply_canonicalization": True,
-                    "adjudication_model": "gpt-5-nano",
                 },
                 position={"x": 865.9777049180329, "y": 46.08393442622952},
             ),
