@@ -13,7 +13,14 @@ from agate_runtime.s3_batch import (
     listing_metadata_matches_succeeded,
     logical_item_id,
 )
-from agate_runtime.s3_ledger_lookup import LEDGER_STATUS_SUCCEEDED, find_row_for_fingerprint
+from agate_runtime.s3_ledger_lookup import (
+    LEDGER_STATUS_PROCESSING as LEDGER_STATUS_PROCESSING,
+)
+from agate_runtime.s3_ledger_lookup import (
+    LEDGER_STATUS_SUCCEEDED,
+    find_row_for_fingerprint,
+    has_live_processing_lease,
+)
 from backfield_db import AgateS3IngestionLedger
 from backfield_entities.ingest.article_external_identity import (
     S3_INGESTION_EXTERNAL_SOURCE as S3_INGESTION_EXTERNAL_SOURCE,
@@ -21,7 +28,6 @@ from backfield_entities.ingest.article_external_identity import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select, update
 
-LEDGER_STATUS_PROCESSING = "processing"
 LEDGER_STATUS_FAILED = "failed"
 LEDGER_STATUS_NEEDS_ATTENTION = "needs_attention"
 
@@ -158,10 +164,7 @@ def claim_ledger_revision(
     if existing.status == LEDGER_STATUS_NEEDS_ATTENTION and not reclaim_succeeded:
         return None
 
-    lease = existing.lease_expires_at
-    if lease is not None and lease.tzinfo is None:
-        lease = lease.replace(tzinfo=UTC)
-    if existing.status == LEDGER_STATUS_PROCESSING and lease is not None and lease > claimed_at:
+    if has_live_processing_lease(existing, now=claimed_at):
         return None
 
     reclaimable_statuses = (
