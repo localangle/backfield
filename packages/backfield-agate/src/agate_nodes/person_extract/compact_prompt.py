@@ -45,8 +45,10 @@ Rules for compact output:
   Use only numbers
   that appear in the text. When one quote runs across neighboring units, give the range as
   `[[first, last], quote]`. The unit numbers in the example below are illustrative.
-  `quote` is 1 when the unit contains a direct quote, indirect quote, or paraphrased
-  attribution from that person, and 0 when they are merely mentioned.
+  `quote` is 1 only when the person is the speaker or source of words in the unit: a direct
+  quote, indirect quote, or paraphrase attributed to them. It is 0 when they are merely
+  mentioned, including when someone else is speaking about them (in "Talley was identified,
+  Herold said", the quote is 1 for Herold and 0 for Talley).
 - Keep incomplete named references such as surnames after a fuller introduction
   ("Mayor Joe Smith" later called "Smith") as separate rows when they appear in
   the owned segment; do not invent pronouns-only people.

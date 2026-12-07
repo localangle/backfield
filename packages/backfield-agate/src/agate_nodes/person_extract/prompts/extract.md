@@ -94,7 +94,7 @@ Prefer story function over job title: chef at a restaurant opening → `business
 
 ### mentions
 
-Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote when it contains a direct quote, indirect quote, or paraphrased attribution **from that person**; do not when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
+Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote only when the person is the **speaker or source** of words in it: a direct quote, indirect quote, or paraphrase attributed to them ("..., Herold said."). Do not mark it when the person is only the subject of what someone else says ("Talley was identified, Herold said" is a quote for Herold, not for Talley), or is merely named in someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
 
 ## Review routing (canonical linking)
 
