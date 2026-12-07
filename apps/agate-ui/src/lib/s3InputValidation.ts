@@ -18,7 +18,7 @@ export function isValidS3BucketName(value: string): boolean {
 }
 
 export const S3_DEFAULT_MAX_FILES = 500
-export const S3_MAX_FILES_CAP = 10_000
+export const S3_MAX_FILES_CAP = 25_000
 
 export function clampS3MaxFiles(value: number): number {
   return Math.max(1, Math.min(value, S3_MAX_FILES_CAP))

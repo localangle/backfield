@@ -53,9 +53,9 @@ describe('normalizeS3MaxFilesInput', () => {
     expect(normalizeS3MaxFilesInput('abc')).toBe(500)
   })
 
-  it('clamps parsed values between 1 and 10000', () => {
+  it('clamps parsed values between 1 and 25000', () => {
     expect(normalizeS3MaxFilesInput('250')).toBe(250)
     expect(normalizeS3MaxFilesInput('0')).toBe(1)
-    expect(normalizeS3MaxFilesInput('999999')).toBe(10000)
+    expect(normalizeS3MaxFilesInput('999999')).toBe(25000)
   })
 })

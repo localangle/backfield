@@ -176,7 +176,7 @@ def s3_max_files_from_params(
     params: dict[str, Any],
     *,
     default: int = 500,
-    cap: int = 10_000,
+    cap: int = 25_000,
 ) -> int:
     raw = params.get("max_files", default)
     try:

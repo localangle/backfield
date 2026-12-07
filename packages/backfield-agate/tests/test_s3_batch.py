@@ -66,7 +66,7 @@ def test_s3_max_files_from_params() -> None:
     assert s3_max_files_from_params({}) == 500
     assert s3_max_files_from_params({"max_files": "3"}) == 3
     assert s3_max_files_from_params({"max_files": 0}) == 1
-    assert s3_max_files_from_params({"max_files": 999999}) == 10_000
+    assert s3_max_files_from_params({"max_files": 999999}) == 25_000
 
 
 def test_graph_spec_json_contains_s3_input() -> None:
