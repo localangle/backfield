@@ -331,7 +331,7 @@ export default function OrganizationExtractPanel({
             <Textarea
               readOnly
               value={nodeMetadata.defaultParams?.output_format?.trim() || ''}
-              placeholder="Run node sync (apps/agate-ui) after changing prompts/_output_format.json"
+              placeholder="Run node sync (apps/agate-ui) after changing prompts/_output_format_compact.json"
               className="mt-2 min-h-[120px] px-3 py-2 text-xs border border-input bg-muted/50 rounded-md font-mono cursor-default"
               spellCheck={false}
             />

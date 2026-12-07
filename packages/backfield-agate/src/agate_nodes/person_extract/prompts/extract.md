@@ -94,20 +94,17 @@ Prefer story function over job title: chef at a restaurant opening → `business
 
 ### sort_key
 
-Lowercase last name (`"doe"` for Jane Doe), or the sole name token for mononyms.
+Not part of your output; Backfield derives it from `name`.
 
 ### mentions
 
-Every sentence (or paragraph when sentence boundaries are broken) where the person appears or is referenced by pronoun. In compact output the article is shown as numbered units and each mention is the unit's number, so no text is copied (see the output instructions below). In full output, copy the text verbatim except trimmed whitespace. Each mention is a separate object — never combine sentences, never use plain strings:
+The article is shown as numbered units, one sentence or paragraph each (`[12] Johnson said she would not resign.`). A mention is the number of a unit where the person appears or is referenced by pronoun, plus a quote flag. Never copy article text into a mention. Include every such unit, even repeats:
 
 ```json
-"mentions": [
-  {{"text": "Johnson said she would not resign.", "quote": true}},
-  {{"text": "The superintendent has been in the role since 2019.", "quote": false}}
-]
+"mentions": [[12, 1], [14, 0], [[20, 21], 1]]
 ```
 
-Mark `quote: true` when the mention contains a direct quote, indirect quote, or paraphrased attribution **from that person**; `false` when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), capture the complete quote as one mention including the attribution between the parts.
+Set the flag to `1` when the unit contains a direct quote, indirect quote, or paraphrased attribution **from that person**; `0` when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), give the range of units as `[[first, last], 1]` so the complete quote is one mention.
 
 ## Review routing (canonical linking)
 
@@ -126,22 +123,19 @@ Include a short editor-facing `review_message` whenever handling is not `none`. 
 
 ## Output format
 
-Return ONLY valid JSON — no explanatory text. Each person object must include:
+Return ONLY valid JSON — no explanatory text. Each person is one array, not an object, with these values in order:
 
-- `name`: string — full personal name (flat string)
-- `title`: string — role or position only
-- `affiliation`: string — organization, or empty string
-- `public_figure`: boolean
-- `type`: string — one taxonomy slug from **type** (never invent categories)
-- `sort_key`: string — lowercase last name
-- `role_in_story`: string
-- `nature`: string — one vocabulary value from **nature**
-- `nature_secondary_tags`: array of strings (same vocabulary; often empty)
-- `mentions`: array of objects with `"text"` (string) and `"quote"` (boolean)
-- `review_handling`: string — `none`, `flag_review`, or `auto_defer`
-- `review_reason_code`: string — when handling is not `none`: `child`, `animal`, `not_a_person`, `stage_name_or_alias`, `pseudonym`, or `first_name_only`
-- `review_message`: string — short explanation when handling is not `none`
-- `surname_inferred_from_relative`: boolean — `true` only for inferred family surnames
+1. `name` — full personal name (flat string)
+2. `title` — role or position only
+3. `affiliation` — organization, or empty string
+4. `public_figure` — `1` or `0`
+5. `type` — short code for one taxonomy slug from **type**
+6. `role_in_story`
+7. `nature` — short code for one value from **nature**
+8. `mentions` — `[unit, quote]` pairs as described above
+9. optional extras object — secondary nature tags, an inferred surname, and review routing (`review_handling`, `review_reason_code`, `review_message`, from the table above) when handling is not `none`
+
+The short codes and the extras layout are listed with the example below.
 
 Return `{{ "people": [ ... ] }}`. When no named people qualify, return `{{ "people": [] }}`.
 

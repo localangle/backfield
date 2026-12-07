@@ -75,11 +75,15 @@ Optional 0–2 additional tags from the same vocabulary.
 
 ### mentions
 
-At least one mention per organization, marked `quote` only for direct quotations. Prefer a full sentence or paragraph containing the organization — not the name alone unless the name is the entire sentence. In compact output the article is shown as numbered units and each mention is the unit's number, so no text is copied (see the output instructions below). In full output, give `text` as a verbatim snippet.
+At least one mention per organization. The article is shown as numbered units, one sentence or paragraph each (`[12] Chicago City Hall announced the plan.`). A mention is the number of a unit where the organization appears, plus a quote flag set to `1` only for direct quotations. Prefer a unit with a full sentence or paragraph about the organization over one that is only its name. Never copy article text into a mention:
+
+```json
+"mentions": [[12, 0], [15, 1]]
+```
 
 ## Output
 
-Return **only** valid JSON. No text before or after the JSON.
+Return **only** valid JSON. No text before or after the JSON. Each organization is one array, not an object: name, type, role in story, nature, mentions, and an optional extras object. The short codes and layout are listed with the example below.
 
 ## Text to Analyze
 

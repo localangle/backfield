@@ -32,7 +32,7 @@
     "aiModelConfigId": null,
     "prompt_file": "prompts/extract.md",
     "prompt": "",
-    "output_format_file": "prompts/_output_format.json",
+    "output_format_file": "prompts/_output_format_compact.json",
     "llmTimeout": 600
   }
 }
