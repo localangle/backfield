@@ -352,7 +352,8 @@ but truncate prompt/embedding body input safely.
 Person and Organization Extract do not ask the model to copy
 article sentences. The article is cut into numbered units (`agate_utils.text_units`): a blank
 line, or a line break after a finished sentence, starts a new unit, and everything else is split
-at sentence ends, with a size cap for text that has no punctuation. The prompt shows
+at sentence ends (a quotation that spans several sentences stays in one unit, so a mention of the
+speaker covers the whole quote), with a size cap for text that has no punctuation. The prompt shows
 `[12] Some sentence.`, and each mention in the model's reply is a unit number (or a
 `[first, last]` range, for example a quote split by attribution) plus a quote flag. Backfield
 turns those into the exact article text with `start_char` and `end_char`, so the model never

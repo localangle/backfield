@@ -70,6 +70,27 @@ def test_single_quote_opener_after_a_sentence_starts_a_new_unit() -> None:
     assert _unit_texts(text) == ["He sat down, he said.", "‘‘I need to get better,’’ he added."]
 
 
+def test_quotation_spanning_sentences_stays_in_one_unit() -> None:
+    text = (
+        "Intro sentence. “We have got it wrong. Well done, everyone,” the commentator tweeted. "
+        "Next sentence."
+    )
+    assert _unit_texts(text) == [
+        "Intro sentence.",
+        "“We have got it wrong. Well done, everyone,” the commentator tweeted.",
+        "Next sentence.",
+    ]
+
+
+def test_unclosed_quotation_does_not_swallow_the_next_paragraph() -> None:
+    text = "“The first paragraph of a long quote. It goes on.\n\nA new paragraph. Another one."
+    assert _unit_texts(text) == [
+        "“The first paragraph of a long quote. It goes on.",
+        "A new paragraph.",
+        "Another one.",
+    ]
+
+
 def test_long_text_without_punctuation_is_cut_into_capped_units() -> None:
     text = "word " * 1000
     units = segment_text(text)

@@ -49,7 +49,9 @@ def segment_text(text: str) -> list[TextUnit]:
     for block_start, block_end in _block_spans(text):
         # Line breaks inside a block are spaces for sentence splitting; same width keeps offsets.
         block = text[block_start:block_end].replace("\n", " ").replace("\r", " ")
-        for sentence_start, sentence_end in split_sentence_spans(block):
+        for sentence_start, sentence_end in _keep_quotations_whole(
+            block, split_sentence_spans(block)
+        ):
             spans.extend(
                 _capped_trimmed_spans(
                     text,
@@ -58,6 +60,29 @@ def segment_text(text: str) -> list[TextUnit]:
                 )
             )
     return [TextUnit(id=number, start=start, end=end) for number, (start, end) in enumerate(spans, 1)]
+
+
+def _keep_quotations_whole(
+    block: str, sentence_spans: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Join sentences while a quotation is still open, so a quote is never cut mid-quote.
+
+    A quote like ``“One. Two,” she said.`` would otherwise become two units and a mention of
+    the speaker could point at only the second half. The join stops at the end of the block,
+    and the size cap in ``_capped_trimmed_spans`` still bounds a stray unmatched quote mark.
+    """
+    merged: list[tuple[int, int]] = []
+    for start, end in sentence_spans:
+        if merged and _has_open_quotation(block[merged[-1][0] : merged[-1][1]]):
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _has_open_quotation(piece: str) -> bool:
+    """True when ``piece`` opens a quotation it does not close."""
+    return piece.count("“") > piece.count("”") or piece.count('"') % 2 == 1
 
 
 def _block_spans(text: str) -> list[tuple[int, int]]:
