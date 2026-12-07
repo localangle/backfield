@@ -23,6 +23,9 @@ Rules for compact output:
   products (`Gemini AI`), places (`Buenos Aires`, `O'Hare Airport`),
   legislatures (`General Assembly`), or vague descriptors with no personal name
   (`18-year-old`, `the victim`, `a woman`, `unidentified man`). When unsure, omit the row.
+- **Never emit the article's own writers.** A name that appears only in a byline or a credit line
+  ("... contributed to this report", "... contributed reporting", "Reporting by ...") is not part of
+  the story: omit it, unless the story is about that journalist or quotes them as a source.
 - Each person is ONE JSON array with fields in this order:
   0. name — required string; personal name only (never a role or role-plus-agency phrase)
   1. title — role/position only; "" when none

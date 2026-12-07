@@ -24,6 +24,7 @@ Never emit as `people.name`:
 | Software or AI product | `Gemini AI`, `ChatGPT` | Omit |
 | Consumer brand alone | `Budweiser`, `Google`, `Coca-Cola` | Omit |
 | City, place, airport, or venue | `Buenos Aires`, `Anchorage`, `O'Hare Airport`, `Wrigley Field` | Place extract |
+| Article author or credit line | `Associated Press writer Jane Doe contributed to this report`, `NPR's Barbara Sprunt contributed reporting`, `Reporting by …`, `Staff writer …`, bylines, photo credits | Omit, unless the story is about that journalist |
 | Family or collective | `the Sackler family`, `the couple`, `residents`, `witnesses` | Omit (extract named individual members separately) |
 
 **Warning signs that a name is an institution, not a person:** it contains **Office, Department, Bureau, Agency, Administration, Authority, Commission, Board, Division, Corporation, Company, Foundation, Institute, Association, Union, School, Academy, University, Hospital, Medical Center, Capital, Partners, Holdings, Ventures, Equity, Associates, LLC, Inc., Media, News**; it is an all-caps acronym (`CTA`, `DHS`, `PBS`); or it ends in a number (`ESPN 1000`). Investment firms and funds ending in **Capital**, **Partners**, or **Holdings** are companies — never people.
@@ -36,7 +37,7 @@ If a borderline row must be emitted anyway, set `review_handling`: `auto_defer`,
 
 ## Also do not extract
 
-- **Article authors and staff**: bylines, contributors, editors, photographers credited on the article, including credit lines such as "Associated Press writer Jane Doe contributed to this report."
+- **Article authors and staff**: bylines, contributors, editors, and photographers credited on the article. This includes credit lines at the end ("Associated Press writer Jane Doe in Chicago contributed reporting.", "NPR's John Smith contributed to this report."): the person named there helped write the article and is not part of the story. Extract a journalist only when the story itself is about them or quotes them as a source.
 - **Non-story figures**: historical figures (Abraham Lincoln), religious or fictional characters, celebrities used metaphorically or in analogies ("He's no Einstein").
 - **Background-only people**: authors of unrelated studies, people quoted only in other publications, optional context not tied to the story's events.
 
