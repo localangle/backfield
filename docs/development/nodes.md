@@ -373,27 +373,10 @@ A flow saves a prompt only when someone edits it. New nodes start with none and 
 bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
 default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
 added; those copies resolve to the bundled prompt at run time when they match a version listed in
-the node's `legacy_prompts.py`. When you
-change `extract.md` for Person or Organization Extract, add the fingerprint of the version it
-replaces (`prompt_fingerprint` in `agate_nodes/place_extract/prompt_template.py`) so existing
-flows follow the update. Place Extract resolves saved copies only against the current bundled
-prompt.
-
-The prompt the model receives has two parts. The editable part (`prompts/extract.md`, or a flow's
-own saved prompt) holds editorial rules only. The output layout, short codes, and unit-number
-rules are added by code (`compact_prompt.py` and `prompts/_output_format_compact.json`) and are
-shown read-only in the panel, so editing a prompt cannot change what the parser expects. Keep
-layout instructions out of `extract.md`.
-
-A flow saves a prompt only when someone edits it. New nodes start with none and follow the
-bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
-default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
-added; those copies resolve to the bundled prompt at run time when they match a version listed in
-the node's `legacy_prompts.py`. When you
-change `extract.md` for Person or Organization Extract, add the fingerprint of the version it
-replaces (`prompt_fingerprint` in `agate_nodes/place_extract/prompt_template.py`) so existing
-flows follow the update. Place Extract resolves saved copies only against the current bundled
-prompt.
+the node's `legacy_prompts.py`. When you change `extract.md` for Person or Organization Extract,
+add the fingerprint of the version it replaces (`prompt_fingerprint` in
+`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update. Place Extract
+resolves saved copies only against the current bundled prompt.
 
 Embed Text input limit: the embedding model (`text-embedding-3-small`) rejects inputs over 8,192
 tokens, so the composed input (headline, body, then metadata) is capped at 8,000 real tokens
