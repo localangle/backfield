@@ -1,16 +1,19 @@
 """Run-create preflight for S3Input: refuse to create a run that would have nothing to process.
 
-The worker's S3 intake skips objects that already succeeded and objects that are not usable
-documents. If every object is skipped, the run would finish with zero items. This check applies
-the same rules up front so the API can reject the request before any run row exists.
+The worker's S3 intake skips objects that already succeeded, objects another run is processing
+under a live lease, and objects that are not usable documents. If every object is skipped, the run
+would finish with zero items. This check applies the same rules up front so the API can reject the
+request before any run row exists.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from backfield_db import AgateS3IngestionLedger
 from sqlmodel import Session
 
 from agate_runtime.s3_batch import (
@@ -24,6 +27,7 @@ from agate_runtime.s3_batch import (
 from agate_runtime.s3_ledger_lookup import (
     LEDGER_STATUS_SUCCEEDED,
     find_row_for_fingerprint,
+    has_live_processing_lease,
     unchanged_object_keys,
 )
 
@@ -37,6 +41,7 @@ _MAX_OBJECTS_READ = 10
 @dataclass
 class _ScanTally:
     already_processed: int = 0
+    in_progress: int = 0
     unusable: int = 0
 
 
@@ -47,10 +52,17 @@ def already_processed_s3_prefix_message(*, bucket: str, prefix: str, count: int)
     )
 
 
-def no_usable_s3_files_message(*, bucket: str, prefix: str) -> str:
+def already_processed_or_in_progress_s3_prefix_message(
+    *, bucket: str, prefix: str, count: int
+) -> str:
     return (
-        f"No new JSON files with a non-empty text field under s3://{bucket}/{prefix or ''}."
+        f"No new JSON files to process under s3://{bucket}/{prefix or ''}: "
+        f"all {count} were already processed or are being processed by another run."
     )
+
+
+def no_usable_s3_files_message(*, bucket: str, prefix: str) -> str:
+    return f"No new JSON files with a non-empty text field under s3://{bucket}/{prefix or ''}."
 
 
 def ensure_s3_prefix_has_new_usable_file(
@@ -66,8 +78,9 @@ def ensure_s3_prefix_has_new_usable_file(
     """Raise ``ValueError`` unless the worker would add at least one item for this prefix.
 
     Mirrors the worker's skip rules: objects whose current revision (or content) already
-    succeeded are skipped unless ``reprocess_unchanged``, and objects that are not JSON
-    documents with article text are skipped. Stops at the first usable object.
+    succeeded are skipped unless ``reprocess_unchanged``, objects another run is processing under
+    a live lease are skipped, and objects that are not JSON documents with article text are
+    skipped. Stops at the first usable object.
     """
     listings = list_json_objects_under_prefix(s3_client, bucket=bucket, prefix=prefix)
     if not listings:
@@ -91,24 +104,24 @@ def ensure_s3_prefix_has_new_usable_file(
         if raw_bytes is None or not _is_usable_document(raw_bytes):
             tally.unusable += 1
             continue
-        if not reprocess_unchanged and _already_succeeded(
+        ledger_row = _ledger_row_for_content(
             session,
             project_id=project_id,
             source_id=source_id,
             bucket=bucket,
             key=listing.key,
             raw_bytes=raw_bytes,
-        ):
+        )
+        if not reprocess_unchanged and _is_already_succeeded(ledger_row):
             tally.already_processed += 1
+            continue
+        if _is_held_by_another_run(ledger_row):
+            tally.in_progress += 1
             continue
         return
 
     if tally.unusable == 0:
-        raise ValueError(
-            already_processed_s3_prefix_message(
-                bucket=bucket, prefix=prefix, count=tally.already_processed
-            )
-        )
+        raise ValueError(_nothing_new_message(bucket=bucket, prefix=prefix, tally=tally))
     raise ValueError(no_usable_s3_files_message(bucket=bucket, prefix=prefix))
 
 
@@ -158,7 +171,7 @@ def _is_usable_document(raw_bytes: bytes) -> bool:
     return parse_s3_text_json_document(raw)[0] is not None
 
 
-def _already_succeeded(
+def _ledger_row_for_content(
     session: Session,
     *,
     project_id: int,
@@ -166,15 +179,33 @@ def _already_succeeded(
     bucket: str,
     key: str,
     raw_bytes: bytes,
-) -> bool:
-    """True when this exact content already succeeded (it may have only been re-uploaded)."""
+) -> AgateS3IngestionLedger | None:
+    """Ledger row for this exact content (it may have only been re-uploaded)."""
     if not source_id:
-        return False
-    row = find_row_for_fingerprint(
+        return None
+    return find_row_for_fingerprint(
         session,
         project_id=project_id,
         source_id=source_id,
         item_id=logical_item_id(bucket=bucket, key=key),
         content_fingerprint=sha256_hex(raw_bytes),
     )
+
+
+def _is_already_succeeded(row: AgateS3IngestionLedger | None) -> bool:
     return row is not None and row.status == LEDGER_STATUS_SUCCEEDED
+
+
+def _is_held_by_another_run(row: AgateS3IngestionLedger | None) -> bool:
+    """True when the worker would skip this file as a claim conflict."""
+    return row is not None and has_live_processing_lease(row, now=datetime.now(UTC))
+
+
+def _nothing_new_message(*, bucket: str, prefix: str, tally: _ScanTally) -> str:
+    if tally.in_progress == 0:
+        return already_processed_s3_prefix_message(
+            bucket=bucket, prefix=prefix, count=tally.already_processed
+        )
+    return already_processed_or_in_progress_s3_prefix_message(
+        bucket=bucket, prefix=prefix, count=tally.already_processed + tally.in_progress
+    )

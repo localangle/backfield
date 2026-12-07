@@ -7,6 +7,7 @@ objects are already processed.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from backfield_db import AgateS3IngestionLedger
 from sqlmodel import Session, col, select
@@ -18,6 +19,17 @@ from agate_runtime.s3_batch import (
 )
 
 LEDGER_STATUS_SUCCEEDED = "succeeded"
+LEDGER_STATUS_PROCESSING = "processing"
+
+
+def has_live_processing_lease(row: AgateS3IngestionLedger, *, now: datetime) -> bool:
+    """True when another run is processing this revision and its lease has not expired."""
+    lease = row.lease_expires_at
+    if row.status != LEDGER_STATUS_PROCESSING or lease is None:
+        return False
+    if lease.tzinfo is None:
+        lease = lease.replace(tzinfo=UTC)  # SQLite returns naive timestamps
+    return lease > now
 
 
 def unchanged_object_keys(

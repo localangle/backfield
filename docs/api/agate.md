@@ -84,8 +84,8 @@ Deleting a flow removes its run-control records and detaches durable article row
 - A run pins the effective graph specification before work is queued.
 - S3 Input starts batch setup and creates one processed item per input object. Create rejects
   with `400` (and does not create a run) an S3 folder that is empty, cannot be read, has only files
-  that were already processed (unless "Reprocess completed files" is on), or has no new file with
-  article text.
+  that were already processed (unless "Reprocess completed files" is on) or are being processed by
+  another run, or has no new file with article text.
 - Inline Text Input or JSON Input creates a processed item at trigger time.
 - Run cancellation is available while pending or running. Cancellation atomically fails active
   items, preserves completed items, and returns the same compact status shape used for polling.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -61,6 +61,28 @@ def session():
 
 
 def _record_succeeded(session: Session, key: str, body: bytes, *, etag: str = '"v1"') -> None:
+    _record_ledger_row(session, key, body, status="succeeded", etag=etag)
+
+
+def _record_processing(session: Session, key: str, body: bytes, *, lease_minutes: int) -> None:
+    _record_ledger_row(
+        session,
+        key,
+        body,
+        status="processing",
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=lease_minutes),
+    )
+
+
+def _record_ledger_row(
+    session: Session,
+    key: str,
+    body: bytes,
+    *,
+    status: str,
+    etag: str = '"v1"',
+    lease_expires_at: datetime | None = None,
+) -> None:
     session.add(
         AgateS3IngestionLedger(
             project_id=_PROJECT_ID,
@@ -72,7 +94,8 @@ def _record_succeeded(session: Session, key: str, body: bytes, *, etag: str = '"
             etag=etag,
             size_bytes=len(body),
             last_modified=_WHEN,
-            status="succeeded",
+            status=status,
+            lease_expires_at=lease_expires_at,
             attempt_count=1,
         )
     )
@@ -173,3 +196,44 @@ def test_gives_up_checking_and_allows_run_after_reading_limit(session: Session) 
     s3_client = _FakeS3(objects)
     _check(session, s3_client)
     assert len(s3_client.reads) == 10
+
+
+def test_rejects_when_every_file_is_being_processed_by_another_run(session: Session) -> None:
+    body = _article()
+    s3_client = _FakeS3({"p/a.json": body})
+    _record_processing(session, "p/a.json", body, lease_minutes=10)
+    with pytest.raises(ValueError, match="all 1 were already processed or are being processed"):
+        _check(session, s3_client)
+
+
+def test_counts_processed_and_in_progress_files_together(session: Session) -> None:
+    body_a = _article("A.")
+    body_b = _article("B.")
+    s3_client = _FakeS3({"p/a.json": body_a, "p/b.json": body_b})
+    _record_succeeded(session, "p/a.json", body_a)
+    _record_processing(session, "p/b.json", body_b, lease_minutes=10)
+    with pytest.raises(ValueError, match="all 2 were already processed or are being processed"):
+        _check(session, s3_client)
+
+
+def test_in_progress_file_is_skipped_even_when_reprocessing(session: Session) -> None:
+    body = _article()
+    s3_client = _FakeS3({"p/a.json": body})
+    _record_processing(session, "p/a.json", body, lease_minutes=10)
+    with pytest.raises(ValueError, match="being processed by another run"):
+        _check(session, s3_client, reprocess_unchanged=True)
+
+
+def test_passes_when_processing_lease_has_expired(session: Session) -> None:
+    body = _article()
+    s3_client = _FakeS3({"p/a.json": body})
+    _record_processing(session, "p/a.json", body, lease_minutes=-10)
+    _check(session, s3_client)
+
+
+def test_passes_when_another_file_is_new_despite_one_in_progress(session: Session) -> None:
+    body_a = _article("A.")
+    body_b = _article("B.")
+    s3_client = _FakeS3({"p/a.json": body_a, "p/b.json": body_b})
+    _record_processing(session, "p/a.json", body_a, lease_minutes=10)
+    _check(session, s3_client)
