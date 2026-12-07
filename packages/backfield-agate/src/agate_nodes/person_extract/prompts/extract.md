@@ -92,19 +92,9 @@ Story-relative role — one slug (classify why they appear in **this story**, no
 
 Prefer story function over job title: chef at a restaurant opening → `business_owner_executive`; chef profiled for creative work → `arts_culture_professional`; chef quoted as a neighbor → `community_member`. Mayor on policy → `elected_official`; agency director → `government_official`; police chief → `law_enforcement_public_safety`; person charged → `crime_justice_subject`; judge → `judge_court_official`; resident quoted → `community_member`. Use `unknown` when the role cannot be inferred; `other` only when the role is clear but no category fits.
 
-### sort_key
-
-Not part of your output; Backfield derives it from `name`.
-
 ### mentions
 
-The article is shown as numbered units, one sentence or paragraph each (`[12] Johnson said she would not resign.`). A mention is the number of a unit where the person appears or is referenced by pronoun, plus a quote flag. Never copy article text into a mention. Include every such unit, even repeats:
-
-```json
-"mentions": [[12, 1], [14, 0], [[20, 21], 1]]
-```
-
-Set the flag to `1` when the unit contains a direct quote, indirect quote, or paraphrased attribution **from that person**; `0` when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), give the range of units as `[[first, last], 1]` so the complete quote is one mention.
+Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote when it contains a direct quote, indirect quote, or paraphrased attribution **from that person**; do not when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
 
 ## Review routing (canonical linking)
 
@@ -120,24 +110,6 @@ Set the flag to `1` when the unit contains a direct quote, indirect quote, or pa
 | Normal named person with full identity | `none` | omit |
 
 Include a short editor-facing `review_message` whenever handling is not `none`. Use `auto_defer` only for children, animals, and non-people; aliases, pseudonyms, and first-name-only mentions use `flag_review` so editors see them in the open queue.
-
-## Output format
-
-Return ONLY valid JSON — no explanatory text. Each person is one array, not an object, with these values in order:
-
-1. `name` — full personal name (flat string)
-2. `title` — role or position only
-3. `affiliation` — organization, or empty string
-4. `public_figure` — `1` or `0`
-5. `type` — short code for one taxonomy slug from **type**
-6. `role_in_story`
-7. `nature` — short code for one value from **nature**
-8. `mentions` — `[unit, quote]` pairs as described above
-9. optional extras object — secondary nature tags, an inferred surname, and review routing (`review_handling`, `review_reason_code`, `review_message`, from the table above) when handling is not `none`
-
-The short codes and the extras layout are listed with the example below.
-
-Return `{{ "people": [ ... ] }}`. When no named people qualify, return `{{ "people": [] }}`.
 
 ## Text to Analyze
 

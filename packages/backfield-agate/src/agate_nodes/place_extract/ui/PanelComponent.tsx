@@ -4,6 +4,9 @@ import type { GraphPanelContext, ProjectAiModelOption } from '@/components/NodeP
 import { getNodeOutputById, type NodeOutputLookupSpec } from '@/lib/nodeOutputs'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { promptToSave, usesOwnPrompt } from '@/lib/savedPrompt'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   INVALID_AI_MODEL_SELECTION_VALUE as INVALID_SELECTION_VALUE,
@@ -307,13 +310,39 @@ export default function PlaceExtractPanel({
       <NodePanelTabGate tab="prompts">
         <div>
           <Label className="text-sm font-medium">Prompt</Label>
+          {usesOwnPrompt(node.data?.prompt, nodeMetadata.defaultParams?.prompt) && (
+            <Alert className="mt-2 px-3 py-2">
+              <AlertDescription className="text-xs">
+                This step uses its own copy of the prompt, so updates to the standard prompt do not
+                apply to it.
+                {editMode && setNodes && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="ml-2 h-6 px-2 text-xs"
+                    onClick={() =>
+                      setNodes((nds: any[]) =>
+                        nds.map((n: any) =>
+                          n.id === node.id ? { ...n, data: { ...n.data, prompt: '' } } : n,
+                        ),
+                      )
+                    }
+                  >
+                    Use standard prompt
+                  </Button>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           {editMode && setNodes ? (
             <Textarea
               value={node.data?.prompt || nodeMetadata.defaultParams?.prompt || ''}
               onChange={(e) => {
+                const prompt = promptToSave(e.target.value, nodeMetadata.defaultParams?.prompt)
                 setNodes((nds: any[]) =>
                   nds.map((n: any) =>
-                    n.id === node.id ? { ...n, data: { ...n.data, prompt: e.target.value } } : n,
+                    n.id === node.id ? { ...n, data: { ...n.data, prompt } } : n,
                   ),
                 )
               }}
