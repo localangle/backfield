@@ -135,8 +135,9 @@ def protect_abbreviation_periods(text: str) -> str:
         text,
     )
     for abbreviation in SENTENCE_ABBREVIATIONS:
+        # Require a word start so "Rd." does not match inside "hard." or "ca." inside "America.".
         protected = re.sub(
-            re.escape(abbreviation),
+            r"(?<![A-Za-z])" + re.escape(abbreviation),
             abbreviation.replace(".", PROTECTED_PERIOD),
             protected,
             flags=re.IGNORECASE,

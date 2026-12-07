@@ -27,6 +27,26 @@ def test_split_sentences_keeps_initials() -> None:
     )
 
 
+def test_split_sentences_cuts_after_words_that_end_like_abbreviations() -> None:
+    text = (
+        "He fought hard. Corrupt. Officials in America. Then it rained on the first. "
+        "The record. Another sentence."
+    )
+    assert split_sentences(text) == (
+        "He fought hard.",
+        "Corrupt.",
+        "Officials in America.",
+        "Then it rained on the first.",
+        "The record.",
+        "Another sentence.",
+    )
+
+
+def test_split_sentences_still_protects_abbreviation_after_digit_or_punctuation() -> None:
+    text = "Meet (Sen. Smith) at St. Louis. Done."
+    assert split_sentences(text) == ("Meet (Sen. Smith) at St. Louis.", "Done.")
+
+
 def test_sentence_containing_does_not_cut_on_st_paul() -> None:
     text = "Police responded in St. Paul after the call came in."
     start = text.index("St. Paul")
