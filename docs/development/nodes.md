@@ -370,9 +370,10 @@ shown read-only in the panel, so editing a prompt cannot change what the parser 
 layout instructions out of `extract.md`.
 
 A flow saves a prompt only when someone edits it. New nodes start with none and follow the
-bundled prompt, and the panel offers "Use standard prompt" to drop a saved copy. Older flows
-saved a copy of the bundled prompt when the node was added; those copies resolve to the bundled
-prompt at run time when they match a version listed in the node's `legacy_prompts.py`. When you
+bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
+default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
+added; those copies resolve to the bundled prompt at run time when they match a version listed in
+the node's `legacy_prompts.py`. When you
 change `extract.md` for Person or Organization Extract, add the fingerprint of the version it
 replaces (`prompt_fingerprint` in `agate_nodes/place_extract/prompt_template.py`) so existing
 flows follow the update. Place Extract resolves saved copies only against the current bundled
@@ -385,9 +386,10 @@ shown read-only in the panel, so editing a prompt cannot change what the parser 
 layout instructions out of `extract.md`.
 
 A flow saves a prompt only when someone edits it. New nodes start with none and follow the
-bundled prompt, and the panel offers "Use standard prompt" to drop a saved copy. Older flows
-saved a copy of the bundled prompt when the node was added; those copies resolve to the bundled
-prompt at run time when they match a version listed in the node's `legacy_prompts.py`. When you
+bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
+default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
+added; those copies resolve to the bundled prompt at run time when they match a version listed in
+the node's `legacy_prompts.py`. When you
 change `extract.md` for Person or Organization Extract, add the fingerprint of the version it
 replaces (`prompt_fingerprint` in `agate_nodes/place_extract/prompt_template.py`) so existing
 flows follow the update. Place Extract resolves saved copies only against the current bundled

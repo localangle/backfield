@@ -306,8 +306,7 @@ export default function PersonExtractPanel({
           {usesOwnPrompt(node.data?.prompt, nodeMetadata.defaultParams?.prompt) && (
             <Alert className="mt-2 px-3 py-2">
               <AlertDescription className="text-xs">
-                This step uses its own copy of the prompt, so updates to the standard prompt do not
-                apply to it.
+                This prompt has been changed from its default.
                 {editMode && setNodes && (
                   <Button
                     type="button"
@@ -322,7 +321,7 @@ export default function PersonExtractPanel({
                       )
                     }
                   >
-                    Use standard prompt
+                    Reset to default
                   </Button>
                 )}
               </AlertDescription>
