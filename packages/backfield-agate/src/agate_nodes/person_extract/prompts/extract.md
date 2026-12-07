@@ -36,7 +36,7 @@ If a borderline row must be emitted anyway, set `review_handling`: `auto_defer`,
 
 ## Also do not extract
 
-- **Article authors and staff**: bylines, contributors, editors, photographers credited on the article.
+- **Article authors and staff**: bylines, contributors, editors, photographers credited on the article, including credit lines such as "Associated Press writer Jane Doe contributed to this report."
 - **Non-story figures**: historical figures (Abraham Lincoln), religious or fictional characters, celebrities used metaphorically or in analogies ("He's no Einstein").
 - **Background-only people**: authors of unrelated studies, people quoted only in other publications, optional context not tied to the story's events.
 
@@ -94,7 +94,7 @@ Prefer story function over job title: chef at a restaurant opening → `business
 
 ### mentions
 
-Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote only when the person is the **speaker or source** of words in it: a direct quote, indirect quote, or paraphrase attributed to them ("..., Herold said."). Do not mark it when the person is only the subject of what someone else says ("Talley was identified, Herold said" is a quote for Herold, not for Talley), or is merely named in someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
+Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote only when the person is the **speaker or source** of words in it: a direct quote, indirect quote, or paraphrase attributed to them ("..., Herold said."). Decide for each person separately: in `"Give me that bear spray," Khater said to Tanios.` the mention is a quote for Khater but not for Tanios, and "Talley was identified, Herold said" is a quote for Herold, not for Talley. Do not mark a mention when the person is only the subject of what someone else says, or is merely named in someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
 
 ## Review routing (canonical linking)
 
