@@ -89,3 +89,40 @@ def test_place_extract_ignores_saved_output_mode() -> None:
 
     params = PlaceExtractParams.model_validate({"output_mode": "full"})
     assert not hasattr(params, "output_mode")
+
+
+def test_place_extract_expands_short_codes_in_object_rows() -> None:
+    """A model that answers with objects instead of arrays still gets ``ci`` read as city."""
+    response = json.dumps(
+        {
+            "locations": [
+                {
+                    "location": "Chicago, IL",
+                    "type": "ci",
+                    "nature": "c",
+                    "address_place_kind": "",
+                    "description": "Anchor city for the story.",
+                    "geocode_hints": "",
+                    "evidence_anchor": "Chicago, IL",
+                }
+            ]
+        }
+    )
+    spec = GraphSpec(
+        name="object-rows-place",
+        nodes=[
+            NodeConfig(
+                id="a",
+                type="TextInput",
+                params={"text": "CHICAGO — Officials met in Chicago, IL on Tuesday."},
+            ),
+            NodeConfig(id="b", type="PlaceExtract", params={}),
+        ],
+        edges=[Edge(source="a", target="b", sourceHandle="text", targetHandle="text")],
+    )
+    with patch("agate_nodes.place_extract.node_port.call_llm", return_value=response):
+        out = execute_graph(spec)
+
+    loc = out["place_extract"]["locations"][0]
+    assert loc["location"]["type"] == "city"
+    assert loc["nature"] == "context"

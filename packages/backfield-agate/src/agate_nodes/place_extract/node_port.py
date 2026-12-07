@@ -46,6 +46,7 @@ from agate_nodes.place_extract.compact_array_parse import (
     is_compact_array_entry,
     row_to_entry,
 )
+from agate_nodes.place_extract.compact_codes import expand_row_enum_fields
 from agate_nodes.place_extract.compact_expand import expand_compact_entry
 from agate_nodes.place_extract.compact_prompt import COMPACT_OUTPUT_INSTRUCTIONS
 from agate_nodes.place_extract.llm_location_parse import place_from_llm_location_entry
@@ -115,6 +116,18 @@ class PlaceExtractOutput(BaseModel):
 
     text: str = Field(description="Original input text")
     locations: list[Place] = Field(description="List of extracted locations")
+
+
+def _expand_object_row_codes(raw_entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy an object row, expanding short codes (``ci`` for city) when it is a compact row.
+
+    Models sometimes answer a compact prompt with ``{"location": ..., "type": "ci", ...}``
+    objects instead of arrays. Without expansion the short type would reach the geocoder as an
+    unsupported type and the place would be skipped.
+    """
+    if is_compact_array_entry(raw_entry):
+        return expand_row_enum_fields(raw_entry)
+    return dict(raw_entry)
 
 
 class PlaceExtractNode:
@@ -280,7 +293,7 @@ class PlaceExtractNode:
                 if isinstance(raw_entry, list):
                     entry = row_to_entry(raw_entry)
                 elif isinstance(raw_entry, dict):
-                    entry = raw_entry
+                    entry = _expand_object_row_codes(raw_entry)
                 else:
                     parse_errors.append("location entry must be an object or array")
                     continue
@@ -336,7 +349,7 @@ class PlaceExtractNode:
                 if isinstance(raw_entry, list):
                     entry = row_to_entry(raw_entry)
                 elif isinstance(raw_entry, dict):
-                    entry = dict(raw_entry)
+                    entry = _expand_object_row_codes(raw_entry)
                 else:
                     continue
 
