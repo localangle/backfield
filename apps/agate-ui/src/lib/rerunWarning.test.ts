@@ -12,6 +12,7 @@ import {
   rerunWarningTitle,
   shouldOfferUpdatedFlow,
 } from './rerunWarning'
+import type { RerunChoiceContent } from './rerunChoice'
 
 describe('rerunWarning', () => {
   it('uses replay copy on the run detail page', () => {
@@ -88,6 +89,31 @@ describe('rerunWarning', () => {
     ).resolves.toBe('updated')
     expect(RERUN_ORIGINAL_FLOW_LABEL).toBe('Rerun original flow')
     expect(RUN_UPDATED_FLOW_LABEL).toBe('Run updated flow')
+  })
+
+  it('uses the side-by-side comparison when the flow changed and one is provided', async () => {
+    const showConfirmChoice = async () => 'primary' as const
+    const content = { title: 'Rerun item?' } as RerunChoiceContent
+    const shown: RerunChoiceContent[] = []
+    const showRerunChoice = async (value: RerunChoiceContent) => {
+      shown.push(value)
+      return 'secondary' as const
+    }
+    await expect(
+      promptFlowRerun({
+        flowChanged: true,
+        title: RERUN_WARNING_TITLE,
+        unchangedConfirmLabel: 'Rerun',
+        description: 'body',
+        originalPolicy: 'smart_merge',
+        updatedPolicy: 'smart_merge',
+        showConfirm: async () => true,
+        showConfirmChoice,
+        showRerunChoice,
+        rerunChoice: content,
+      }),
+    ).resolves.toBe('updated')
+    expect(shown).toEqual([content])
   })
 
   it('reads the Backfield Output policy from graph params', () => {

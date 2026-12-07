@@ -9,6 +9,8 @@ import {
 } from "react"
 import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { RerunChoiceBody } from "@/components/RerunChoiceBody"
+import type { RerunChoiceContent } from "@/lib/rerunChoice"
 import {
   Dialog,
   DialogContent,
@@ -79,6 +81,12 @@ type AppDialogState =
       secondaryDestructive: boolean
       resolve: (value: ConfirmChoice) => void
     }
+  | {
+      kind: "rerun_choice"
+      content: RerunChoiceContent
+      cancelLabel: string
+      resolve: (value: ConfirmChoice) => void
+    }
 
 type AppMessageContextValue = {
   showMessage: (description: string, options?: ShowAppMessageOptions) => MessageDialogHandle
@@ -88,6 +96,8 @@ type AppMessageContextValue = {
     description: string,
     options: ShowAppConfirmChoiceOptions,
   ) => Promise<ConfirmChoice>
+  /** Compare the flow a run used with the saved flow and let the user pick one. */
+  showRerunChoice: (content: RerunChoiceContent) => Promise<ConfirmChoice>
 }
 
 const AppMessageContext = createContext<AppMessageContextValue | null>(null)
@@ -115,7 +125,7 @@ export function AppMessageProvider({ children }: { children: ReactNode }) {
       if (prev.kind === "confirm") {
         prev.resolve(false)
       }
-      if (prev.kind === "confirm_choice") {
+      if (prev.kind === "confirm_choice" || prev.kind === "rerun_choice") {
         prev.resolve(false)
       }
       return { kind: "closed" }
@@ -187,14 +197,21 @@ export function AppMessageProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const showRerunChoice = useCallback((content: RerunChoiceContent): Promise<ConfirmChoice> => {
+    return new Promise((resolve) => {
+      setState({ kind: "rerun_choice", content, cancelLabel: "Cancel", resolve })
+    })
+  }, [])
+
   const value = useMemo(
     () => ({
       showMessage,
       showError,
       showConfirm,
       showConfirmChoice,
+      showRerunChoice,
     }),
-    [showConfirm, showConfirmChoice, showError, showMessage],
+    [showConfirm, showConfirmChoice, showError, showMessage, showRerunChoice],
   )
 
   const open = state.kind !== "closed"
@@ -214,7 +231,13 @@ export function AppMessageProvider({ children }: { children: ReactNode }) {
         }}
       >
         <DialogContent
-          className={state.kind === "confirm_choice" ? "sm:max-w-lg" : "sm:max-w-md"}
+          className={
+            state.kind === "rerun_choice"
+              ? "sm:max-w-3xl"
+              : state.kind === "confirm_choice"
+                ? "sm:max-w-lg"
+                : "sm:max-w-md"
+          }
           hideCloseButton={state.kind === "message" && state.pending}
           onPointerDownOutside={(e) => e.preventDefault()}
           onEscapeKeyDown={(e) => {
@@ -325,6 +348,30 @@ export function AppMessageProvider({ children }: { children: ReactNode }) {
                   }}
                 >
                   {state.secondaryLabel}
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+          {state.kind === "rerun_choice" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>{state.content.title}</DialogTitle>
+                <DialogDescription className="text-left whitespace-pre-wrap break-words">
+                  {state.content.intro}
+                </DialogDescription>
+              </DialogHeader>
+              <RerunChoiceBody
+                content={state.content}
+                onChoose={(choice) => {
+                  suppressConfirmDismissRef.current = true
+                  const r = state.resolve
+                  setState({ kind: "closed" })
+                  r(choice)
+                }}
+              />
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={close}>
+                  {state.cancelLabel}
                 </Button>
               </DialogFooter>
             </>

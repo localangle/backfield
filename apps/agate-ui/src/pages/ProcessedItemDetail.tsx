@@ -33,6 +33,7 @@ import {
   rerunWarningBody,
   shouldOfferUpdatedFlow,
 } from '@/lib/rerunWarning'
+import { buildRerunChoice } from '@/lib/rerunChoice'
 import {
   flowChangedSinceRun,
   graphSpecSnapshotJsonFromRun,
@@ -76,7 +77,7 @@ const PROCESSED_ITEM_TAB_LABELS: Record<ProcessedItemDetailTab, string> = {
 }
 
 export default function ProcessedItemDetail() {
-  const { showError, showConfirm, showConfirmChoice, showMessage } = useAppMessage()
+  const { showError, showConfirm, showConfirmChoice, showRerunChoice, showMessage } = useAppMessage()
   const { runId, itemId } = useParams<{ runId: string; itemId: string }>()
   const navigate = useNavigate()
   const location = useLocation()
@@ -640,6 +641,20 @@ export default function ProcessedItemDetail() {
       updatedPolicy,
       showConfirm,
       showConfirmChoice,
+      showRerunChoice,
+      rerunChoice: buildRerunChoice({
+        title: continuePastGuard ? 'Process anyway?' : RERUN_WARNING_TITLE,
+        scope: { kind: 'items', count: 1 },
+        flowName: graph?.name,
+        runStartedAt: run?.created_at,
+        originalSpec: runTimeSpec,
+        currentSpec: graph?.spec,
+        originalPolicy,
+        updatedPolicy,
+        note: continuePastGuard
+          ? 'This story is outside the limits set on Processing Guard. This attempt will keep going, which may take longer and cost more. Later runs still use those limits.'
+          : undefined,
+      }),
     })
     if (!decision) return
     rerunSawInFlightRef.current = false
