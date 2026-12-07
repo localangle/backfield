@@ -51,7 +51,7 @@ def _full_llm_response() -> str:
     )
 
 
-def test_person_extract_compact_output_mode() -> None:
+def test_person_extract_compact_output() -> None:
     spec = GraphSpec(
         name="compact-person",
         nodes=[
@@ -63,7 +63,7 @@ def test_person_extract_compact_output_mode() -> None:
             NodeConfig(
                 id="b",
                 type="PersonExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[
@@ -85,44 +85,6 @@ def test_person_extract_compact_output_mode() -> None:
     assert person["mentions"]
 
 
-def test_person_extract_compact_matches_full_mode_output() -> None:
-    text = "Mayor John Smith announced a new park initiative Monday."
-    spec_base = [
-        NodeConfig(id="a", type="TextInput", params={"text": text}),
-    ]
-    edge = Edge(source="a", target="b", sourceHandle="text", targetHandle="text")
-
-    compact_spec = GraphSpec(
-        name="compact-person-parity",
-        nodes=[
-            *spec_base,
-            NodeConfig(id="b", type="PersonExtract", params={"output_mode": "compact"}),
-        ],
-        edges=[edge],
-    )
-    full_spec = GraphSpec(
-        name="full-person-parity",
-        nodes=[
-            *spec_base,
-            NodeConfig(id="b", type="PersonExtract", params={"output_mode": "full"}),
-        ],
-        edges=[edge],
-    )
-
-    with patch(
-        "agate_nodes.person_extract.node_port.call_llm",
-        return_value=_compact_llm_response(),
-    ):
-        compact_out = execute_graph(compact_spec)
-    with patch(
-        "agate_nodes.person_extract.node_port.call_llm",
-        return_value=_full_llm_response(),
-    ):
-        full_out = execute_graph(full_spec)
-
-    assert compact_out["person_extract"]["people"] == full_out["person_extract"]["people"]
-
-
 def test_person_extract_compact_accepts_full_object_fallback() -> None:
     spec = GraphSpec(
         name="compact-person-object-fallback",
@@ -135,7 +97,7 @@ def test_person_extract_compact_accepts_full_object_fallback() -> None:
             NodeConfig(
                 id="b",
                 type="PersonExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[
@@ -153,19 +115,6 @@ def test_person_extract_compact_accepts_full_object_fallback() -> None:
     assert people[0]["name"] == "John Smith"
 
 
-def test_person_extract_default_output_mode_is_compact() -> None:
-    from agate_nodes.person_extract.node_port import PersonExtractParams
-
-    assert PersonExtractParams().output_mode == "compact"
-
-
-def test_person_extract_invalid_output_mode_defaults_to_compact() -> None:
-    from agate_nodes.person_extract.node_port import PersonExtractParams
-
-    params = PersonExtractParams(output_mode="compact_array")
-    assert params.output_mode == "compact"
-
-
 def test_person_extract_compact_empty_row_returns_empty_people() -> None:
     spec = GraphSpec(
         name="compact-person-empty-row",
@@ -174,7 +123,7 @@ def test_person_extract_compact_empty_row_returns_empty_people() -> None:
             NodeConfig(
                 id="b",
                 type="PersonExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[Edge(source="a", target="b", sourceHandle="text", targetHandle="text")],
@@ -196,7 +145,7 @@ def test_person_extract_compact_skips_structurally_malformed_row() -> None:
             NodeConfig(
                 id="b",
                 type="PersonExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[Edge(source="a", target="b", sourceHandle="text", targetHandle="text")],
@@ -223,3 +172,10 @@ def test_person_extract_compact_skips_structurally_malformed_row() -> None:
         out = execute_graph(spec)
 
     assert out["person_extract"]["people"] == []
+
+
+def test_person_extract_ignores_saved_output_mode() -> None:
+    from agate_nodes.person_extract.node_port import PersonExtractParams
+
+    params = PersonExtractParams.model_validate({"output_mode": "full"})
+    assert not hasattr(params, "output_mode")

@@ -38,9 +38,11 @@ Rules for compact output:
 - Put organization_boundary in extras.b only for borderline cousin mentions.
 - Put nature_secondary_tags in extras.st only when non-empty.
 - **Mentions point at numbered units; they never contain article text.** The article is
-  shown as numbered units (`[12] Some sentence.`). Each mention is `[unit, quote]`, where
-  `unit` is the number of a unit in which the organization appears. Never copy, trim,
-  or paraphrase article text into `mentions`. Use only numbers that appear in the text. When
+  shown as numbered units (`[12] Some sentence.`). This replaces any earlier description
+  in this prompt of copying sentences or writing mention objects. Each mention is
+  `[unit, quote]`, where `unit` is the number of a unit in which the organization appears.
+  Never copy, trim, or paraphrase article text into `mentions`. Use only numbers that appear
+  in the text. When
   one quote runs across neighboring units, give the range as `[[first, last], quote]`.
   The unit numbers in the example below are illustrative. `quote` is 1 only for a direct quotation.
 - If no organizations qualify, return {"organizations": []}.

@@ -38,9 +38,11 @@ Rules for compact output:
 - Put nature_secondary_tags in extras.st only when non-empty.
 - Put surname_inferred_from_relative in extras.si as 1 only when true.
 - **Mentions point at numbered units; they never contain article text.** The article is
-  shown as numbered units (`[12] Some sentence.`). Each mention is `[unit, quote]`, where
-  `unit` is the number of a unit in which the person appears or is referred to by a
-  pronoun. Never copy, trim, or paraphrase article text into `mentions`. Use only numbers
+  shown as numbered units (`[12] Some sentence.`). This replaces any earlier description
+  in this prompt of copying sentences or writing mention objects. Each mention is
+  `[unit, quote]`, where `unit` is the number of a unit in which the person appears or is
+  referred to by a pronoun. Never copy, trim, or paraphrase article text into `mentions`.
+  Use only numbers
   that appear in the text. When one quote runs across neighboring units, give the range as
   `[[first, last], quote]`. The unit numbers in the example below are illustrative.
   `quote` is 1 when the unit contains a direct quote, indirect quote, or paraphrased

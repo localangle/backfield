@@ -23,7 +23,7 @@ def _compact_llm_response() -> str:
     )
 
 
-def test_place_extract_compact_output_mode() -> None:
+def test_place_extract_compact_output() -> None:
     spec = GraphSpec(
         name="compact-place",
         nodes=[
@@ -35,7 +35,7 @@ def test_place_extract_compact_output_mode() -> None:
             NodeConfig(
                 id="b",
                 type="PlaceExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[
@@ -68,7 +68,7 @@ def test_place_extract_after_gather_resolves_text() -> None:
                 params={"text": "CHICAGO — Officials met in Chicago, IL on Tuesday."},
             ),
             NodeConfig(id="gather", type="Gather", params={}),
-            NodeConfig(id="plc", type="PlaceExtract", params={"output_mode": "compact"}),
+            NodeConfig(id="plc", type="PlaceExtract", params={}),
         ],
         edges=[
             Edge(source="in", target="gather", sourceHandle="text", targetHandle="text"),
@@ -84,14 +84,8 @@ def test_place_extract_after_gather_resolves_text() -> None:
     assert out["place_extract"]["locations"]
 
 
-def test_place_extract_default_output_mode_is_compact() -> None:
+def test_place_extract_ignores_saved_output_mode() -> None:
     from agate_nodes.place_extract.node_port import PlaceExtractParams
 
-    assert PlaceExtractParams().output_mode == "compact"
-
-
-def test_place_extract_invalid_output_mode_defaults_to_compact() -> None:
-    from agate_nodes.place_extract.node_port import PlaceExtractParams
-
-    params = PlaceExtractParams(output_mode="not-a-mode")
-    assert params.output_mode == "compact"
+    params = PlaceExtractParams.model_validate({"output_mode": "full"})
+    assert not hasattr(params, "output_mode")

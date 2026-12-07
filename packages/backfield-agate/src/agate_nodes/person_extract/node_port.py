@@ -14,7 +14,7 @@ from agate_runtime.upstream_input import flatten_upstream_inputs
 from agate_utils.llm import call_llm
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
 from agate_utils.text_units import TextUnit, UnitWindow, render_numbered_units, segment_text
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.extraction.chunked_entity_extract import (
     evidence_from_person_or_org,
@@ -63,21 +63,6 @@ class PersonExtractParams(BaseModel):
     prompt_file: str = Field(default="prompts/extract.md")
     prompt: str = Field(default="")
     llmTimeout: int = Field(default=600, ge=60, le=1800)
-    output_mode: str = Field(
-        default="compact",
-        description=(
-            "'compact' (LLM emits array rows; Python expands to full dicts) or "
-            "'full' (LLM emits full JSON objects)."
-        ),
-    )
-
-    @field_validator("output_mode", mode="before")
-    @classmethod
-    def _normalize_output_mode(cls, value: object) -> str:
-        mode = str(value or "").strip().lower()
-        if mode not in {"full", "compact"}:
-            return "compact"
-        return mode
 
     @model_validator(mode="after")
     def _coerce_empty_model_string(self) -> PersonExtractParams:
@@ -165,29 +150,20 @@ class PersonExtractNode:
         self,
         flattened_input: dict[str, Any],
         params: PersonExtractParams,
-    ) -> tuple[str, bool]:
+    ) -> str:
         bundled_prompt = self._load_prompt_template(params.prompt_file)
         prompt_template = resolve_person_extract_prompt(
             bundled=bundled_prompt,
             custom=params.prompt,
         )
         prompt = self._build_prompt(flattened_input, prompt_template)
-        use_compact = params.output_mode == "compact"
-        if use_compact:
-            output_format = self._load_compact_output_format_template()
-            output_instructions = COMPACT_OUTPUT_INSTRUCTIONS
-        else:
-            output_format = self._load_output_format_template()
-            output_instructions = (
-                "The results should be returned in a JSON that looks like the following."
-            )
-        return f"{prompt}\n\n{output_instructions}\n\n{output_format}", use_compact
+        output_format = self._load_compact_output_format_template()
+        return f"{prompt}\n\n{COMPACT_OUTPUT_INSTRUCTIONS}\n\n{output_format}"
 
     def _parse_people_payload(
         self,
         response_data: Any,
         *,
-        use_compact: bool,
         window: UnitWindow | None = None,
     ) -> list[ExtractedPerson]:
         people_data: list[Any]
@@ -210,33 +186,27 @@ class PersonExtractNode:
         parse_errors: list[str] = []
         for raw_entry in people_data:
             entry: dict[str, Any]
-            if use_compact:
-                if isinstance(raw_entry, list) and not raw_entry:
-                    logger.warning("[PersonExtract] skipping empty compact person row")
-                    continue
-                if isinstance(raw_entry, list):
-                    try:
-                        entry = expand_compact_person_row(raw_entry, window)
-                    except (ValueError, TypeError) as expand_err:
-                        msg = str(expand_err)
-                        if is_skippable_compact_row_error(msg):
-                            logger.warning(
-                                "[PersonExtract] skipping placeholder compact person row: %s",
-                                msg,
-                            )
-                            continue
-                        parse_errors.append(msg)
+            if isinstance(raw_entry, list) and not raw_entry:
+                logger.warning("[PersonExtract] skipping empty compact person row")
+                continue
+            if isinstance(raw_entry, list):
+                try:
+                    entry = expand_compact_person_row(raw_entry, window)
+                except (ValueError, TypeError) as expand_err:
+                    msg = str(expand_err)
+                    if is_skippable_compact_row_error(msg):
+                        logger.warning(
+                            "[PersonExtract] skipping placeholder compact person row: %s",
+                            msg,
+                        )
                         continue
-                elif isinstance(raw_entry, dict):
-                    entry = raw_entry
-                else:
-                    parse_errors.append("person entry must be an array or object")
+                    parse_errors.append(msg)
                     continue
-            else:
-                if not isinstance(raw_entry, dict):
-                    parse_errors.append("person entry must be an object")
-                    continue
+            elif isinstance(raw_entry, dict):
                 entry = raw_entry
+            else:
+                parse_errors.append("person entry must be an array or object")
+                continue
             try:
                 people.append(person_from_llm_entry(entry))
             except (ValueError, TypeError) as entry_err:
@@ -261,11 +231,10 @@ class PersonExtractNode:
         chunk: DocumentChunk,
         source_text: str,
         *,
-        use_compact: bool,
         units: list[TextUnit] | None = None,
     ) -> list[ChunkCandidate[dict[str, Any]]]:
         window = UnitWindow.for_chunk(source_text, units, chunk) if units else None
-        people = self._parse_people_payload(response_data, use_compact=use_compact, window=window)
+        people = self._parse_people_payload(response_data, window=window)
         # Re-parse raw entries for extras.ea before schema stripping.
         raw_people: list[Any]
         if isinstance(response_data, list):
@@ -341,19 +310,16 @@ class PersonExtractNode:
             "people from news text. Return only valid JSON."
         )
 
-        use_compact = params.output_mode == "compact"
-
         if envelope is not None:
-            # Compact mode shows the model numbered units and reads back unit numbers, so it
-            # never copies article sentences into its reply.
-            units = segment_text(envelope.text) if use_compact else None
+            # The model sees numbered units and answers with unit numbers, so it never copies
+            # article sentences into its reply.
+            units = segment_text(envelope.text)
 
             def build_chunk_text(chunk: DocumentChunk, source_text: str) -> str:
-                return build_numbered_chunk_analysis_text(chunk, source_text, units or [])
+                return build_numbered_chunk_analysis_text(chunk, source_text, units)
 
             def build_prompt(state: dict[str, Any]) -> str:
-                prompt, _ = self._compose_prompt(state, params)
-                return prompt
+                return self._compose_prompt(state, params)
 
             def parse_chunk(
                 response_data: Any,
@@ -364,7 +330,6 @@ class PersonExtractNode:
                     response_data,
                     chunk,
                     source_text,
-                    use_compact=use_compact,
                     units=units,
                 )
 
@@ -380,7 +345,7 @@ class PersonExtractNode:
                 parse_chunk_response=parse_chunk,
                 stitch=stitch_people_candidates,
                 resolved_model=resolved_model,
-                build_chunk_text=build_chunk_text if use_compact else None,
+                build_chunk_text=build_chunk_text,
             )
             return self._passthrough_output(
                 text=envelope.text,
@@ -390,7 +355,7 @@ class PersonExtractNode:
                 diagnostics=diagnostics,
             )
 
-        units = segment_text(text) if use_compact else None
+        units = segment_text(text)
         prompt_state = (
             apply_chunk_text_to_flattened(
                 flattened_input, chunk_text=render_numbered_units(text, units)
@@ -398,7 +363,7 @@ class PersonExtractNode:
             if units
             else flattened_input
         )
-        prompt, use_compact = self._compose_prompt(prompt_state, params)
+        prompt = self._compose_prompt(prompt_state, params)
         effective_timeout = effective_llm_timeout(
             start_time=start_time,
             llm_timeout=params.llmTimeout,
@@ -447,7 +412,7 @@ class PersonExtractNode:
             ) from e
 
         window = UnitWindow.for_whole_text(text, units) if units else None
-        people = self._parse_people_payload(response_data, use_compact=use_compact, window=window)
+        people = self._parse_people_payload(response_data, window=window)
         return self._passthrough_output(
             text=text,
             people=[person.model_dump() for person in people],
@@ -463,12 +428,6 @@ class PersonExtractNode:
             else os.path.join(current_dir, prompt_file_path)
         )
         with open(prompt_file, encoding="utf-8") as f:
-            return f.read()
-
-    def _load_output_format_template(self) -> str:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(current_dir, "prompts", "_output_format.json")
-        with open(path, encoding="utf-8") as f:
             return f.read()
 
     def _load_compact_output_format_template(self) -> str:

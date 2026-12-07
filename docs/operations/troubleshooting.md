@@ -127,8 +127,9 @@ Re-run the item with a different model on that node, or accept the failure for t
 
 Person and Organization Extract no longer copy article sentences into their replies (see
 Document Chunker in [nodes](../development/nodes.md)), which was the usual trigger for
-copyright blocks on wire stories. If one still appears there, check that the node's output mode
-is `compact`; `full` output still copies text.
+copyright blocks on wire stories. A flow saved before that change keeps its own copy of the
+node's prompt; the numbered-unit instructions at the end of the prompt override it, but for a
+cleaner prompt, clear the node's saved prompt so it uses the current default.
 
 ## Extract nodes succeed but return no entities
 

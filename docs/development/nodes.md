@@ -349,7 +349,7 @@ context window (8,000-token fallback when metadata is unknown) and fail with gui
 to add Document Chunker. Article Metadata and Embed Text keep whole-document outputs
 but truncate prompt/embedding body input safely.
 
-Person and Organization Extract (compact output, the default) do not ask the model to copy
+Person and Organization Extract do not ask the model to copy
 article sentences. The article is cut into numbered units (`agate_utils.text_units`): a blank
 line, or a line break after a finished sentence, starts a new unit, and everything else is split
 at sentence ends, with a size cap for text that has no punctuation. The prompt shows
@@ -359,7 +359,8 @@ turns those into the exact article text with `start_char` and `end_char`, so the
 writes article text back, which keeps a provider's copyright filter from blocking the reply, and
 mentions always match the article. Numbering happens once per article, so chunks share unit
 numbers; a chunk owns the units that start inside its own range, and a person or organization
-is kept by the chunk where its first mention starts. Full output mode still copies text.
+is kept by the chunk where its first mention starts. Output is always the compact array format;
+there is no output-mode setting, and a saved `output_mode` in an older flow is ignored.
 
 Embed Text input limit: the embedding model (`text-embedding-3-small`) rejects inputs over 8,192
 tokens, so the composed input (headline, body, then metadata) is capped at 8,000 real tokens
