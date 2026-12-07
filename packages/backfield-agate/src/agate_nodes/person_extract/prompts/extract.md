@@ -98,7 +98,7 @@ Lowercase last name (`"doe"` for Jane Doe), or the sole name token for mononyms.
 
 ### mentions
 
-Every sentence (or paragraph when sentence boundaries are broken) where the person appears or is referenced by pronoun, verbatim except trimmed whitespace. Each mention is a separate object — never combine sentences, never use plain strings:
+Every sentence (or paragraph when sentence boundaries are broken) where the person appears or is referenced by pronoun. In compact output the article is shown as numbered units and each mention is the unit's number, so no text is copied (see the output instructions below). In full output, copy the text verbatim except trimmed whitespace. Each mention is a separate object — never combine sentences, never use plain strings:
 
 ```json
 "mentions": [

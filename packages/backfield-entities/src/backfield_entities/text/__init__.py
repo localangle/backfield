@@ -7,6 +7,7 @@ from backfield_entities.text.sentences import (
     restore_abbreviation_periods,
     sentence_bounds_containing,
     sentence_containing,
+    split_sentence_spans,
     split_sentences,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "restore_abbreviation_periods",
     "sentence_bounds_containing",
     "sentence_containing",
+    "split_sentence_spans",
     "split_sentences",
 ]

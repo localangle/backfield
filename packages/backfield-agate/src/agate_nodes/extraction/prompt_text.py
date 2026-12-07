@@ -5,6 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from agate_utils.text_chunking import DocumentChunk, truncate_text_to_tokens
+from agate_utils.text_units import (
+    TextUnit,
+    is_owned_by_chunk,
+    render_numbered_units,
+    visible_units_for_chunk,
+)
 
 # Alternate body fields that can reintroduce the full document into prompts.
 BODY_ALIAS_KEYS: frozenset[str] = frozenset(
@@ -66,6 +72,38 @@ def build_chunk_analysis_text(chunk: DocumentChunk, source_text: str) -> str:
         sections.append(
             "## Following context (for disambiguation only; do not extract solely from here)\n\n"
             + after.lstrip()
+        )
+    return "\n\n".join(sections)
+
+
+def build_numbered_chunk_analysis_text(
+    chunk: DocumentChunk,
+    source_text: str,
+    units: list[TextUnit],
+) -> str:
+    """Like ``build_chunk_analysis_text`` but each sentence or line is a numbered unit.
+
+    The model answers with unit numbers, so it never has to copy article text back.
+    """
+    visible = visible_units_for_chunk(chunk, units)
+    owned = [unit for unit in visible if is_owned_by_chunk(chunk, unit)]
+    before = [unit for unit in visible if unit.start < chunk.ownership_start]
+    after = [unit for unit in visible if unit.start >= chunk.ownership_end]
+
+    sections: list[str] = []
+    if before:
+        sections.append(
+            "## Preceding context (for disambiguation only; do not extract solely from here)\n\n"
+            + render_numbered_units(source_text, before)
+        )
+    sections.append(
+        "## Text to analyze (owned segment — every extracted record must be grounded here)\n\n"
+        + render_numbered_units(source_text, owned)
+    )
+    if after:
+        sections.append(
+            "## Following context (for disambiguation only; do not extract solely from here)\n\n"
+            + render_numbered_units(source_text, after)
         )
     return "\n\n".join(sections)
 

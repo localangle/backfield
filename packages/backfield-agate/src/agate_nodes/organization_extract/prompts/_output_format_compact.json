@@ -6,7 +6,8 @@
       "Announced a new park initiative",
       "ac",
       [
-        ["Chicago City Hall announced a new park initiative Monday.", 0]
+        [3, 0],
+        [9, 1]
       ]
     ],
     [
@@ -15,7 +16,7 @@
       "Advice column central to the story",
       "so",
       [
-        ["Dear Abby advised the reader to seek counseling.", 0]
+        [12, 0]
       ],
       {
         "b": "work_title"

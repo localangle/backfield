@@ -31,14 +31,20 @@ Rules for compact output:
   4. type_code — short type code (see legend); use "un" when unknown
   5. role_in_story — brief phrase
   6. nature_code — short nature code (see legend)
-  7. mentions — array of [text, quote] pairs where quote is 0 or 1
+  7. mentions — array of [unit, quote] pairs: the unit number (see below) and quote as 0 or 1
   8. extras — optional object; omit entirely when empty (see legend)
 - Do NOT emit sort_key, review fields, or nature_secondary_tags in the core array.
 - Put review routing in extras.review only when review_handling is not "none".
 - Put nature_secondary_tags in extras.st only when non-empty.
 - Put surname_inferred_from_relative in extras.si as 1 only when true.
-- Put extras.ea with a short exact evidence quote from the owned analysis segment
-  for every row (required when the prompt includes an owned segment).
+- **Mentions point at numbered units; they never contain article text.** The article is
+  shown as numbered units (`[12] Some sentence.`). Each mention is `[unit, quote]`, where
+  `unit` is the number of a unit in which the person appears or is referred to by a
+  pronoun. Never copy, trim, or paraphrase article text into `mentions`. Use only numbers
+  that appear in the text. When one quote runs across neighboring units, give the range as
+  `[[first, last], quote]`. The unit numbers in the example below are illustrative.
+  `quote` is 1 when the unit contains a direct quote, indirect quote, or paraphrased
+  attribution from that person, and 0 when they are merely mentioned.
 - Keep incomplete named references such as surnames after a fuller introduction
   ("Mayor Joe Smith" later called "Smith") as separate rows when they appear in
   the owned segment; do not invent pronouns-only people.

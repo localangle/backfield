@@ -106,3 +106,33 @@ def union_mention_texts(*groups: list[str]) -> list[str]:
             seen.add(cleaned)
             out.append(cleaned)
     return out
+
+
+def union_mentions(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge mention dicts across chunks, dropping repeats and keeping any quote flag.
+
+    Mentions with character offsets repeat when they cover the same span; mentions without
+    offsets repeat when their text is identical. Offset mentions come out in article order.
+    """
+    merged: list[dict[str, Any]] = []
+    index_by_key: dict[tuple[Any, ...], int] = {}
+    for group in groups:
+        for mention in group:
+            text = str(mention.get("text") or "").strip()
+            if not text:
+                continue
+            start, end = mention.get("start_char"), mention.get("end_char")
+            key: tuple[Any, ...] = (
+                ("span", start, end)
+                if isinstance(start, int) and isinstance(end, int)
+                else ("text", text)
+            )
+            if key in index_by_key:
+                kept = merged[index_by_key[key]]
+                kept["quote"] = bool(kept.get("quote") or mention.get("quote"))
+                continue
+            index_by_key[key] = len(merged)
+            merged.append({**mention, "text": text, "quote": bool(mention.get("quote"))})
+    if all(isinstance(m.get("start_char"), int) for m in merged):
+        merged.sort(key=lambda m: m["start_char"])
+    return merged

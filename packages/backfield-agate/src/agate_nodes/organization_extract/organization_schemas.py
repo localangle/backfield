@@ -8,6 +8,9 @@ from pydantic import BaseModel, Field
 class OrganizationMention(BaseModel):
     text: str
     quote: bool = False
+    # Character offsets into the article, set when the mention came from a numbered unit.
+    start_char: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    end_char: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExtractedOrganization(BaseModel):

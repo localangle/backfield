@@ -75,7 +75,7 @@ Optional 0–2 additional tags from the same vocabulary.
 
 ### mentions
 
-At least one object per organization with `text` (verbatim snippet) and `quote` (true only for direct quotations). Prefer a full sentence or paragraph containing the organization — not the name alone unless the name is the entire sentence.
+At least one mention per organization, marked `quote` only for direct quotations. Prefer a full sentence or paragraph containing the organization — not the name alone unless the name is the entire sentence. In compact output the article is shown as numbered units and each mention is the unit's number, so no text is copied (see the output instructions below). In full output, give `text` as a verbatim snippet.
 
 ## Output
 

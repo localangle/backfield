@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from agate_utils.text_units import UnitWindow
 from backfield_entities.entities.person.types import (
     PERSON_NATURE_VALUES,
     PERSON_TYPE_VALUES,
 )
+
+from agate_nodes.extraction.unit_mentions import coerce_bool_flag, parse_compact_mentions
 
 PERSON_TYPE_CODES: dict[str, str] = {
     "athlete": "ath",
@@ -77,7 +80,6 @@ nature (column 6):
 extras (optional trailing object; omit when empty):
   st — array of nature codes for nature_secondary_tags
   si — 1 when surname_inferred_from_relative is true
-  ea — short exact evidence quote from the owned analysis segment
   review — {"handling","reason_code","message"} when review_handling != "none"
 """
 
@@ -106,42 +108,6 @@ def expand_person_nature(value: Any) -> str:
     return token
 
 
-def _coerce_bool_flag(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value != 0
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes"}
-    return bool(value)
-
-
-def _parse_mentions(raw: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw, list):
-        raise ValueError("'mentions' field must be a list")
-    mentions: list[dict[str, Any]] = []
-    for item in raw:
-        if isinstance(item, str):
-            text = item.strip()
-            if text:
-                mentions.append({"text": text, "quote": False})
-            continue
-        if isinstance(item, list) and len(item) >= 1:
-            text = str(item[0] or "").strip()
-            if not text:
-                continue
-            quote = _coerce_bool_flag(item[1]) if len(item) > 1 else False
-            mentions.append({"text": text, "quote": quote})
-            continue
-        if isinstance(item, dict):
-            text = str(item.get("text") or item.get("content") or "").strip()
-            if text:
-                mentions.append({"text": text, "quote": bool(item.get("quote", False))})
-            continue
-        raise ValueError("Each mention must be [text, quote] or an object with 'text' and 'quote'")
-    return mentions
-
-
 def _expand_nature_code_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
@@ -160,7 +126,7 @@ def _apply_person_extras(entry: dict[str, Any], extras: dict[str, Any]) -> None:
     if secondary:
         entry["nature_secondary_tags"] = secondary
 
-    if _coerce_bool_flag(extras.get("si")):
+    if coerce_bool_flag(extras.get("si")):
         entry["surname_inferred_from_relative"] = True
 
     review = extras.get("review")
@@ -188,8 +154,14 @@ def is_skippable_compact_row_error(message: str) -> bool:
     }
 
 
-def expand_compact_person_row(row: list[Any]) -> dict[str, Any]:
-    """Expand one compact person array row into a dict for ``person_from_llm_entry``."""
+def expand_compact_person_row(
+    row: list[Any],
+    window: UnitWindow | None = None,
+) -> dict[str, Any]:
+    """Expand one compact person array row into a dict for ``person_from_llm_entry``.
+
+    ``window`` resolves unit numbers in the mentions column; without it mentions are read as text.
+    """
     if not isinstance(row, list):
         raise ValueError("person entry must be an array")
     if not row:
@@ -201,7 +173,7 @@ def expand_compact_person_row(row: list[Any]) -> dict[str, Any]:
 
     title = str(row[1]).strip() if len(row) > 1 and row[1] is not None else ""
     affiliation = str(row[2]).strip() if len(row) > 2 and row[2] is not None else ""
-    public_figure = _coerce_bool_flag(row[3]) if len(row) > 3 else False
+    public_figure = coerce_bool_flag(row[3]) if len(row) > 3 else False
     type_code = row[4] if len(row) > 4 else "un"
     role_in_story = str(row[5]).strip() if len(row) > 5 and row[5] is not None else ""
     nature_code = row[6] if len(row) > 6 else "ot"
@@ -215,7 +187,7 @@ def expand_compact_person_row(row: list[Any]) -> dict[str, Any]:
         "type": expand_person_type(type_code),
         "role_in_story": role_in_story,
         "nature": expand_person_nature(nature_code),
-        "mentions": _parse_mentions(mentions_raw),
+        "mentions": parse_compact_mentions(mentions_raw, window),
     }
 
     if len(row) > 8 and isinstance(row[8], dict):

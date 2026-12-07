@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from agate_utils.text_units import UnitWindow
 from backfield_entities.entities.organization.review import _BOUNDARY_VALUE_BY_SHORT
 from backfield_entities.entities.organization.types import (
     ORGANIZATION_NATURE_VALUES,
     ORGANIZATION_TYPE_VALUES,
 )
+
+from agate_nodes.extraction.unit_mentions import parse_compact_mentions
 
 ORG_TYPE_CODES: dict[str, str] = {
     "government": "gov",
@@ -72,7 +75,6 @@ nature (column 3):
 extras (optional trailing object; omit when empty):
   b — boundary short name: brand_platform, work_title, place_business, event_competition
   st — array of nature codes for nature_secondary_tags
-  ea — short exact evidence quote from the owned analysis segment
 """
 
 
@@ -119,42 +121,6 @@ def expand_organization_boundary(value: Any) -> str | None:
     return token
 
 
-def _coerce_bool_flag(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int):
-        return value != 0
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes"}
-    return bool(value)
-
-
-def _parse_mentions(raw: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw, list):
-        raise ValueError("'mentions' field must be a list")
-    mentions: list[dict[str, Any]] = []
-    for item in raw:
-        if isinstance(item, str):
-            text = item.strip()
-            if text:
-                mentions.append({"text": text, "quote": False})
-            continue
-        if isinstance(item, list) and len(item) >= 1:
-            text = str(item[0] or "").strip()
-            if not text:
-                continue
-            quote = _coerce_bool_flag(item[1]) if len(item) > 1 else False
-            mentions.append({"text": text, "quote": quote})
-            continue
-        if isinstance(item, dict):
-            text = str(item.get("text") or item.get("content") or "").strip()
-            if text:
-                mentions.append({"text": text, "quote": bool(item.get("quote", False))})
-            continue
-        raise ValueError("Each mention must be [text, quote] or an object with 'text' and 'quote'")
-    return mentions
-
-
 def _expand_nature_code_list(raw: Any) -> list[str]:
     if not isinstance(raw, list):
         return []
@@ -186,8 +152,14 @@ def is_skippable_compact_row_error(message: str) -> bool:
     }
 
 
-def expand_compact_organization_row(row: list[Any]) -> dict[str, Any]:
-    """Expand one compact organization array row into a dict for ``organization_from_llm_entry``."""
+def expand_compact_organization_row(
+    row: list[Any],
+    window: UnitWindow | None = None,
+) -> dict[str, Any]:
+    """Expand one compact organization row into a dict for ``organization_from_llm_entry``.
+
+    ``window`` resolves unit numbers in the mentions column; without it mentions are read as text.
+    """
     if not isinstance(row, list):
         raise ValueError("organization entry must be an array")
     if not row:
@@ -207,7 +179,7 @@ def expand_compact_organization_row(row: list[Any]) -> dict[str, Any]:
         "type": expand_organization_type(type_code),
         "role_in_story": role_in_story,
         "nature": expand_organization_nature(nature_code),
-        "mentions": _parse_mentions(mentions_raw),
+        "mentions": parse_compact_mentions(mentions_raw, window),
     }
 
     if len(row) > 5 and isinstance(row[5], dict):

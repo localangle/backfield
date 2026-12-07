@@ -13,6 +13,7 @@ from agate_runtime.context import AgateEnvContext
 from agate_runtime.upstream_input import flatten_upstream_inputs
 from agate_utils.llm import call_llm
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
+from agate_utils.text_units import TextUnit, UnitWindow, render_numbered_units, segment_text
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agate_nodes.extraction.chunked_entity_extract import (
@@ -21,6 +22,10 @@ from agate_nodes.extraction.chunked_entity_extract import (
     strip_transient_chunk_keys,
 )
 from agate_nodes.extraction.grounding import ChunkCandidate
+from agate_nodes.extraction.prompt_text import (
+    apply_chunk_text_to_flattened,
+    build_numbered_chunk_analysis_text,
+)
 from agate_nodes.extraction.shared_llm import (
     effective_llm_timeout,
     extract_reasoning_effort,
@@ -183,6 +188,7 @@ class PersonExtractNode:
         response_data: Any,
         *,
         use_compact: bool,
+        window: UnitWindow | None = None,
     ) -> list[ExtractedPerson]:
         people_data: list[Any]
         if isinstance(response_data, list):
@@ -210,7 +216,7 @@ class PersonExtractNode:
                     continue
                 if isinstance(raw_entry, list):
                     try:
-                        entry = expand_compact_person_row(raw_entry)
+                        entry = expand_compact_person_row(raw_entry, window)
                     except (ValueError, TypeError) as expand_err:
                         msg = str(expand_err)
                         if is_skippable_compact_row_error(msg):
@@ -256,8 +262,10 @@ class PersonExtractNode:
         source_text: str,
         *,
         use_compact: bool,
+        units: list[TextUnit] | None = None,
     ) -> list[ChunkCandidate[dict[str, Any]]]:
-        people = self._parse_people_payload(response_data, use_compact=use_compact)
+        window = UnitWindow.for_chunk(source_text, units, chunk) if units else None
+        people = self._parse_people_payload(response_data, use_compact=use_compact, window=window)
         # Re-parse raw entries for extras.ea before schema stripping.
         raw_people: list[Any]
         if isinstance(response_data, list):
@@ -333,8 +341,15 @@ class PersonExtractNode:
             "people from news text. Return only valid JSON."
         )
 
+        use_compact = params.output_mode == "compact"
+
         if envelope is not None:
-            use_compact = params.output_mode == "compact"
+            # Compact mode shows the model numbered units and reads back unit numbers, so it
+            # never copies article sentences into its reply.
+            units = segment_text(envelope.text) if use_compact else None
+
+            def build_chunk_text(chunk: DocumentChunk, source_text: str) -> str:
+                return build_numbered_chunk_analysis_text(chunk, source_text, units or [])
 
             def build_prompt(state: dict[str, Any]) -> str:
                 prompt, _ = self._compose_prompt(state, params)
@@ -350,6 +365,7 @@ class PersonExtractNode:
                     chunk,
                     source_text,
                     use_compact=use_compact,
+                    units=units,
                 )
 
             people, diagnostics = await extract_entities_over_chunks(
@@ -364,6 +380,7 @@ class PersonExtractNode:
                 parse_chunk_response=parse_chunk,
                 stitch=stitch_people_candidates,
                 resolved_model=resolved_model,
+                build_chunk_text=build_chunk_text if use_compact else None,
             )
             return self._passthrough_output(
                 text=envelope.text,
@@ -373,7 +390,15 @@ class PersonExtractNode:
                 diagnostics=diagnostics,
             )
 
-        prompt, use_compact = self._compose_prompt(flattened_input, params)
+        units = segment_text(text) if use_compact else None
+        prompt_state = (
+            apply_chunk_text_to_flattened(
+                flattened_input, chunk_text=render_numbered_units(text, units)
+            )
+            if units
+            else flattened_input
+        )
+        prompt, use_compact = self._compose_prompt(prompt_state, params)
         effective_timeout = effective_llm_timeout(
             start_time=start_time,
             llm_timeout=params.llmTimeout,
@@ -421,7 +446,8 @@ class PersonExtractNode:
                 f"Failed to parse LLM response as people data: {e}. Preview: {preview!r}"
             ) from e
 
-        people = self._parse_people_payload(response_data, use_compact=use_compact)
+        window = UnitWindow.for_whole_text(text, units) if units else None
+        people = self._parse_people_payload(response_data, use_compact=use_compact, window=window)
         return self._passthrough_output(
             text=text,
             people=[person.model_dump() for person in people],
