@@ -40,10 +40,13 @@ Node panels and synced node UI are documented in
 - Text and JSON bookend input on the run page is saved to the graph spec before a
   run starts.
 - Rerun and replay confirm the flow settings from when the run started. When the saved
-  flow has changed, the dialog also offers **Run updated flow**, which reprocesses the
-  same items with the current saved flow and still clears run-local review edits. **Rerun
-  original flow** remains the default. Each action names the matching Backfield Output
-  reconciliation policy.
+  flow has changed, the dialog shows two side-by-side choices: **Same settings as this
+  run** (with the run's start time) and **Current flow**, which reprocesses the same
+  items with the current saved flow. The current-flow side lists what changed in plain
+  language (`lib/flowChanges.ts`, `lib/rerunChoice.ts`), and each side states what its
+  Backfield Output reconciliation policy does to saved data and, for items, that run-local
+  review edits are cleared. The saved flow has no last-saved time yet, so only the run side
+  is dated.
 - Backfield Output presents **Add Only**, **Smart Merge**, and **Replace**. Runtime
   inference owns domain reconciliation details; the panel does not expose
   implementation-level ownership overrides.

@@ -45,12 +45,11 @@ export function getMiddleNodeDefaultData(type: string): Record<string, unknown> 
     case 'PersonExtract':
     case 'OrganizationExtract': {
       const meta = nodeMetadata.find((m) => m.type === type)
-      return (
-        meta?.defaultParams ?? {
-          model: '',
-          aiModelConfigId: null,
-        }
-      )
+      // The standard prompt and output example stay with the node type, so a new node follows
+      // later updates to them. A flow only saves a prompt when someone edits it.
+      const { prompt: _standardPrompt, output_format: _outputExample, ...params } =
+        meta?.defaultParams ?? { model: '', aiModelConfigId: null }
+      return params
     }
     case 'GeocodeAgent': {
       const meta = nodeMetadata.find((m) => m.type === 'GeocodeAgent')

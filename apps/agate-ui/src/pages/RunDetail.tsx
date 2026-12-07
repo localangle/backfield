@@ -34,6 +34,7 @@ import {
   rerunWarningTitle,
   shouldOfferUpdatedFlow,
 } from '@/lib/rerunWarning'
+import { buildRerunChoice } from '@/lib/rerunChoice'
 import { isBatchFileSource, processedItemSourceLabel } from '@/lib/review/content/sourceDisplay'
 import {
   isRunPreparingItems,
@@ -55,7 +56,7 @@ import {
 } from '@/lib/processedItemTableSort'
 
 export default function RunDetail() {
-  const { showConfirm, showConfirmChoice, showError } = useAppMessage()
+  const { showConfirm, showConfirmChoice, showRerunChoice, showError } = useAppMessage()
   const { runId } = useParams<{ runId: string }>()
   const navigate = useNavigate()
   const [run, setRun] = useState<Run | null>(null)
@@ -256,6 +257,17 @@ export default function RunDetail() {
       updatedPolicy,
       showConfirm,
       showConfirmChoice,
+      showRerunChoice,
+      rerunChoice: buildRerunChoice({
+        title: RUN_AGAIN_WARNING_TITLE,
+        scope: { kind: 'replay_run' },
+        flowName: graph.name,
+        runStartedAt: run.created_at,
+        originalSpec: runTimeSpec,
+        currentSpec: graph.spec,
+        originalPolicy,
+        updatedPolicy,
+      }),
     })
     if (!decision) return
 
@@ -365,6 +377,17 @@ export default function RunDetail() {
       updatedPolicy,
       showConfirm,
       showConfirmChoice,
+      showRerunChoice,
+      rerunChoice: buildRerunChoice({
+        title: rerunWarningTitle(count),
+        scope: { kind: 'items', count },
+        flowName: graph?.name,
+        runStartedAt: run?.created_at,
+        originalSpec: runTimeSpec,
+        currentSpec: graph?.spec,
+        originalPolicy,
+        updatedPolicy,
+      }),
     })
     if (!decision) return
 

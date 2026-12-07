@@ -11,17 +11,11 @@ from backfield_entities.entities.organization.types import (
     organization_names_match_via_acronym,
 )
 
-from agate_nodes.extraction.grounding import ChunkCandidate, union_mention_texts
+from agate_nodes.extraction.grounding import ChunkCandidate, union_mentions
 
 
-def _mention_texts(org: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for mention in org.get("mentions") or []:
-        if isinstance(mention, dict):
-            text = mention.get("text")
-            if isinstance(text, str) and text.strip():
-                out.append(text.strip())
-    return out
+def _mention_dicts(org: dict[str, Any]) -> list[dict[str, Any]]:
+    return [m for m in org.get("mentions") or [] if isinstance(m, dict)]
 
 
 def _prefer_expanded_name(left: str, right: str) -> str:
@@ -43,10 +37,7 @@ def _merge_org_dicts(base: dict[str, Any], other: dict[str, Any]) -> dict[str, A
     for key in ("type", "role_in_story", "nature", "organization_boundary"):
         if not merged.get(key) and other.get(key):
             merged[key] = other[key]
-    mentions = []
-    for text in union_mention_texts(_mention_texts(merged), _mention_texts(other)):
-        mentions.append({"text": text, "quote": False})
-    merged["mentions"] = mentions
+    merged["mentions"] = union_mentions(_mention_dicts(merged), _mention_dicts(other))
     return merged
 
 

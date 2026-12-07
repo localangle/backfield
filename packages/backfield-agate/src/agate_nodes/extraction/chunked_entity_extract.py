@@ -21,6 +21,7 @@ from backfield_ai.prompt_budget import assert_prompt_fits
 from agate_nodes.extraction.chunk_runner import run_chunked_extraction
 from agate_nodes.extraction.grounding import (
     ChunkCandidate,
+    GroundedSpan,
     locate_evidence_span,
     mark_ownership,
 )
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 ParseChunkFn = Callable[[Any, DocumentChunk, str], list[ChunkCandidate[dict[str, Any]]]]
 BuildPromptFn = Callable[[dict[str, Any]], str]
+BuildChunkTextFn = Callable[[DocumentChunk, str], str]
 StitchFn = Callable[
     [list[ChunkCandidate[dict[str, Any]]]],
     tuple[list[dict[str, Any]], int],
@@ -58,6 +60,7 @@ async def extract_entities_over_chunks(
     parse_chunk_response: ParseChunkFn,
     stitch: StitchFn,
     resolved_model: str,
+    build_chunk_text: BuildChunkTextFn | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run bounded concurrent chunk extraction and stitch owned candidates."""
     model_config_id = model_config_id_from_params(params)
@@ -70,7 +73,7 @@ async def extract_entities_over_chunks(
     ) -> list[ChunkCandidate[dict[str, Any]]]:
         remaining = max(60.0, deadline - time.monotonic())
         timeout = min(llm_timeout_cap, remaining)
-        chunk_text = build_chunk_analysis_text(chunk, envelope.text)
+        chunk_text = (build_chunk_text or build_chunk_analysis_text)(chunk, envelope.text)
         prompt_state = apply_chunk_text_to_flattened(flattened, chunk_text=chunk_text)
         # Keep original full text available only via envelope; prompts use chunk text.
         prompt = build_prompt(prompt_state)
@@ -156,13 +159,43 @@ def strip_transient_chunk_keys(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _evidence_from_mention_offsets(
+    entry: dict[str, Any],
+    *,
+    source_text: str,
+    chunk: DocumentChunk,
+) -> GroundedSpan | None:
+    """Use the first mention that starts in this chunk's own range (else the first mention)."""
+    spans: list[tuple[int, int]] = []
+    for mention in entry.get("mentions") or []:
+        if not isinstance(mention, dict):
+            continue
+        start, end = mention.get("start_char"), mention.get("end_char")
+        if isinstance(start, int) and isinstance(end, int) and 0 <= start < end <= len(source_text):
+            spans.append((start, end))
+    if not spans:
+        return None
+    owned = [span for span in spans if chunk.ownership_start <= span[0] < chunk.ownership_end]
+    start, end = (owned or spans)[0]
+    return GroundedSpan(start=start, end=end, text=source_text[start:end])
+
+
 def evidence_from_person_or_org(
     entry: dict[str, Any],
     *,
     source_text: str,
     chunk: DocumentChunk,
 ) -> ChunkCandidate[dict[str, Any]]:
-    """Build a grounded candidate using extras.ea, first mention, or name."""
+    """Build a grounded candidate from mention offsets, extras.ea, first mention, or name."""
+    unit_span = _evidence_from_mention_offsets(entry, source_text=source_text, chunk=chunk)
+    if unit_span is not None:
+        candidate = ChunkCandidate(
+            payload={k: v for k, v in entry.items() if k != "extras"},
+            chunk_index=chunk.index,
+            evidence=unit_span,
+        )
+        return mark_ownership(candidate, chunk=chunk)
+
     extras = entry.get("extras") if isinstance(entry.get("extras"), dict) else {}
     evidence_text = ""
     if isinstance(extras, dict):

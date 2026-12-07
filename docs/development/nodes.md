@@ -349,6 +349,35 @@ context window (8,000-token fallback when metadata is unknown) and fail with gui
 to add Document Chunker. Article Metadata and Embed Text keep whole-document outputs
 but truncate prompt/embedding body input safely.
 
+Person and Organization Extract do not ask the model to copy
+article sentences. The article is cut into numbered units (`agate_utils.text_units`): a blank
+line, or a line break after a finished sentence, starts a new unit, and everything else is split
+at sentence ends (a quotation that spans several sentences stays in one unit, so a mention of the
+speaker covers the whole quote), with a size cap for text that has no punctuation. The prompt shows
+`[12] Some sentence.`, and each mention in the model's reply is a unit number (or a
+`[first, last]` range, for example a quote split by attribution) plus a quote flag. Backfield
+turns those into the exact article text with `start_char` and `end_char`, so the model never
+writes article text back, which keeps a provider's copyright filter from blocking the reply, and
+mentions always match the article. Numbering happens once per article, so chunks share unit
+numbers; a chunk owns the units that start inside its own range, and a person or organization
+is kept by the chunk where its first mention starts. Output is always the compact array format;
+there is no output-mode setting, and a saved `output_mode` in an older flow is ignored.
+
+The prompt the model receives has two parts. The editable part (`prompts/extract.md`, or a flow's
+own saved prompt) holds editorial rules only. The output layout, short codes, and unit-number
+rules are added by code (`compact_prompt.py` and `prompts/_output_format_compact.json`) and are
+shown read-only in the panel, so editing a prompt cannot change what the parser expects. Keep
+layout instructions out of `extract.md`.
+
+A flow saves a prompt only when someone edits it. New nodes start with none and follow the
+bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
+default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
+added; those copies resolve to the bundled prompt at run time when they match a version listed in
+the node's `legacy_prompts.py`. When you change `extract.md` for Person or Organization Extract,
+add the fingerprint of the version it replaces (`prompt_fingerprint` in
+`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update. Place Extract
+resolves saved copies only against the current bundled prompt.
+
 Embed Text input limit: the embedding model (`text-embedding-3-small`) rejects inputs over 8,192
 tokens, so the composed input (headline, body, then metadata) is capped at 8,000 real tokens
 (`cl100k_base`, counted through LiteLLM's bundled tokenizer, no network needed). Only the article

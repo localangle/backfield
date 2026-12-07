@@ -73,6 +73,12 @@ def _parse_nature_secondary_tags(entry: dict[str, Any]) -> list[str]:
     return out
 
 
+def _optional_offset(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
 def _parse_mentions(entry: dict[str, Any]) -> list[PersonMention]:
     raw = entry.get("mentions")
     if not isinstance(raw, list):
@@ -89,7 +95,14 @@ def _parse_mentions(entry: dict[str, Any]) -> list[PersonMention]:
         text = _optional_text(item.get("text")) or _optional_text(item.get("content"))
         if not text:
             continue
-        mentions.append(PersonMention(text=text, quote=bool(item.get("quote", False))))
+        mentions.append(
+            PersonMention(
+                text=text,
+                quote=bool(item.get("quote", False)),
+                start_char=_optional_offset(item.get("start_char")),
+                end_char=_optional_offset(item.get("end_char")),
+            )
+        )
     if not mentions:
         raise ValueError("'mentions' must include at least one non-empty mention")
     return mentions

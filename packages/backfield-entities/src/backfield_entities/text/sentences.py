@@ -114,13 +114,13 @@ _SINGLE_LETTER_PERIOD_RE = re.compile(r"(?<![A-Za-z])[A-Za-z]\.")
 # Period/question/exclamation, optional closing quotes/parens, whitespace, then
 # a likely new-sentence starter (capital, digit, or opening quote/paren/bracket).
 _SENTENCE_BOUNDARY_RE = re.compile(
-    r"(?<=[.!?])(?:[\"”’)\]]*)\s+(?=[A-Z0-9“\"'(\[])"
+    r"(?<=[.!?])(?:[\"”’)\]]*)\s+(?=[A-Z0-9“‘\"'(\[])"
 )
 
 # "10 a.m. Next sentence" — the period after m is both abbreviation and boundary.
 _TIME_ABBREV_SENTENCE_BOUNDARY_RE = re.compile(
     rf"(?i)(?<![A-Za-z])([ap]){re.escape(PROTECTED_PERIOD)}"
-    rf"(m){re.escape(PROTECTED_PERIOD)}(\s+)(?=[A-Z0-9“\"'(\[])"
+    rf"(m){re.escape(PROTECTED_PERIOD)}(\s+)(?=[A-Z0-9“‘\"'(\[])"
 )
 
 _SPACE_RE = re.compile(r"\s+")
@@ -135,8 +135,9 @@ def protect_abbreviation_periods(text: str) -> str:
         text,
     )
     for abbreviation in SENTENCE_ABBREVIATIONS:
+        # Require a word start so "Rd." does not match inside "hard." or "ca." inside "America.".
         protected = re.sub(
-            re.escape(abbreviation),
+            r"(?<![A-Za-z])" + re.escape(abbreviation),
             abbreviation.replace(".", PROTECTED_PERIOD),
             protected,
             flags=re.IGNORECASE,
@@ -165,6 +166,18 @@ def split_sentences(text: str) -> tuple[str, ...]:
         for part in _SENTENCE_BOUNDARY_RE.split(protected)
         if part.strip()
     )
+
+
+def split_sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` offsets of each sentence in ``text``, without trimming whitespace.
+
+    Spans are contiguous and cover the whole string, so ``text[start:end]`` for every span
+    joins back into ``text``. Callers that want trimmed sentences strip each slice themselves.
+    """
+    if not text:
+        return []
+    cuts = [0, *(match.end() for match in iter_sentence_break_matches(text)), len(text)]
+    return [(start, end) for start, end in zip(cuts, cuts[1:], strict=False) if end > start]
 
 
 def sentence_bounds_containing(text: str, start: int, end: int) -> tuple[int, int]:

@@ -75,11 +75,7 @@ Optional 0–2 additional tags from the same vocabulary.
 
 ### mentions
 
-At least one object per organization with `text` (verbatim snippet) and `quote` (true only for direct quotations). Prefer a full sentence or paragraph containing the organization — not the name alone unless the name is the entire sentence.
-
-## Output
-
-Return **only** valid JSON. No text before or after the JSON.
+Include at least one mention per organization, marked as a quote only for direct quotations. Prefer a sentence or paragraph about the organization over one that is only its name.
 
 ## Text to Analyze
 

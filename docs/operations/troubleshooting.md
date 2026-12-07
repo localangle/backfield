@@ -121,9 +121,15 @@ Document Chunker or switch the extract node to GPT-5.5. A failed call's error me
 looped, which a larger budget will not fix.
 
 If the error says the model provider's content filter stopped the reply (`finish_reason`
-`content_filter`), the provider blocked the output partway through, usually on an article
+`content_filter`), the provider blocked the output partway through, for example on an article
 about violence. Backfield does not retry it, because the same input gets the same block.
 Re-run the item with a different model on that node, or accept the failure for that article.
+
+Person and Organization Extract no longer copy article sentences into their replies (see
+Document Chunker in [nodes](../development/nodes.md)), which was the usual trigger for
+copyright blocks on wire stories. A flow saved before that change keeps its own copy of the
+node's prompt; the numbered-unit instructions at the end of the prompt override it, but for a
+cleaner prompt, clear the node's saved prompt so it uses the current default.
 
 ## Extract nodes succeed but return no entities
 

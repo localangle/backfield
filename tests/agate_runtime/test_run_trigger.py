@@ -91,7 +91,7 @@ def test_apply_inputs_to_spec_s3_merge_and_cap() -> None:
     ingress = find_public_ingress_node(effective)
     assert ingress.params["bucket"] == "run-bucket"
     assert ingress.params["folder_path"] == "run/prefix/"
-    assert ingress.params["max_files"] == 10_000
+    assert ingress.params["max_files"] == 25_000
 
 
 def test_trigger_agate_run_pins_effective_spec_and_enqueues() -> None:

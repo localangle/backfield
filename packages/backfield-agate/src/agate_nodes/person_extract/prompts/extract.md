@@ -24,6 +24,7 @@ Never emit as `people.name`:
 | Software or AI product | `Gemini AI`, `ChatGPT` | Omit |
 | Consumer brand alone | `Budweiser`, `Google`, `Coca-Cola` | Omit |
 | City, place, airport, or venue | `Buenos Aires`, `Anchorage`, `O'Hare Airport`, `Wrigley Field` | Place extract |
+| Article author or credit line | `Associated Press writer Jane Doe contributed to this report`, `NPR's Barbara Sprunt contributed reporting`, `Reporting by …`, `Staff writer …`, bylines, photo credits | Omit, unless the story is about that journalist |
 | Family or collective | `the Sackler family`, `the couple`, `residents`, `witnesses` | Omit (extract named individual members separately) |
 
 **Warning signs that a name is an institution, not a person:** it contains **Office, Department, Bureau, Agency, Administration, Authority, Commission, Board, Division, Corporation, Company, Foundation, Institute, Association, Union, School, Academy, University, Hospital, Medical Center, Capital, Partners, Holdings, Ventures, Equity, Associates, LLC, Inc., Media, News**; it is an all-caps acronym (`CTA`, `DHS`, `PBS`); or it ends in a number (`ESPN 1000`). Investment firms and funds ending in **Capital**, **Partners**, or **Holdings** are companies — never people.
@@ -36,7 +37,7 @@ If a borderline row must be emitted anyway, set `review_handling`: `auto_defer`,
 
 ## Also do not extract
 
-- **Article authors and staff**: bylines, contributors, editors, photographers credited on the article.
+- **Article authors and staff**: bylines, contributors, editors, and photographers credited on the article. This includes credit lines at the end ("Associated Press writer Jane Doe in Chicago contributed reporting.", "NPR's John Smith contributed to this report."): the person named there helped write the article and is not part of the story. Extract a journalist only when the story itself is about them or quotes them as a source.
 - **Non-story figures**: historical figures (Abraham Lincoln), religious or fictional characters, celebrities used metaphorically or in analogies ("He's no Einstein").
 - **Background-only people**: authors of unrelated studies, people quoted only in other publications, optional context not tied to the story's events.
 
@@ -92,22 +93,9 @@ Story-relative role — one slug (classify why they appear in **this story**, no
 
 Prefer story function over job title: chef at a restaurant opening → `business_owner_executive`; chef profiled for creative work → `arts_culture_professional`; chef quoted as a neighbor → `community_member`. Mayor on policy → `elected_official`; agency director → `government_official`; police chief → `law_enforcement_public_safety`; person charged → `crime_justice_subject`; judge → `judge_court_official`; resident quoted → `community_member`. Use `unknown` when the role cannot be inferred; `other` only when the role is clear but no category fits.
 
-### sort_key
-
-Lowercase last name (`"doe"` for Jane Doe), or the sole name token for mononyms.
-
 ### mentions
 
-Every sentence (or paragraph when sentence boundaries are broken) where the person appears or is referenced by pronoun, verbatim except trimmed whitespace. Each mention is a separate object — never combine sentences, never use plain strings:
-
-```json
-"mentions": [
-  {{"text": "Johnson said she would not resign.", "quote": true}},
-  {{"text": "The superintendent has been in the role since 2019.", "quote": false}}
-]
-```
-
-Mark `quote: true` when the mention contains a direct quote, indirect quote, or paraphrased attribution **from that person**; `false` when they are merely mentioned inside someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), capture the complete quote as one mention including the attribution between the parts.
+Include every sentence or paragraph where the person appears or is referenced by pronoun, even repeats. Mark a mention as a quote only when the person is the **speaker or source** of words in it: a direct quote, indirect quote, or paraphrase attributed to them ("..., Herold said."). Decide for each person separately: in `"Give me that bear spray," Khater said to Tanios.` the mention is a quote for Khater but not for Tanios, and "Talley was identified, Herold said" is a quote for Herold, not for Talley. Do not mark a mention when the person is only the subject of what someone else says, or is merely named in someone else's quote. When a direct quote is split by attribution ("Part one," he said. "Part two."), treat the complete quote, including the attribution between the parts, as one mention.
 
 ## Review routing (canonical linking)
 
@@ -123,27 +111,6 @@ Mark `quote: true` when the mention contains a direct quote, indirect quote, or 
 | Normal named person with full identity | `none` | omit |
 
 Include a short editor-facing `review_message` whenever handling is not `none`. Use `auto_defer` only for children, animals, and non-people; aliases, pseudonyms, and first-name-only mentions use `flag_review` so editors see them in the open queue.
-
-## Output format
-
-Return ONLY valid JSON — no explanatory text. Each person object must include:
-
-- `name`: string — full personal name (flat string)
-- `title`: string — role or position only
-- `affiliation`: string — organization, or empty string
-- `public_figure`: boolean
-- `type`: string — one taxonomy slug from **type** (never invent categories)
-- `sort_key`: string — lowercase last name
-- `role_in_story`: string
-- `nature`: string — one vocabulary value from **nature**
-- `nature_secondary_tags`: array of strings (same vocabulary; often empty)
-- `mentions`: array of objects with `"text"` (string) and `"quote"` (boolean)
-- `review_handling`: string — `none`, `flag_review`, or `auto_defer`
-- `review_reason_code`: string — when handling is not `none`: `child`, `animal`, `not_a_person`, `stage_name_or_alias`, `pseudonym`, or `first_name_only`
-- `review_message`: string — short explanation when handling is not `none`
-- `surname_inferred_from_relative`: boolean — `true` only for inferred family surnames
-
-Return `{{ "people": [ ... ] }}`. When no named people qualify, return `{{ "people": [] }}`.
 
 ## Text to Analyze
 

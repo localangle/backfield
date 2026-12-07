@@ -22,7 +22,7 @@ from agate_runtime.context import AgateEnvContext
 from agate_runtime.upstream_input import flatten_upstream_inputs
 from agate_utils.llm import call_llm
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.extraction.chunked_entity_extract import (
     extract_entities_over_chunks,
@@ -46,6 +46,7 @@ from agate_nodes.place_extract.compact_array_parse import (
     is_compact_array_entry,
     row_to_entry,
 )
+from agate_nodes.place_extract.compact_codes import expand_row_enum_fields
 from agate_nodes.place_extract.compact_expand import expand_compact_entry
 from agate_nodes.place_extract.compact_prompt import COMPACT_OUTPUT_INSTRUCTIONS
 from agate_nodes.place_extract.llm_location_parse import place_from_llm_location_entry
@@ -99,21 +100,6 @@ class PlaceExtractParams(BaseModel):
         le=1800,
         description="Timeout in seconds for the LLM call (default: 10 minutes, max: 30 minutes)",
     )
-    output_mode: str = Field(
-        default="compact",
-        description=(
-            "'compact' (LLM emits array rows; Python reconstructs components/mentions) "
-            "or 'full' (LLM emits full JSON)."
-        ),
-    )
-
-    @field_validator("output_mode", mode="before")
-    @classmethod
-    def _normalize_output_mode(cls, value: object) -> str:
-        mode = str(value or "").strip().lower()
-        if mode not in {"full", "compact"}:
-            return "compact"
-        return mode
 
     @model_validator(mode="after")
     def _coerce_empty_model_string(self) -> PlaceExtractParams:
@@ -130,6 +116,18 @@ class PlaceExtractOutput(BaseModel):
 
     text: str = Field(description="Original input text")
     locations: list[Place] = Field(description="List of extracted locations")
+
+
+def _expand_object_row_codes(raw_entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy an object row, expanding short codes (``ci`` for city) when it is a compact row.
+
+    Models sometimes answer a compact prompt with ``{"location": ..., "type": "ci", ...}``
+    objects instead of arrays. Without expansion the short type would reach the geocoder as an
+    unsupported type and the place would be skipped.
+    """
+    if is_compact_array_entry(raw_entry):
+        return expand_row_enum_fields(raw_entry)
+    return dict(raw_entry)
 
 
 class PlaceExtractNode:
@@ -243,23 +241,15 @@ class PlaceExtractNode:
         self,
         flattened_input: dict[str, Any],
         params: PlaceExtractParams,
-    ) -> tuple[str, bool]:
+    ) -> str:
         bundled_prompt = self._load_prompt_template(params.prompt_file)
         prompt_template = resolve_place_extract_prompt(
             bundled=bundled_prompt,
             custom=params.prompt,
         )
         prompt = self._build_prompt(flattened_input, prompt_template)
-        use_compact = params.output_mode == "compact"
-        if use_compact:
-            output_format = self._load_compact_output_format_template()
-            output_instructions = COMPACT_OUTPUT_INSTRUCTIONS
-        else:
-            output_format = self._load_output_format_template()
-            output_instructions = (
-                "The results should be returned in a JSON that looks like the following."
-            )
-        return f"{prompt}\n\n{output_instructions}\n\n{output_format}", use_compact
+        output_format = self._load_compact_output_format_template()
+        return f"{prompt}\n\n{COMPACT_OUTPUT_INSTRUCTIONS}\n\n{output_format}"
 
     def _locations_data_from_response(self, response_data: Any) -> list[Any]:
         if isinstance(response_data, list):
@@ -289,7 +279,6 @@ class PlaceExtractNode:
         self,
         response_data: Any,
         *,
-        use_compact: bool,
         article_text: str,
     ) -> list[Place]:
         locations_data = self._locations_data_from_response(response_data)
@@ -301,29 +290,23 @@ class PlaceExtractNode:
         expanded_entries: list[dict[str, Any]] = []
         for raw_entry in locations_data:
             try:
-                if use_compact:
-                    if isinstance(raw_entry, list):
-                        entry = row_to_entry(raw_entry)
-                    elif isinstance(raw_entry, dict):
-                        entry = raw_entry
-                    else:
-                        parse_errors.append("location entry must be an object or array")
-                        continue
-                    if is_compact_array_entry(entry):
-                        expanded_entries.append(
-                            expand_compact_entry(
-                                article_text,
-                                entry,
-                                context=article_context,
-                            )
-                        )
-                    else:
-                        expanded_entries.append(entry)
+                if isinstance(raw_entry, list):
+                    entry = row_to_entry(raw_entry)
+                elif isinstance(raw_entry, dict):
+                    entry = _expand_object_row_codes(raw_entry)
                 else:
-                    if not isinstance(raw_entry, dict):
-                        parse_errors.append("location entry must be an object")
-                        continue
-                    expanded_entries.append(raw_entry)
+                    parse_errors.append("location entry must be an object or array")
+                    continue
+                if is_compact_array_entry(entry):
+                    expanded_entries.append(
+                        expand_compact_entry(
+                            article_text,
+                            entry,
+                            context=article_context,
+                        )
+                    )
+                else:
+                    expanded_entries.append(entry)
             except (ValueError, TypeError) as entry_err:
                 msg = str(entry_err)
                 parse_errors.append(msg)
@@ -356,8 +339,6 @@ class PlaceExtractNode:
         response_data: Any,
         chunk: DocumentChunk,
         source_text: str,
-        *,
-        use_compact: bool,
     ) -> list[ChunkCandidate[dict[str, Any]]]:
         locations_data = self._locations_data_from_response(response_data)
         article_context = extract_article_context(source_text)
@@ -365,17 +346,12 @@ class PlaceExtractNode:
 
         for raw_entry in locations_data:
             try:
-                if use_compact:
-                    if isinstance(raw_entry, list):
-                        entry = row_to_entry(raw_entry)
-                    elif isinstance(raw_entry, dict):
-                        entry = dict(raw_entry)
-                    else:
-                        continue
+                if isinstance(raw_entry, list):
+                    entry = row_to_entry(raw_entry)
+                elif isinstance(raw_entry, dict):
+                    entry = _expand_object_row_codes(raw_entry)
                 else:
-                    if not isinstance(raw_entry, dict):
-                        continue
-                    entry = dict(raw_entry)
+                    continue
 
                 evidence_text = self._evidence_text_for_entry(entry)
                 span = locate_evidence_span(
@@ -392,7 +368,7 @@ class PlaceExtractNode:
                 mark_ownership(candidate, chunk=chunk)
 
                 if candidate.owned:
-                    if use_compact and is_compact_array_entry(entry):
+                    if is_compact_array_entry(entry):
                         # Reconstruct mentions against the full document after ownership.
                         expanded = expand_compact_entry(
                             source_text,
@@ -493,11 +469,8 @@ class PlaceExtractNode:
         )
 
         if envelope is not None:
-            use_compact = params.output_mode == "compact"
-
             def build_prompt(state: dict[str, Any]) -> str:
-                prompt, _ = self._compose_prompt(state, params)
-                return prompt
+                return self._compose_prompt(state, params)
 
             def parse_chunk(
                 response_data: Any,
@@ -508,7 +481,6 @@ class PlaceExtractNode:
                     response_data,
                     chunk,
                     source_text,
-                    use_compact=use_compact,
                 )
 
             locations, diagnostics = await extract_entities_over_chunks(
@@ -532,7 +504,7 @@ class PlaceExtractNode:
                 diagnostics=diagnostics,
             )
 
-        prompt, use_compact = self._compose_prompt(flattened_input, params)
+        prompt = self._compose_prompt(flattened_input, params)
         effective_timeout = effective_llm_timeout(
             start_time=start_time,
             llm_timeout=params.llmTimeout,
@@ -547,13 +519,12 @@ class PlaceExtractNode:
 
         logger.info(
             "[PlaceExtract] LLM call starting model=%s prompt_chars=%d timeout_s=%.1f "
-            "model_config_id=%s project_prompt_overlay=%s output_mode=%s",
+            "model_config_id=%s project_prompt_overlay=%s",
             resolved_model,
             len(prompt),
             effective_timeout,
             model_config_id or "none",
             "yes" if ctx.project_system_prompt else "no",
-            params.output_mode,
         )
 
         try:
@@ -599,7 +570,6 @@ class PlaceExtractNode:
         try:
             locations = self._parse_locations_payload(
                 response_data,
-                use_compact=use_compact,
                 article_text=text,
             )
         except (ValueError, TypeError) as e:
@@ -629,18 +599,8 @@ class PlaceExtractNode:
         except Exception as e:
             raise Exception(f"Failed to load prompt template: {e}") from e
 
-    def _load_output_format_template(self) -> str:
-        """Load the canonical JSON output example appended to every PlaceExtract prompt."""
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        path = os.path.join(current_dir, "prompts", "_output_format.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                return f.read()
-        except FileNotFoundError:
-            raise FileNotFoundError(f"Output format template not found at {path}") from None
-
     def _load_compact_output_format_template(self) -> str:
-        """Load the compact array JSON example for compact output mode."""
+        """Load the compact array JSON example appended to every PlaceExtract prompt."""
         current_dir = os.path.dirname(os.path.abspath(__file__))
         path = os.path.join(current_dir, "prompts", "_output_format_compact.json")
         try:

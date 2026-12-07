@@ -3,6 +3,7 @@ import type {
   ShowAppConfirmChoiceOptions,
   ShowAppConfirmOptions,
 } from '@/components/AppMessageProvider'
+import type { RerunChoiceContent } from '@/lib/rerunChoice'
 
 export const RERUN_WARNING_TITLE = 'Rerun item?'
 
@@ -61,7 +62,7 @@ const flowSentence = ({ flowName, policy }: FlowWarningOptions): string => {
   )
 }
 
-const policySentence = (policy: ReconciliationPolicy): string => {
+export const policySentence = (policy: ReconciliationPolicy): string => {
   if (policy === 'add_only') {
     return 'It will add new saved data from the flow without changing existing saved data.'
   }
@@ -110,6 +111,9 @@ export async function promptFlowRerun(args: {
     description: string,
     options: ShowAppConfirmChoiceOptions,
   ) => Promise<ConfirmChoice>
+  /** When set and the flow changed, a side-by-side comparison replaces the plain choice dialog. */
+  rerunChoice?: RerunChoiceContent
+  showRerunChoice?: (content: RerunChoiceContent) => Promise<ConfirmChoice>
 }): Promise<FlowRerunDecision> {
   if (!shouldOfferUpdatedFlow(args.flowChanged)) {
     const ok = await args.showConfirm(args.description, {
@@ -119,13 +123,16 @@ export async function promptFlowRerun(args: {
     })
     return ok ? 'original' : false
   }
-  const choice = await args.showConfirmChoice(args.description, {
-    title: args.title,
-    primaryLabel: RERUN_ORIGINAL_FLOW_LABEL,
-    secondaryLabel: RUN_UPDATED_FLOW_LABEL,
-    primaryDestructive: args.originalPolicy === 'replace',
-    secondaryDestructive: args.updatedPolicy === 'replace',
-  })
+  const choice =
+    args.rerunChoice && args.showRerunChoice
+      ? await args.showRerunChoice(args.rerunChoice)
+      : await args.showConfirmChoice(args.description, {
+          title: args.title,
+          primaryLabel: RERUN_ORIGINAL_FLOW_LABEL,
+          secondaryLabel: RUN_UPDATED_FLOW_LABEL,
+          primaryDestructive: args.originalPolicy === 'replace',
+          secondaryDestructive: args.updatedPolicy === 'replace',
+        })
   if (choice === 'primary') return 'original'
   if (choice === 'secondary') return 'updated'
   return false

@@ -45,7 +45,7 @@ def _full_llm_response() -> str:
     )
 
 
-def test_organization_extract_compact_output_mode() -> None:
+def test_organization_extract_compact_output() -> None:
     spec = GraphSpec(
         name="compact-organization",
         nodes=[
@@ -57,7 +57,7 @@ def test_organization_extract_compact_output_mode() -> None:
             NodeConfig(
                 id="b",
                 type="OrganizationExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[
@@ -78,47 +78,6 @@ def test_organization_extract_compact_output_mode() -> None:
     assert org["mentions"]
 
 
-def test_organization_extract_compact_matches_full_mode_output() -> None:
-    text = "Chicago City Hall announced a new park initiative Monday."
-    spec_base = [
-        NodeConfig(id="a", type="TextInput", params={"text": text}),
-    ]
-    edge = Edge(source="a", target="b", sourceHandle="text", targetHandle="text")
-
-    compact_spec = GraphSpec(
-        name="compact-organization-parity",
-        nodes=[
-            *spec_base,
-            NodeConfig(id="b", type="OrganizationExtract", params={"output_mode": "compact"}),
-        ],
-        edges=[edge],
-    )
-    full_spec = GraphSpec(
-        name="full-organization-parity",
-        nodes=[
-            *spec_base,
-            NodeConfig(id="b", type="OrganizationExtract", params={"output_mode": "full"}),
-        ],
-        edges=[edge],
-    )
-
-    with patch(
-        "agate_nodes.organization_extract.node_port.call_llm",
-        return_value=_compact_llm_response(),
-    ):
-        compact_out = execute_graph(compact_spec)
-    with patch(
-        "agate_nodes.organization_extract.node_port.call_llm",
-        return_value=_full_llm_response(),
-    ):
-        full_out = execute_graph(full_spec)
-
-    assert (
-        compact_out["organization_extract"]["organizations"]
-        == full_out["organization_extract"]["organizations"]
-    )
-
-
 def test_organization_extract_compact_accepts_full_object_fallback() -> None:
     spec = GraphSpec(
         name="compact-organization-object-fallback",
@@ -131,7 +90,7 @@ def test_organization_extract_compact_accepts_full_object_fallback() -> None:
             NodeConfig(
                 id="b",
                 type="OrganizationExtract",
-                params={"output_mode": "compact"},
+                params={},
             ),
         ],
         edges=[
@@ -149,14 +108,8 @@ def test_organization_extract_compact_accepts_full_object_fallback() -> None:
     assert organizations[0]["name"] == "Chicago City Hall"
 
 
-def test_organization_extract_default_output_mode_is_compact() -> None:
+def test_organization_extract_ignores_saved_output_mode() -> None:
     from agate_nodes.organization_extract.node_port import OrganizationExtractParams
 
-    assert OrganizationExtractParams().output_mode == "compact"
-
-
-def test_organization_extract_invalid_output_mode_defaults_to_compact() -> None:
-    from agate_nodes.organization_extract.node_port import OrganizationExtractParams
-
-    params = OrganizationExtractParams(output_mode="not-a-mode")
-    assert params.output_mode == "compact"
+    params = OrganizationExtractParams.model_validate({"output_mode": "full"})
+    assert not hasattr(params, "output_mode")
