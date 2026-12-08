@@ -184,6 +184,11 @@ Dispatch trusts extract **type**: `place` always attempts POI geocoding (parks,
 zoos, plazas, conservatories included); `natural` is reserved for true geographic
 features (rivers, lakes, mountains). Deterministic component building must not
 reinterpret `type: place` as natural from name tokens like park or river.
+Component building reads everyday country names (`Vatican City`, `Gaza`, `Burma`,
+`The Netherlands`) as countries. It fills in a missing US state only from the article: the state
+the article pairs with that city, the state at the start of a political district name, or the
+article's anchor state for rows with no city. A city the article never pairs with a state gets no
+guessed state, so `Jerusalem` is never filed under the newsroom's state.
 When extract co-mentions a named venue with its street (comma or parenthetical),
 PlaceExtract emits one `place` row and attaches the street on
 `components.address`; compact expansion peels house-number parentheticals out of
