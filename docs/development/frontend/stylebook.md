@@ -124,12 +124,14 @@ for the subtitle and the per-tier counts. Link and create actions use the candid
 provides:
 
 - Open and deferred queues with server-side filtering and pagination.
-- Project provenance and optional project filtering.
+- Optional project filtering, with each candidate's project shown only when several projects
+  contribute.
 - Product-readable review reasons and inline editor notes.
 - Suggested-canonical lookup plus manual Stylebook search.
 - Create-new confirmation with a "link instead" prompt when the server marks a suggestion `strong`.
-- The shared recommendation row (`RecommendationSummary`): tier, source, rationale, a changed-since-
-  review warning, Accept, and Dismiss recommendation.
+- The shared recommendation row (`RecommendationSummary`): tier, source, rationale, and a
+  changed-since-review warning. The recommended row action (link, create, or defer) is highlighted
+  instead of a separate Accept button; a Dismiss recommendation action clears it.
 - One bulk accept per tier ("Accept all confident" / "Accept all likely"), which skips changed items.
 - A banner for candidates recommended as the same new record (`review_group`); accepting one creates
   it once and links the rest.

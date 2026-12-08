@@ -19,7 +19,6 @@ import type {
 } from "@/lib/entityConfigs/candidateQueueTypes"
 import {
   acceptOutcomeMessage,
-  candidateAcceptItem,
   candidateBulkAcceptItems,
   type BulkAcceptTier,
 } from "@/lib/reviewRecommendations"
@@ -558,7 +557,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
   )
 
   const [queueTiers, setQueueTiers] = useState<TierCounts | null>(null)
-  const [acceptingRecommendationId, setAcceptingRecommendationId] = useState<number | null>(null)
   const [bulkAcceptTier, setBulkAcceptTier] = useState<BulkAcceptTier | null>(null)
 
   const refreshQueueTiers = useCallback(async () => {
@@ -583,23 +581,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       void refreshQueueTiers()
     },
     [refreshListQuiet, refreshQueueTiers],
-  )
-
-  const acceptRecommendation = useCallback(
-    async (candidate: TCandidate, options: { allowChanged?: boolean } = {}) => {
-      const item = candidateAcceptItem(config.entitySlug, candidate, options)
-      if (!stylebookSlug || !item) return
-      setAcceptingRecommendationId(candidate.id)
-      setError(null)
-      try {
-        await finishAccept(await acceptRecommendations(stylebookSlug, [item]))
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to accept the recommendation")
-      } finally {
-        setAcceptingRecommendationId(null)
-      }
-    },
-    [stylebookSlug, config.entitySlug, finishAccept],
   )
 
   const acceptAllInTier = useCallback(
@@ -711,7 +692,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
-    acceptingRecommendationId,
     bulkAcceptTier,
     queueTiers,
     linkModalId,
@@ -730,7 +710,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     toggleExpanded,
     handleDefer,
     handleClearRecommendation,
-    acceptRecommendation,
     acceptAllInTier,
     linkCandidateToSuggestedCanonical,
     openCreateModal,

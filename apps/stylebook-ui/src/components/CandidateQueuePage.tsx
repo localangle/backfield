@@ -48,7 +48,6 @@ import {
 } from "@/components/ui/table"
 import Pagination from "@/components/Pagination"
 import { cn } from "@/lib/utils"
-import { useAppMessage } from "@/components/AppMessageProvider"
 import { BulkAcceptRecommendations } from "@/components/BulkAcceptRecommendations"
 import { RecommendationSummary } from "@/components/RecommendationSummary"
 import { updateCandidateProjectFilter } from "@/lib/candidateQueueState"
@@ -85,7 +84,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
   const crumbRoot = useScopeBreadcrumbRoot()
   const stylebookLabel = useSelectedStylebookLabel()
   const [, setSearchParams] = useSearchParams()
-  const { showConfirm } = useAppMessage()
 
   const page = useCandidateQueuePage(config)
   const {
@@ -114,7 +112,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
-    acceptingRecommendationId,
     bulkAcceptTier,
     queueTiers,
     linkModalId,
@@ -133,7 +130,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     toggleExpanded,
     handleDefer,
     handleClearRecommendation,
-    acceptRecommendation,
     acceptAllInTier,
     linkCandidateToSuggestedCanonical,
     openCreateModal,
@@ -164,19 +160,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     .slice(0, 3)
     .map((group) => (group.count > 2 ? `${group.displayName} (${group.count})` : group.displayName))
     .join(", ")
-
-  const acceptCandidateRecommendation = async (candidate: (typeof candidates)[number]) => {
-    if (candidate.changed_since_review) {
-      const confirmed = await showConfirm(
-        "Records involved changed after the review. Accept the recommendation anyway?",
-        { title: "Accept anyway?", confirmLabel: "Accept" },
-      )
-      if (!confirmed) return
-      await acceptRecommendation(candidate, { allowChanged: true })
-      return
-    }
-    await acceptRecommendation(candidate)
-  }
 
   return (
     <div className="container mx-auto p-6 space-y-6">
@@ -475,12 +458,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                   recommendation={c.recommendation}
                                   description={rowSugLabel}
                                   changedSinceReview={c.changed_since_review}
-                                  accepting={acceptingRecommendationId === c.id}
-                                  onAccept={
-                                    status === "open" && c.recommendation.fingerprint
-                                      ? () => void acceptCandidateRecommendation(c)
-                                      : undefined
-                                  }
                                 />
                               ) : rowSugLabel ? (
                                 <div className="flex flex-wrap items-center gap-2 pl-10">
@@ -492,9 +469,15 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                   </span>
                                 </div>
                               ) : null}
-                              <Badge variant="outline" className="ml-10 font-normal text-xs">
-                                {c.project_name}
-                              </Badge>
+                              {projectFilterState.visible ? (
+                                <Badge
+                                  variant="outline"
+                                  className="ml-10 font-normal text-xs"
+                                  title="Project"
+                                >
+                                  {c.project_name}
+                                </Badge>
+                              ) : null}
                               <CandidateReviewReasons lines={candidateReviewLines(c)} />
                             </div>
                           </TableCell>
