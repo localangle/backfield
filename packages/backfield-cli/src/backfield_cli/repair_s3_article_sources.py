@@ -18,9 +18,9 @@ from backfield_cli.console import CONSOLE
 logger = logging.getLogger(__name__)
 
 
-def register_subcommand(subparsers) -> None:
+def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
-        "repair-s3-article-sources",
+        "s3-article-sources",
         help=(
             "Rewrite legacy backfield_s3_ingestion article sources to publication/outlet names"
         ),

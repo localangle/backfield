@@ -177,14 +177,9 @@ workspace once with `uv sync`; a healthy install does not sync on every command.
 | `make migrate` | One-off Compose **`migrate`** service (`docker compose … run --rm migrate`) |
 | `make migrate-host` | Host CLI (`backfield migrate`) against Postgres published on `127.0.0.1:5433` |
 
-`backfield repair-s3-article-sources` rewrites legacy S3 article `external_source` values to
+`backfield repair s3-article-sources` rewrites legacy S3 article `external_source` values to
 outlet names (dry-run by default; `--apply` to write). See
 [migrations](../operations/migrations.md#s3-article-outlet-source-repair).
-
-`uv run python scripts/backfill_article_timestamps.py` fills null article `published` /
-`updated` values from processed-item JSON (dry-run by default; not a `backfield` CLI
-subcommand). See
-[migrations](../operations/migrations.md#article-published--updated-timestamp-backfill).
 
 Prefer `make migrate` when working entirely through Compose. Use `make migrate-host` when you want
 the host-installed CLI and direct database URL behavior.

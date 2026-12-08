@@ -104,7 +104,7 @@ the run result.
   pending gauges above. Exits immediately when `BACKFIELD_WEBHOOKS_ENABLED` is off.
 - **Writes:** unlike the collector, this pass mutates webhook delivery rows and purges
   expired `backfield_event` rows; it needs a read-write DB role.
-- See [`development/webhooks.md`](development/webhooks.md) for delivery semantics.
+- See [`development/webhooks.md`](../development/webhooks.md) for delivery semantics.
 
 ## Idle / busy / stuck
 

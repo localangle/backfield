@@ -1,15 +1,15 @@
 # Knowledge graph architecture (connections)
 
-**Status:** Phase A connections **shipped**. Additive schema: `077_conn_kg_phase_a`. Data remap:
-`backfield migrate-connection-kg`. Schema cutover: `078_conn_kg_cutover` (open-edge unique index;
-drop connection `description` / `evidence_json`; evidence FK cascades). Soft-close / reopen,
-custom natures, Stylebook + public `evidence[]`, and automatic inference with reinforce writer
-are live. **Storylines** (coverage packaging) are deferred — see
-[`../plan/storylines.md`](../plan/storylines.md).
+**Status:** Phase A connections **shipped**. Additive schema: `077_conn_kg_phase_a`. Schema
+cutover: `078_conn_kg_cutover` (open-edge unique index; drop connection `description` /
+`evidence_json`; evidence FK cascades). Soft-close / reopen, custom natures, Stylebook + public
+`evidence[]`, and automatic inference with reinforce writer are live. **Storylines** (coverage
+packaging) remain deferred — see [Deferred: storylines](#deferred-storylines).
 
 This document is the decision record and operational guide for Stylebook **connections** in the
 news-archive knowledge graph. For entity ingest and canonicals, see
 [`database.md`](database.md) and [`../development/entities/overview.md`](../development/entities/overview.md).
+Preferred nature catalog: [`connection-natures.md`](connection-natures.md).
 
 ## Goals and non-goals
 
@@ -34,7 +34,7 @@ Keep Postgres + Stylebook as source of truth. Align concepts where they help new
 | Episode | Article (ingest/provenance unit) |
 | Entity nodes | Stylebook canonicals (person, location, organization; later works as documents) |
 | Facts / edges | Connections with preferred natures + evidence rows (+ optional validity later) |
-| Communities / packages | **Storylines** (deferred — [`../plan/storylines.md`](../plan/storylines.md)) |
+| Communities / packages | **Storylines** (deferred — see below) |
 | Invalidation | Deferred; v1 reinforce + editorial close escape hatch |
 
 ## Target graph shape
@@ -50,7 +50,7 @@ Article
 
 **First-class traversable nodes (Phase A):** canonicals and articles via connections and mentions.
 **Storylines** (article ↔ coverage package) are deferred — see
-[`../plan/storylines.md`](../plan/storylines.md).
+[Deferred: storylines](#deferred-storylines).
 
 ## Decision log
 
@@ -63,7 +63,7 @@ Public news APIs and archive agents first; not agent-context memory.
 Events and propositional claims are hard to identity-manage and fight Stylebook’s substrate →
 candidate → canonical muscle. Articles hold journalism; mentions ground entities. Derived
 temporal facts (connections) are optional structure, not catalog entities. Multi-article
-coverage packaging (**storylines**) is deferred — see [`../plan/storylines.md`](../plan/storylines.md).
+coverage packaging (**storylines**) is deferred — see [Deferred: storylines](#deferred-storylines).
 
 ### D3 — Connection redesign (taxonomy + evidence + reinforce)
 
@@ -162,9 +162,9 @@ the shared merge helpers. Historical orphans (deleted before this lifecycle land
 inspected/fixed with:
 
 ```text
-backfield repair-orphan-connections                 # dry-run
-backfield repair-orphan-connections --apply         # commit
-backfield repair-orphan-connections --stylebook-id N --apply
+backfield repair orphan-connections                 # dry-run
+backfield repair orphan-connections --apply         # commit
+backfield repair orphan-connections --stylebook-id N --apply
 ```
 
 Repair rewires a missing endpoint when evidence `from_display_name` / `to_display_name`
@@ -174,7 +174,7 @@ uniquely matches one living canonical of that type in the Stylebook; otherwise i
 
 1. **Connection redesign** — natures registry, evidence table, reinforce writer, API/UX updates
    (shipped).
-2. **Storylines** — deferred; see [`../plan/storylines.md`](../plan/storylines.md).
+2. **Storylines** — deferred; see [Deferred: storylines](#deferred-storylines).
 
 Temporal `as_of` on connections is a follow-on once reinforce + evidence exist.
 
@@ -259,20 +259,11 @@ first; customs optional in editor flows.
 Applies to Phase A only (connections). Storylines are additive — no backfill of historical
 packages required for v1.
 
-Run as an **explicit offline / one-off command**, not silently inside API traffic:
-
-```bash
-backfield migrate-connection-kg                 # dry-run inventory + plan
-backfield migrate-connection-kg --inventory-only
-backfield migrate-connection-kg --apply         # commit remaps, merges, evidence
-backfield migrate-connection-kg --stylebook-id N --json
-```
-
-Prefer: schema migration `077_conn_kg_phase_a` (additive) → this data command →
-later cutover uniqueness + drop `evidence_json` → ship reinforce writer.
-
-Implementation: `backfield_entities.connections.migrate_kg_phase_a` + CLI
-`backfield migrate-connection-kg`.
+Retained-environment remaps for Phase A were a one-shot offline cutover (library:
+`backfield_entities.connections.migrate_kg_phase_a`). That operator CLI entrypoint is retired;
+new environments take `077` / `078` through normal migrate. Prefer: schema migration
+`077_conn_kg_phase_a` (additive) → data remap where still needed → cutover uniqueness + drop
+`evidence_json` → reinforce writer.
 
 #### Step 0 — Inventory (preflight)
 
@@ -434,7 +425,31 @@ stylebook_connections          stylebook_connection_evidence
 stylebook_connection_nature_custom  (org-only; preferred natures in code)
 ```
 
-Storylines (deferred): [`../plan/storylines.md`](../plan/storylines.md).
+## Deferred: storylines
+
+**Status:** Not scheduled. Product intent only — re-derive schema and APIs when implementation starts.
+
+Storylines are multi-article **coverage packages** (for example “2026 city budget”), not Event or
+Claim Stylebook canonicals. Events and propositional claims fight the substrate → candidate →
+canonical model; articles hold journalism, mentions ground entities, and storylines would group
+coverage across articles and cycles.
+
+Locked intent when this resumes:
+
+| Decision | Choice |
+|----------|--------|
+| Lifecycle | Candidate → accepted; only accepted are public first-class |
+| Membership | Many-to-many article ↔ storyline; optional primary per article |
+| Failure mode | Optimize against false merge / wrong assign (precision over recall) |
+| Entity overlap in matching | Soft prior only; never a hard gate |
+| Tenancy | Org-scoped storyline identity; project-aware membership |
+| Persistence | Own `stylebook_*` tables and APIs (not forced through entity substrate) |
+| Agate role | Post–Backfield Output propose-only side effect; not a required canvas node |
+
+Identification should be incremental (existing article embeddings + ANN against storyline search
+docs, cheap filters, high-threshold LLM only on top-K), so cost grows with storyline count, not
+article count. Sketch tables when building: `stylebook_storyline`,
+`stylebook_storyline_membership`, storyline embedding / search doc.
 
 ## Relation to current system
 
@@ -443,7 +458,7 @@ Storylines (deferred): [`../plan/storylines.md`](../plan/storylines.md).
 | Connections | `stylebook_connections` + `evidence_json`; uniqueness includes description | Connection row + `evidence` children; identity = endpoints + preferred nature |
 | Natures | Small fixed auto set in `connections/taxonomy.py` | Code registry of preferred natures + aliases; org customs in DB |
 | Articles in graph | Mentions only; not connection endpoints | First-class for traversal; episodes for provenance |
-| Coverage packages | None in-repo | Deferred — [`../plan/storylines.md`](../plan/storylines.md) |
+| Coverage packages | None in-repo | Deferred — see [Deferred: storylines](#deferred-storylines) |
 | Agate | Auto-connections after `db_output` | Same hook; reinforce writer + explicit `link` judgment |
 | Query | 1-hop connection lists | Still 1-hop first; multi-hop / as_of later |
 
@@ -458,7 +473,7 @@ Storylines (deferred): [`../plan/storylines.md`](../plan/storylines.md).
 - **Soft-close** (`closed_at`); public hides closed by default; inference does not auto-close.
   Canonical **delete** soft-closes open edges that reference the deleted id; canonical **merge**
   rewires open edges to the survivor (via `connections/rewire.py` / `connections/lifecycle.py`).
-  One-shot repair: `backfield repair-orphan-connections` (dry-run by default; `--apply` to commit).
+  Ongoing repair: `backfield repair orphan-connections` (dry-run by default; `--apply` to commit).
 - **Org custom natures in Phase A** — table + Stylebook API/picker; preferred catalog stays in code.
 
 ## References
@@ -466,5 +481,5 @@ Storylines (deferred): [`../plan/storylines.md`](../plan/storylines.md).
 - [Graphiti](https://github.com/getzep/graphiti) — temporal context graphs, episodes, fact validity
 - [Temporal agents with knowledge graphs (OpenAI cookbook)](https://developers.openai.com/cookbook/examples/partners/temporal_agents_with_knowledge_graphs/temporal_agents)
 - Current connections: `packages/backfield-entities/src/backfield_entities/connections/`
+- Preferred natures: [`connection-natures.md`](connection-natures.md)
 - Entity model: [`../development/entities/overview.md`](../development/entities/overview.md)
-- [`../plan/storylines.md`](../plan/storylines.md) — deferred coverage packaging (storylines)

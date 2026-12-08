@@ -29,7 +29,7 @@ from sqlmodel import Session, col, select
 
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
-        "backfill-connections",
+        "connections",
         help="Infer historical article connections (dry-run by default)",
     )
     scope = parser.add_mutually_exclusive_group(required=True)

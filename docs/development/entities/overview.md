@@ -198,10 +198,7 @@ Location catalog geography can be copied onto selected linked saved places from 
 That override stays on the saved-place row (including PostGIS and H3) so article geo-search
 follows the catalog shape. The next ingest of the same geocode finds the existing row by
 identity fingerprint and keeps the editorial geometry unless an authoritative geocode
-rejection clears it. Rows left with GeoJSON/H3 but null PostGIS (historical MultiPolygon
-bind bug) can be repaired with
-`uv run python scripts/rebind_location_postgis_geometry.py` (dry-run by default; `--apply`
-to commit). That script is intentionally not a `backfield` CLI subcommand.
+rejection clears it.
 
 Occurrence offsets are written only for a normalization-equivalent article slice.
 When whitespace or encoding artifacts cannot be mapped back exactly, the evidence
@@ -225,7 +222,7 @@ person–location, person–person, and organization–organization. Open-edge i
 is Stylebook-scoped (endpoints + nature). Merging a canonical rewires open
 connections to the survivor; deleting a canonical soft-closes open connections
 that reference it. Existing orphans can be repaired with
-`backfield repair-orphan-connections` (see
+`backfield repair orphan-connections` (see
 [`knowledge-graph.md`](../../architecture/knowledge-graph.md)).
 
 ## Creating and transferring canonicals

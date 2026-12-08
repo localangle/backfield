@@ -3,24 +3,6 @@
 Backfield has one Alembic chain in `packages/backfield-db/alembic`. Run it once as a standalone
 operation; API and worker processes do not migrate on startup.
 
-## Tenancy preflight
-
-Before applying organization-tenancy migrations to retained data, run the read-only audit:
-
-```bash
-backfield tenancy-audit --json
-```
-
-The command supports databases before the additive project `stylebook_id` column exists, emits a
-typed JSON report, and exits `1` when it finds blockers. It checks orphaned projects;
-project/workspace and workspace/Stylebook organization mismatches; unresolved or
-cross-organization direct project Stylebooks; conflicting or multi-Stylebook graph node
-references; linked location, person, and organization canonicals from another Stylebook; and
-duplicate project slugs within an organization. The audit does not create workspaces, rewrite
-projects or graphs, or change canonical links. Canonical-link mismatches are aggregated by
-project, entity type, expected Stylebook, and actual Stylebook, with an affected count and a
-five-id sample so large datasets still produce practical reports.
-
 ## S3 article outlet source repair
 
 Rows persisted while S3 ingest wrote `substrate_article.external_source = backfield_s3_ingestion`
@@ -28,55 +10,23 @@ can be rewritten to the publication/outlet name (then URL host, then the text-fi
 source) with an operator command. This is not a schema migration.
 
 ```bash
-backfield repair-s3-article-sources
-backfield repair-s3-article-sources --apply
-backfield repair-s3-article-sources --project-slug general --json
+backfield repair s3-article-sources
+backfield repair s3-article-sources --apply
+backfield repair s3-article-sources --project-slug general --json
 ```
 
 Dry-run is the default. `--apply` commits updates. Unique-key collisions are skipped and listed;
-those rows stay `backfield_s3_ingestion`. The command uses `BACKFIELD_DATABASE_URL`, the same as
-`backfield tenancy-audit`. After apply, public `external_source`
-filters and facets use outlet names; `backfield_s3_ingestion` is no longer a facet value for
-repaired rows.
-
-## Article published / updated timestamp backfill
-
-Articles ingested before `published` / `updated` were persisted can be filled from linked
-processed-item JSON (`reviewed_output_json`, then `result_json`, then `input_json`). This is not
-a schema migration and is **not** registered on the `backfield` CLI menu.
-
-```bash
-uv run python scripts/backfill_article_timestamps.py
-uv run python scripts/backfill_article_timestamps.py --apply
-uv run python scripts/backfill_article_timestamps.py --project-slug general --json
-```
-
-Dry-run is the default. Only null columns are filled. The script does not invent `published`
-from `updated` or `pub_date`. Date-only or unparseable values are skipped. Use
-`BACKFIELD_DATABASE_URL`, the same as other host operator scripts.
-
-The strict project runtime migration validates retained projects before making `workspace_id` and
-`stylebook_id` required. It stops with the first project or workspace that has a null, missing, or
-cross-organization assignment. Repair those rows and rerun the migration; it does not guess a
-replacement catalog.
+those rows stay `backfield_s3_ingestion`. The command uses `BACKFIELD_DATABASE_URL`. After apply,
+public `external_source` filters and facets use outlet names; `backfield_s3_ingestion` is no
+longer a facet value for repaired rows.
 
 ## Connection knowledge-graph cutover
 
-Phase A connection redesign ships in two schema steps plus an offline data command:
-
-1. `077_conn_kg_phase_a` — additive `stylebook_id` / `closed_at` / evidence + custom nature tables.
-2. `backfield migrate-connection-kg --apply` — remap natures, merge duplicates, and reattach
-   surviving evidence rows during merges (`078` materializes remaining `evidence_json`).
-3. `078_conn_kg_cutover` — open-edge unique index on Stylebook scope, drop connection
-   `description` / `evidence_json`, cascade-delete evidence with parent.
-
-Run the data command before applying `078` on retained databases. Dry-run first:
-
-```bash
-backfield migrate-connection-kg --json
-backfield migrate-connection-kg --apply
-make migrate
-```
+Phase A connection redesign landed as schema revisions `077_conn_kg_phase_a` and
+`078_conn_kg_cutover` (open-edge unique index on Stylebook scope; drop connection
+`description` / `evidence_json`; cascade-delete evidence with parent). New environments take
+those revisions through the normal `make migrate` path. Offline data remaps for retained
+databases were one-shot cutover work and are no longer exposed on the `backfield` CLI.
 
 After cutover, Stylebook Remove soft-closes edges (`closed_at`); reopen clears it.
 Public entity connection lists hide closed rows unless `include_closed=true`.
@@ -109,14 +59,14 @@ redundant indexes superseded by composite keys (`stylebook_id` + endpoints, `con
 
 ## Historical connection inference
 
-`backfield backfill-connections` reuses the forward evidence, budget, resolution, and reinforce
+`backfield backfill connections` reuses the forward evidence, budget, resolution, and reinforce
 paths. It requires an explicit project or Stylebook scope and defaults to dry-run:
 
 ```bash
-backfield backfill-connections --project-id 42 --limit 100
-backfield backfill-connections --stylebook-id 7 --after-article-id 12000 --limit 100 \
+backfield backfill connections --project-id 42 --limit 100
+backfield backfill connections --stylebook-id 7 --after-article-id 12000 --limit 100 \
   --report connection-backfill.json
-backfield backfill-connections --project-id 42 --after-article-id 12000 --apply
+backfield backfill connections --project-id 42 --after-article-id 12000 --apply
 ```
 
 The JSON report includes per-article diagnostics, budget-limited `unprocessed` candidate counts,
@@ -125,22 +75,6 @@ and `resume_cursor`; pass that value back through `--after-article-id` after an 
 `--max-requests-per-article` (default and maximum 16), `--model`, and `--model-config-id` provide bounded
 control. Apply mode is idempotent: it reinforces existing endpoint+nature edges, skips article
 evidence already attached, and never closes existing edges.
-
-## Merge redirect backfill
-
-Merges made before `stylebook_canonical_redirect` existed left no redirect, so `resolution` could
-not follow their old ids. `backfield backfill-merge-redirects` rebuilds them from the
-`cleanup_merge` events in the Stylebook activity log. It defaults to dry-run:
-
-```bash
-backfield backfill-merge-redirects                      # report only
-backfield backfill-merge-redirects --stylebook-id 7 --apply
-```
-
-A redirect is written only when the old record is gone, the survivor still exists in the same
-Stylebook, and the old id has no redirect yet; a survivor that was merged away later is replaced by
-the final survivor. Merges that wrote no activity event, and merges whose survivor was later removed,
-are counted (`survivor missing`) but left alone. The command is idempotent.
 
 ## Local workflow
 
@@ -182,18 +116,18 @@ Back up production data before applying schema changes and verify the current
 
 ## Active upgrade warnings
 
-Revisions `068` through `072` are sequenced together by the
-[organization tenancy upgrade runbook](organization-tenancy-upgrade.md). Use it instead of the
-default migrate-before-app order for that upgrade.
+New environments use the normal migrate-before-app order. The bullets below document historical
+hazards for upgrades that still cross these revisions (tenancy cutover was `068`–`072`; current
+heads are far past that).
 
 - The organization-scoped project slug migration (`071_project_org_slug_scope`) permits the same
   project slug in different organizations and is an explicit exception to the normal
-  migrate-before-app sequence. Use two deployments: first deploy organization-qualified readers
-  and writers while the old global constraint remains; then verify every old reader is retired
-  before applying `071` in a second deployment phase. Do not create cross-organization duplicate
-  slugs between those phases. During the first phase, create requests can still be rejected by the
-  old global constraint and return a temporary-unavailability conflict instead of a server error.
-  A downgrade stops if cross-organization duplicates already exist.
+  migrate-before-app sequence. Environments that still need to cross `071` must use two
+  deployments: first deploy organization-qualified readers and writers while the old global
+  constraint remains; then verify every old reader is retired before applying `071`. Do not create
+  cross-organization duplicate slugs between those phases. During the first phase, create requests
+  can still be rejected by the old global constraint and return a temporary-unavailability conflict
+  instead of a server error. A downgrade stops if cross-organization duplicates already exist.
 - The project-scoped S3 ingestion ledger migration (`068_s3_ledger_project_scope`) permits
   otherwise-identical revisions in different projects. After such rows exist, downgrading to
   `067_s3_ingestion_ledger` cannot restore the former global uniqueness constraint without
