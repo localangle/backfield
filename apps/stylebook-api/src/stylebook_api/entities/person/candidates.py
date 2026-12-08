@@ -30,9 +30,7 @@ from backfield_entities.cleanup.decision_ops import (
 )
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
-from backfield_entities.entities.person.persist import (
-    rank_canonical_suggestions_for_substrate,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import exists, or_
@@ -526,6 +524,7 @@ def candidate_update_note(
 class SuggestedCanonicalItem(BaseModel):
     canonical_id: str
     label: str
+    strong: bool = False
     person_type: str | None = None
     title: str | None = None
     affiliation: str | None = None
@@ -567,10 +566,10 @@ def candidates_suggested_canonicals(
         and person.stylebook_person_canonical_id is not None
     ):
         raise HTTPException(status_code=409, detail="Invalid pending state: canonical FK is set")
-    ranked = rank_canonical_suggestions_for_substrate(
-        session, stylebook_id=stylebook_id, person=person, limit=limit
-    )
-    ids = [str(cid) for cid, _ in ranked]
+    ranked = substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=person, limit=limit
+    ).entries
+    ids = [entry.canonical_id for entry in ranked]
     canon_by_id: dict[str, StylebookPersonCanonical] = {}
     if ids:
         canon_rows = list(
@@ -582,8 +581,9 @@ def candidates_suggested_canonicals(
             if row.id is not None:
                 canon_by_id[str(row.id)] = row
     suggestions: list[SuggestedCanonicalItem] = []
-    for cid, lab in ranked:
-        c = canon_by_id.get(str(cid))
+    for entry in ranked:
+        cid, lab = entry.canonical_id, entry.label
+        c = canon_by_id.get(cid)
         pt = (str(c.person_type).strip() if c and c.person_type else "") or None
         title = (str(c.title).strip() if c and c.title else "") or None
         aff = (str(c.affiliation).strip() if c and c.affiliation else "") or None
@@ -591,6 +591,7 @@ def candidates_suggested_canonicals(
             SuggestedCanonicalItem(
                 canonical_id=str(cid),
                 label=lab,
+                strong=entry.strong,
                 person_type=pt,
                 title=title,
                 affiliation=aff,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from backfield_db import StylebookPersonAlias, StylebookPersonCanonical, SubstratePerson
-from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.entities.person.name_match import score_person_name_overlap
@@ -13,10 +12,18 @@ from backfield_entities.entities.person.types import (
     person_match_key,
     person_names_match,
 )
+from backfield_entities.matching.contract import MatchEntry, MatchShortlist, merge_channel
+from backfield_entities.matching.fuzzy import fuzzy_canonical_ids
+from backfield_entities.matching.semantic import (
+    SEMANTIC_PROMOTE_SIMILARITY,
+    semantic_similarity_by_canonical,
+)
 
 # Recall-biased floor: include weak name overlap for LLM adjudication (cap applied after sort).
 PERSON_RECALL_MIN_SCORE = 20
 PERSON_RECALL_DEFAULT_LIMIT = 24
+# Fuzzy pool scored before the floor/limit apply (wider than the shortlist on purpose).
+PERSON_FUZZY_POOL = 60
 
 
 def canonical_ids_from_person_name_keys(
@@ -120,39 +127,44 @@ def alias_texts_for_canonical(
     canon_id: str,
 ) -> list[str]:
     """Non-suppressed alias display strings for a canonical person."""
-    return _alias_texts_for_canonical(session, canon_id=canon_id)
+    return _alias_texts_by_canonical(session, canonical_ids=[canon_id]).get(canon_id, [])
 
 
-def _alias_texts_for_canonical(
+def _alias_texts_by_canonical(
     session: Session,
     *,
-    canon_id: str,
-) -> list[str]:
+    canonical_ids: list[str],
+) -> dict[str, list[str]]:
+    if not canonical_ids:
+        return {}
     rows = session.exec(
-        select(StylebookPersonAlias.alias_text).where(
-            StylebookPersonAlias.person_canonical_id == canon_id,
+        select(StylebookPersonAlias.person_canonical_id, StylebookPersonAlias.alias_text).where(
+            col(StylebookPersonAlias.person_canonical_id).in_(canonical_ids),
             StylebookPersonAlias.suppressed.is_(False),
         )
     ).all()
-    return [str(r) for r in rows if r is not None and str(r).strip()]
+    out: dict[str, list[str]] = {}
+    for canonical_id, alias_text in rows:
+        if canonical_id is None or alias_text is None or not str(alias_text).strip():
+            continue
+        out.setdefault(str(canonical_id), []).append(str(alias_text))
+    return out
 
 
 def _score_canonical_for_person(
-    session: Session,
     *,
     query_display: str,
     norm: str,
     title_norm: str,
     aff_norm: str,
     canon: StylebookPersonCanonical,
+    aliases: list[str],
 ) -> tuple[int, int]:
     """Return ``(total_score, name_score)``.
 
     Title/affiliation bonuses must not alone clear the recall floor — otherwise
     unrelated peers who share an employer drown out exact-name candidates.
     """
-    cid = str(canon.id) if canon.id is not None else ""
-    aliases = _alias_texts_for_canonical(session, canon_id=cid) if cid else []
     score = score_person_name_overlap(
         query_display,
         str(canon.label),
@@ -175,71 +187,106 @@ def _score_canonical_for_person(
     return score, name_score
 
 
-def _canonical_ids_from_exact_alias(
+def _person_names_match_any(query_display: str, label: str, aliases: list[str]) -> bool:
+    return any(person_names_match(query_display, name) for name in (label, *aliases))
+
+
+def _active_person_canonicals(
+    session: Session, *, stylebook_id: int, canonical_ids: set[str]
+) -> list[StylebookPersonCanonical]:
+    if not canonical_ids:
+        return []
+    return list(
+        session.exec(
+            select(StylebookPersonCanonical).where(
+                StylebookPersonCanonical.stylebook_id == stylebook_id,
+                StylebookPersonCanonical.status == "active",
+                col(StylebookPersonCanonical.id).in_(sorted(canonical_ids)),
+            )
+        ).all()
+    )
+
+
+def person_match_shortlist(
     session: Session,
     *,
     stylebook_id: int,
-    normalized_name: str,
-) -> list[str]:
-    return canonical_ids_from_person_name_keys(
+    person: SubstratePerson,
+    limit: int = PERSON_RECALL_DEFAULT_LIMIT,
+    include_semantic: bool = False,
+) -> MatchShortlist:
+    """Shared matcher for a substrate person: exact alias + fuzzy text (+ optional semantic)."""
+    shortlist = MatchShortlist(entity_type="person")
+    query_display = _person_display_name(person)
+    norm = _person_name_norm(person)
+    if not norm:
+        return shortlist
+
+    exact_alias_ids = set(
+        canonical_ids_from_person_name_keys(session, stylebook_id=stylebook_id, name_or_norm=norm)
+    )
+    fuzzy = fuzzy_canonical_ids(
         session,
+        entity_type="person",
         stylebook_id=stylebook_id,
-        name_or_norm=normalized_name,
+        queries=[norm, person_match_key(query_display), query_display],
+        limit=PERSON_FUZZY_POOL,
+    )
+    pool_ids = exact_alias_ids | {cid for cid, _sim in fuzzy}
+    canonicals = _active_person_canonicals(
+        session, stylebook_id=stylebook_id, canonical_ids=pool_ids
+    )
+    aliases_by_id = _alias_texts_by_canonical(
+        session, canonical_ids=[str(canon.id) for canon in canonicals if canon.id is not None]
+    )
+    semantic = (
+        semantic_similarity_by_canonical(
+            session,
+            entity_type="person",
+            substrate_id=int(person.id),
+            canonical_ids=sorted(pool_ids),
+        )
+        if include_semantic and person.id is not None
+        else {}
     )
 
-
-def _canonical_ids_from_token_alias_search(
-    session: Session,
-    *,
-    stylebook_id: int,
-    query_display: str,
-) -> list[str]:
-    """Canonical ids whose alias scores as a name overlap with ``query_display``."""
-    from backfield_entities.entities.person.name_match import person_name_tokens
-
-    _given, family, tokens = person_name_tokens(query_display)
-    if not family and not tokens:
-        return []
-    search_toks = [family] if family else []
-    for t in tokens:
-        if t not in search_toks and len(t) >= 2:
-            search_toks.append(t)
-    if not search_toks:
-        return []
-    filters = []
-    for tok in search_toks[:4]:
-        esc = tok.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        pat = f"%{esc}%"
-        filters.append(col(StylebookPersonAlias.normalized_alias).like(pat, escape="\\"))
-    if not filters:
-        return []
-
-    stmt = (
-        select(StylebookPersonCanonical.id, StylebookPersonAlias.alias_text)
-        .join(
-            StylebookPersonAlias,
-            StylebookPersonAlias.person_canonical_id == StylebookPersonCanonical.id,
-        )
-        .where(
-            StylebookPersonCanonical.stylebook_id == stylebook_id,
-            StylebookPersonCanonical.status == "active",
-            StylebookPersonAlias.suppressed.is_(False),
-            or_(*filters),
-        )
-        .limit(80)
-    )
-    out: list[str] = []
-    seen: set[str] = set()
-    for cid, alias_text in session.exec(stmt).all():
-        if cid is None:
+    title_norm = normalize_person_text(person.title)
+    aff_norm = normalize_person_text(person.affiliation)
+    entries: list[MatchEntry] = []
+    for canon in canonicals:
+        if canon.id is None:
             continue
-        cid_str = str(cid)
-        if cid_str in seen:
+        cid = str(canon.id)
+        aliases = aliases_by_id.get(cid, [])
+        score, name_score = _score_canonical_for_person(
+            query_display=query_display,
+            norm=norm,
+            title_norm=title_norm,
+            aff_norm=aff_norm,
+            canon=canon,
+            aliases=aliases,
+        )
+        exact_alias = cid in exact_alias_ids
+        semantic_hit = semantic.get(cid, 0.0) >= SEMANTIC_PROMOTE_SIMILARITY and name_score > 0
+        if not exact_alias and name_score < PERSON_RECALL_MIN_SCORE and not semantic_hit:
             continue
-        if score_person_name_overlap(query_display, str(alias_text)) >= PERSON_RECALL_MIN_SCORE:
-            seen.add(cid_str)
-            out.append(cid_str)
-    return out
+        entry = MatchEntry(
+            canonical_id=cid,
+            label=str(canon.label),
+            score=float(max(score, 100) if exact_alias else score),
+            strong=exact_alias or _person_names_match_any(query_display, str(canon.label), aliases),
+        )
+        if exact_alias:
+            merge_channel(entry, "alias_exact", "exact_alias")
+        if name_score >= PERSON_RECALL_MIN_SCORE:
+            merge_channel(entry, "fuzzy_text", "name_overlap")
+        if semantic_hit:
+            merge_channel(entry, "semantic", "similar_mention_context")
+        entries.append(entry)
+
+    entries.sort(key=lambda entry: (-entry.score, entry.label.lower(), entry.canonical_id))
+    shortlist.entries = entries[:limit]
+    return shortlist
 
 
 def retrieve_person_canonical_candidates(
@@ -250,76 +297,6 @@ def retrieve_person_canonical_candidates(
     limit: int = PERSON_RECALL_DEFAULT_LIMIT,
 ) -> list[tuple[str, str]]:
     """Ranked ``(canonical_id, label)`` for policy defer, LLM adjudication, and link UI."""
-    query_display = _person_display_name(person)
-    norm = _person_name_norm(person)
-    if not norm:
-        return []
-
-    title_norm = normalize_person_text(person.title)
-    aff_norm = normalize_person_text(person.affiliation)
-    scored: dict[str, tuple[int, str]] = {}
-
-    exact_alias_ids = set(
-        _canonical_ids_from_exact_alias(
-            session, stylebook_id=stylebook_id, normalized_name=norm
-        )
-    )
-    candidate_ids: set[str] = set(exact_alias_ids)
-    for cid in _canonical_ids_from_token_alias_search(
-        session, stylebook_id=stylebook_id, query_display=query_display
-    ):
-        candidate_ids.add(cid)
-
-    for cid in candidate_ids:
-        canon = session.get(StylebookPersonCanonical, cid)
-        if canon is None or canon.id is None or canon.status != "active":
-            continue
-        score, name_score = _score_canonical_for_person(
-            session,
-            query_display=query_display,
-            norm=norm,
-            title_norm=title_norm,
-            aff_norm=aff_norm,
-            canon=canon,
-        )
-        if score > 0 and (name_score > 0 or cid in exact_alias_ids):
-            if cid in exact_alias_ids:
-                score = max(score, 100)
-            scored[str(canon.id)] = (score, str(canon.label))
-
-    label_stmt = (
-        select(StylebookPersonCanonical)
-        .where(
-            StylebookPersonCanonical.stylebook_id == stylebook_id,
-            StylebookPersonCanonical.status == "active",
-        )
-        .order_by(col(StylebookPersonCanonical.label).asc())
-        .limit(max(limit * 8, 96))
-    )
-    for canon in session.exec(label_stmt).all():
-        if canon.id is None:
-            continue
-        cid = str(canon.id)
-        score, name_score = _score_canonical_for_person(
-            session,
-            query_display=query_display,
-            norm=norm,
-            title_norm=title_norm,
-            aff_norm=aff_norm,
-            canon=canon,
-        )
-        if name_score < PERSON_RECALL_MIN_SCORE:
-            continue
-        if score < PERSON_RECALL_MIN_SCORE:
-            continue
-        prev = scored.get(cid)
-        if prev is None or score > prev[0]:
-            scored[cid] = (score, str(canon.label))
-
-    ranked = sorted(scored.items(), key=lambda item: (-item[1][0], item[1][1].lower()))
-    out: list[tuple[str, str]] = []
-    for cid, (_score, label) in ranked:
-        out.append((cid, label))
-        if len(out) >= limit:
-            break
-    return out
+    return person_match_shortlist(
+        session, stylebook_id=stylebook_id, person=person, limit=limit
+    ).as_pairs()

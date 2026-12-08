@@ -991,6 +991,20 @@
             "title": "Canonical Id",
             "type": "string"
           },
+          "channels": {
+            "description": "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby).",
+            "items": {
+              "enum": [
+                "alias_exact",
+                "fuzzy_text",
+                "semantic",
+                "proximity"
+              ],
+              "type": "string"
+            },
+            "title": "Channels",
+            "type": "array"
+          },
           "formatted_address": {
             "anyOf": [
               {
@@ -1016,6 +1030,12 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "strong": {
+            "default": false,
+            "description": "True when matching rules alone treat this as the same entity.",
+            "title": "Strong",
+            "type": "boolean"
           }
         },
         "required": [

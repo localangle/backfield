@@ -41,10 +41,9 @@ from backfield_entities.entities.person.enrichment import (
     fill_empty_person_enrichment_from_substrate,
 )
 from backfield_entities.entities.person.policy import (
-    find_existing_person_canonical_id_by_alias,
     plan_has_ambiguous_person_canonical_match,
-    rank_person_canonical_recall_matches,
 )
+from backfield_entities.entities.person.recall import person_match_shortlist
 from backfield_entities.entities.person.review import (
     plan_includes_auto_waive_person_review,
     plan_includes_defer_only_person_review,
@@ -634,34 +633,10 @@ def rank_canonical_suggestions_for_substrate(
     person: SubstratePerson,
     limit: int = 24,
 ) -> list[tuple[str, str]]:
-    """Ordered ``(canonical_id, label)`` for UI: exact alias first, then ranked recall."""
-    exact_cid = find_existing_person_canonical_id_by_alias(
-        session,
-        stylebook_id=stylebook_id,
-        normalized_name=str(person.normalized_name),
-    )
-    ranked = rank_person_canonical_recall_matches(
-        session,
-        stylebook_id=stylebook_id,
-        person=person,
-        limit=limit,
-    )
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    if exact_cid is not None:
-        canon = session.get(StylebookPersonCanonical, str(exact_cid))
-        if canon is not None and int(canon.stylebook_id) == int(stylebook_id):
-            eid = str(exact_cid)
-            out.append((eid, str(canon.label)))
-            seen.add(eid)
-    for cid, label in ranked:
-        if cid in seen:
-            continue
-        out.append((cid, label))
-        seen.add(cid)
-        if len(out) >= limit:
-            break
-    return out[:limit]
+    """Ordered ``(canonical_id, label)`` for UI, from the shared person shortlist."""
+    return person_match_shortlist(
+        session, stylebook_id=stylebook_id, person=person, limit=limit
+    ).as_pairs()
 
 
 def _linked_substrate_count_for_person_canonical(

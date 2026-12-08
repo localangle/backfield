@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backfield_db import StylebookPersonCanonical, SubstratePerson
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
@@ -14,6 +14,7 @@ from backfield_entities.canonical.plan_types import (
 from backfield_entities.entities.person.recall import (
     PERSON_RECALL_DEFAULT_LIMIT,
     canonical_ids_from_person_name_keys,
+    person_match_shortlist,
     retrieve_person_canonical_candidates,
 )
 from backfield_entities.entities.person.review import (
@@ -158,29 +159,29 @@ def _strong_identity_canonical_ids(
                 seen.add(cid)
                 matches.append(cid)
 
-    # Same rule as ``person_strong_identity_matches_canonical`` (name + affiliation), but the
-    # name check is cheap to skip first and only label/affiliation columns are loaded.
+    # Same rule as ``person_strong_identity_matches_canonical`` (name + affiliation), with
+    # name candidates drawn from the shared matcher instead of scanning every canonical.
     person_name = str(person.normalized_name or person.name or "")
     if not person_match_key(person_name):
         return matches
-    person_affiliation = normalize_person_text(person.affiliation)
-    label_stmt = select(
-        StylebookPersonCanonical.id,
-        StylebookPersonCanonical.label,
-        StylebookPersonCanonical.affiliation,
-    ).where(
-        StylebookPersonCanonical.stylebook_id == stylebook_id,
-        StylebookPersonCanonical.status == "active",
+    shortlist = person_match_shortlist(
+        session,
+        stylebook_id=stylebook_id,
+        person=person,
+        limit=PERSON_RECALL_DEFAULT_LIMIT,
     )
-    for canon_id, label, affiliation in session.exec(label_stmt).all():
-        if canon_id is None:
+    strong_ids = [entry.canonical_id for entry in shortlist.entries if entry.strong]
+    if not strong_ids:
+        return matches
+    rows = session.exec(
+        select(StylebookPersonCanonical).where(col(StylebookPersonCanonical.id).in_(strong_ids))
+    ).all()
+    by_id = {str(row.id): row for row in rows if row.id is not None}
+    for cid in strong_ids:
+        canon = by_id.get(cid)
+        if canon is None or cid in seen:
             continue
-        if normalize_person_text(affiliation) != person_affiliation:
-            continue
-        if not person_names_match(person_name, str(label)):
-            continue
-        cid = str(canon_id)
-        if cid not in seen:
+        if person_strong_identity_matches_canonical(person, canon):
             seen.add(cid)
             matches.append(cid)
     return matches

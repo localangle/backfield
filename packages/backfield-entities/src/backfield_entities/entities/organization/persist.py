@@ -42,11 +42,10 @@ from backfield_entities.entities.organization.enrichment import (
     fill_empty_organization_enrichment_from_substrate,
 )
 from backfield_entities.entities.organization.policy import (
-    find_existing_organization_canonical_id_by_alias,
     plan_has_ambiguous_organization_canonical_match,
     plan_has_organization_canonical_type_mismatch,
-    rank_organization_canonical_recall_matches,
 )
+from backfield_entities.entities.organization.recall import organization_match_shortlist
 from backfield_entities.entities.organization.types import (
     GENERATED_ACRONYM_PROVENANCE,
     normalize_organization_type,
@@ -618,33 +617,10 @@ def rank_canonical_suggestions_for_substrate(
     organization: SubstrateOrganization,
     limit: int = 24,
 ) -> list[tuple[str, str]]:
-    exact_cid = find_existing_organization_canonical_id_by_alias(
-        session,
-        stylebook_id=stylebook_id,
-        normalized_name=str(organization.normalized_name),
-    )
-    ranked = rank_organization_canonical_recall_matches(
-        session,
-        stylebook_id=stylebook_id,
-        organization=organization,
-        limit=limit,
-    )
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    if exact_cid is not None:
-        canon = session.get(StylebookOrganizationCanonical, str(exact_cid))
-        if canon is not None and int(canon.stylebook_id) == int(stylebook_id):
-            eid = str(exact_cid)
-            out.append((eid, str(canon.label)))
-            seen.add(eid)
-    for cid, label in ranked:
-        if cid in seen:
-            continue
-        out.append((cid, label))
-        seen.add(cid)
-        if len(out) >= limit:
-            break
-    return out[:limit]
+    """Ordered ``(canonical_id, label)`` for UI, from the shared organization shortlist."""
+    return organization_match_shortlist(
+        session, stylebook_id=stylebook_id, organization=organization, limit=limit
+    ).as_pairs()
 
 
 def organization_canonical_to_export_dict(c: StylebookOrganizationCanonical) -> dict[str, Any]:

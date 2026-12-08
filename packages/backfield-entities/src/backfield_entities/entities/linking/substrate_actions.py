@@ -13,15 +13,13 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_WAIVED,
 )
 from backfield_entities.canonical.link_matrix import link_pair_allowed
-from backfield_entities.canonical.retrieval import retrieve_candidate_canonical_ids
 from backfield_entities.entities.location.persist import (
     maybe_prune_ingest_orphan_location_canonical,
     normalized_alias_variants,
     refresh_aliases_for_linked_location,
 )
 from backfield_entities.entities.location.policy import (
-    find_existing_canonical_id_by_alias,
-    rank_scored_canonical_recall_matches,
+    location_match_shortlist,
 )
 from backfield_entities.ingest.semantic_indexing.cleanup import (
     delete_semantic_documents_for_location,
@@ -35,35 +33,10 @@ def rank_canonical_suggestions_for_substrate(
     location: SubstrateLocation,
     limit: int = 24,
 ) -> list[tuple[str, str]]:
-    """Ordered ``(canonical_id, label)`` for UI: exact alias hit first, then ingest-style recall."""
-    exact_cid = find_existing_canonical_id_by_alias(
-        session, stylebook_id=stylebook_id, normalized_name=str(location.normalized_name)
-    )
-    recall = retrieve_candidate_canonical_ids(
-        session,
-        stylebook_id=stylebook_id,
-        query_text=str(location.name),
-        normalized_query=str(location.normalized_name),
-        formatted_address=location.formatted_address,
-        substrate_location_type=location.location_type,
-    )
-    ranked = rank_scored_canonical_recall_matches(session, location=location, recall=list(recall))
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    if exact_cid is not None:
-        canon = session.get(StylebookLocationCanonical, str(exact_cid))
-        if canon is not None and int(canon.stylebook_id) == int(stylebook_id):
-            eid = str(exact_cid)
-            out.append((eid, str(canon.label)))
-            seen.add(eid)
-    for cid, lab, _sc, _idx, _raw in ranked:
-        if cid in seen:
-            continue
-        out.append((cid, lab))
-        seen.add(cid)
-        if len(out) >= limit:
-            break
-    return out[:limit]
+    """Ordered ``(canonical_id, label)`` for UI, from the shared location shortlist."""
+    return location_match_shortlist(
+        session, stylebook_id=stylebook_id, location=location, limit=limit
+    ).as_pairs()
 
 
 def delete_canonical_alias_if_no_other_linked_substrate(

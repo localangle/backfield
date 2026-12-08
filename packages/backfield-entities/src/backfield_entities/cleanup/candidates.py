@@ -22,16 +22,9 @@ from backfield_entities.cleanup.cursor import decode_cursor, encode_cursor
 from backfield_entities.cleanup.entity_models import CleanupEntityModels, SubstrateRow
 from backfield_entities.cleanup.evidence import EvidenceSnippet, SnippetControls, fetch_snippets
 from backfield_entities.cleanup.export import ExportFilters, mention_article_conditions
-from backfield_entities.entities.linking.substrate_actions import (
-    rank_canonical_suggestions_for_substrate as rank_location_matches,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
-from backfield_entities.entities.organization.persist import (
-    rank_canonical_suggestions_for_substrate as rank_organization_matches,
-)
-from backfield_entities.entities.person.persist import (
-    rank_canonical_suggestions_for_substrate as rank_person_matches,
-)
+from backfield_entities.matching.contract import MatchChannel, MatchEntry
 
 CandidateStatus = Literal["open", "deferred"]
 CANDIDATES_DEFAULT_LIMIT = 50
@@ -100,6 +93,14 @@ class CatalogMatch(BaseModel):
     label: str
     kind: str | None
     formatted_address: str | None = None
+    strong: bool = Field(
+        default=False,
+        description="True when matching rules alone treat this as the same entity.",
+    )
+    channels: list[MatchChannel] = Field(
+        default_factory=list,
+        description="Signals that surfaced the match (exact name, fuzzy text, semantic, nearby).",
+    )
 
 
 class CandidateEvidence(BaseModel):
@@ -428,26 +429,16 @@ def list_candidate_kinds(
     return CandidateTypes(types=sorted({str(value).strip() for value in rows if value is not None}))
 
 
-def _ranked_matches(
-    session: Session, models: CleanupEntityModels, *, stylebook_id: int, row: SubstrateRow
-) -> list[tuple[str, str]]:
-    if models.name == "locations":
-        return rank_location_matches(
-            session, stylebook_id=stylebook_id, location=row, limit=MATCH_LIMIT
-        )
-    if models.name == "people":
-        return rank_person_matches(
-            session, stylebook_id=stylebook_id, person=row, limit=MATCH_LIMIT
-        )
-    return rank_organization_matches(
-        session, stylebook_id=stylebook_id, organization=row, limit=MATCH_LIMIT
-    )
+def _ranked_matches(session: Session, *, stylebook_id: int, row: SubstrateRow) -> list[MatchEntry]:
+    return substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=row, limit=MATCH_LIMIT
+    ).entries
 
 
 def _catalog_matches(
-    session: Session, models: CleanupEntityModels, ranked: list[tuple[str, str]]
+    session: Session, models: CleanupEntityModels, ranked: list[MatchEntry]
 ) -> list[CatalogMatch]:
-    ids = [canonical_id for canonical_id, _ in ranked]
+    ids = [entry.canonical_id for entry in ranked]
     canonicals = (
         {
             str(row.id): row
@@ -459,12 +450,14 @@ def _catalog_matches(
         else {}
     )
     matches: list[CatalogMatch] = []
-    for canonical_id, label in ranked:
-        canonical = canonicals.get(str(canonical_id))
+    for entry in ranked:
+        canonical = canonicals.get(entry.canonical_id)
         matches.append(
             CatalogMatch(
-                canonical_id=str(canonical_id),
-                label=label,
+                canonical_id=entry.canonical_id,
+                label=entry.label,
+                strong=entry.strong,
+                channels=list(entry.channels),
                 kind=models.canonical_kind(canonical) if canonical is not None else None,
                 formatted_address=(
                     getattr(canonical, "formatted_address", None) if canonical is not None else None
@@ -504,6 +497,6 @@ def get_candidate_evidence(
         matches=_catalog_matches(
             session,
             models,
-            _ranked_matches(session, models, stylebook_id=stylebook_id, row=row),
+            _ranked_matches(session, stylebook_id=stylebook_id, row=row),
         ),
     )

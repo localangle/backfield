@@ -30,9 +30,7 @@ from backfield_entities.cleanup.decision_ops import (
 )
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
-from backfield_entities.entities.organization.persist import (
-    rank_canonical_suggestions_for_substrate,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
 from backfield_entities.entities.organization.review import BORDERLINE_ORGANIZATION_BOUNDARY_CODE
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -545,6 +543,7 @@ def candidate_update_note(
 class SuggestedCanonicalItem(BaseModel):
     canonical_id: str
     label: str
+    strong: bool = False
     organization_type: str | None = None
 
 
@@ -585,10 +584,10 @@ def candidates_suggested_canonicals(
         and organization.stylebook_organization_canonical_id is not None
     ):
         raise HTTPException(status_code=409, detail="Invalid pending state: canonical FK is set")
-    ranked = rank_canonical_suggestions_for_substrate(
-        session, stylebook_id=stylebook_id, organization=organization, limit=limit
-    )
-    ids = [str(cid) for cid, _ in ranked]
+    ranked = substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=organization, limit=limit
+    ).entries
+    ids = [entry.canonical_id for entry in ranked]
     canon_by_id: dict[str, StylebookOrganizationCanonical] = {}
     if ids:
         canon_rows = list(
@@ -602,13 +601,15 @@ def candidates_suggested_canonicals(
             if row.id is not None:
                 canon_by_id[str(row.id)] = row
     suggestions: list[SuggestedCanonicalItem] = []
-    for cid, lab in ranked:
-        c = canon_by_id.get(str(cid))
+    for entry in ranked:
+        cid, lab = entry.canonical_id, entry.label
+        c = canon_by_id.get(cid)
         ot = (str(c.organization_type).strip() if c and c.organization_type else "") or None
         suggestions.append(
             SuggestedCanonicalItem(
                 canonical_id=str(cid),
                 label=lab,
+                strong=entry.strong,
                 organization_type=ot,
             )
         )

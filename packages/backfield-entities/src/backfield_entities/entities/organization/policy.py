@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backfield_db import StylebookOrganizationCanonical, SubstrateOrganization
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
@@ -14,6 +14,7 @@ from backfield_entities.canonical.plan_types import (
 from backfield_entities.entities.organization.recall import (
     ORGANIZATION_RECALL_DEFAULT_LIMIT,
     canonical_ids_from_organization_name_keys,
+    organization_match_shortlist,
     retrieve_organization_canonical_candidates,
 )
 from backfield_entities.entities.organization.types import (
@@ -149,25 +150,33 @@ def _strong_identity_canonical_ids(
                 matches.append(cid)
 
     # A label match requires literal-label identity compatibility with some name plus a matching
-    # organization type; the other label checks this loop used to run are implied by that.
-    # Load only the columns the rule reads instead of every canonical row in the stylebook.
+    # organization type. Label candidates come from the shared matcher, not a catalog scan.
     organization_type_norm = normalize_organization_type(organization.organization_type)
-    label_stmt = select(
-        StylebookOrganizationCanonical.id,
-        StylebookOrganizationCanonical.label,
-        StylebookOrganizationCanonical.status,
-        StylebookOrganizationCanonical.organization_type,
-    ).where(
-        StylebookOrganizationCanonical.stylebook_id == stylebook_id,
+    shortlist = organization_match_shortlist(
+        session,
+        stylebook_id=stylebook_id,
+        organization=organization,
+        extra_lookup_names=extra_lookup_names,
     )
-    for canon_id, label, status, canon_type in session.exec(label_stmt).all():
+    shortlist_ids = [entry.canonical_id for entry in shortlist.entries]
+    label_rows = (
+        session.exec(
+            select(StylebookOrganizationCanonical).where(
+                col(StylebookOrganizationCanonical.id).in_(shortlist_ids)
+            )
+        ).all()
+        if shortlist_ids
+        else []
+    )
+    for canon in label_rows:
+        canon_id = canon.id
         if canon_id is None:
             continue
-        if (status or "").strip().lower() != "active":
+        if (canon.status or "").strip().lower() != "active":
             continue
-        if normalize_organization_type(canon_type) != organization_type_norm:
+        if normalize_organization_type(canon.organization_type) != organization_type_norm:
             continue
-        label_norm = normalize_organization_text(label)
+        label_norm = normalize_organization_text(canon.label)
         if not any(
             organization_literal_label_identity_compatible(
                 substrate_norm=name_norm,

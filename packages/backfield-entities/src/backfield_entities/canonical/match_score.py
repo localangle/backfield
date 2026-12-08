@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Literal
 
 from number_parser import parse_number, parse_ordinal
@@ -22,6 +23,7 @@ _ORDINAL_SUFFIX_RE = re.compile(r"\b(\d+)(st|nd|rd|th)\b", re.IGNORECASE)
 _NUMBER_PARSER_LANG = "en"
 # Longest English ordinals in practice (e.g. ``one hundred twenty first``).
 _MAX_WORD_ORDINAL_WINDOW = 12
+_NUMBER_SKIP_TOKENS = frozenset({"and"})
 _CONCAT_COMPOUND_ORDINAL_RE = re.compile(
     r"^(twenty|thirty)(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)$"
 )
@@ -49,7 +51,12 @@ def _normalize_word_ordinal_tokens(tokens: list[str]) -> list[str]:
     i = 0
     lang = _NUMBER_PARSER_LANG
     while i < len(tpl):
-        max_w = min(_MAX_WORD_ORDINAL_WINDOW, len(tpl) - i)
+        run = 0
+        while i + run < len(tpl) and _is_number_word(tpl[i + run]):
+            run += 1
+        # A phrase containing any non-number word never parses, so only windows inside
+        # the run of number words need ``parse_ordinal``.
+        max_w = min(_MAX_WORD_ORDINAL_WINDOW, run)
         replaced = False
         for w in range(max_w, 1, -1):
             phrase = " ".join(tpl[i : i + w])
@@ -66,14 +73,27 @@ def _normalize_word_ordinal_tokens(tokens: list[str]) -> list[str]:
         if replaced:
             continue
         t = tpl[i]
-        ord_val = parse_ordinal(t, language=lang)
-        num_val = parse_number(t, language=lang)
+        ord_val, num_val = _parse_single_token(t)
         if ord_val is not None and not (num_val is not None and num_val == ord_val):
             out.append(str(ord_val))
         else:
             out.append(t)
         i += 1
     return out
+
+
+@lru_cache(maxsize=65536)
+def _parse_single_token(token: str) -> tuple[int | None, int | None]:
+    lang = _NUMBER_PARSER_LANG
+    return parse_ordinal(token, language=lang), parse_number(token, language=lang)
+
+
+@lru_cache(maxsize=65536)
+def _is_number_word(token: str) -> bool:
+    if token in _NUMBER_SKIP_TOKENS:
+        return True
+    ord_val, num_val = _parse_single_token(token)
+    return ord_val is not None or num_val is not None
 
 
 # Map common US state tokens so ``IL`` vs ``Illinois`` does not break token-coverage checks.
@@ -191,6 +211,7 @@ def _ratio(a: str, b: str) -> float:
     return float(SequenceMatcher(None, a, b).ratio())
 
 
+@lru_cache(maxsize=65536)
 def _loose_key(value: str) -> str:
     """Lowercase alnum tokens joined by single spaces (commas/dashes ignored)."""
     raw = value.strip().lower()
