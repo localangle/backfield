@@ -193,7 +193,7 @@ def test_adjudicate_ambiguous_materialize_when_llm_rejects_link(monkeypatch) -> 
         )
 
         def _fake_llm(*_a, **_k) -> str:
-            return _adj_json_reject(0.15, "AR vs TX; no fit.")
+            return _adj_json_reject(0.95, "AR vs TX; no fit.")
 
         monkeypatch.setattr("worker.substrate.canonical.adjudication.call_llm", _fake_llm)
 
@@ -255,7 +255,7 @@ def test_adjudicate_ambiguous_person_materialize_when_llm_rejects_link(monkeypat
         )
 
         def _fake_llm(*_a, **_k) -> str:
-            return _adj_json_reject(0.33, "None match Greg Abbott, Governor of Texas.")
+            return _adj_json_reject(0.95, "None match Greg Abbott, Governor of Texas.")
 
         monkeypatch.setattr(
             "worker.substrate.entities.person.adjudication.call_llm",
@@ -323,7 +323,7 @@ def test_adjudicate_ambiguous_person_athlete_materializes_on_llm_reject(monkeypa
         )
 
         def _fake_llm(*_a, **_k) -> str:
-            return _adj_json_reject(0.4, "Different team but likely same athlete.")
+            return _adj_json_reject(0.95, "Different team; not the same athlete.")
 
         monkeypatch.setattr(
             "worker.substrate.entities.person.adjudication.call_llm",
@@ -462,7 +462,7 @@ def test_adjudicate_ambiguous_person_stays_deferred_when_flag_review(monkeypatch
         assert out.decision == CanonicalPersistDecision.DEFER
 
 
-def test_adjudicate_rejects_link_when_confidence_below_floor(monkeypatch) -> None:
+def test_adjudicate_defers_link_below_the_confidence_floor(monkeypatch) -> None:
     """Same-place pick is ignored when confidence is below the link threshold (0.9)."""
     engine = create_engine("sqlite://", echo=False)
     SQLModel.metadata.create_all(engine)
@@ -518,7 +518,7 @@ def test_adjudicate_rejects_link_when_confidence_below_floor(monkeypatch) -> Non
             model="gpt-5-nano",
         )
 
-        assert out.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+        assert out.decision == CanonicalPersistDecision.DEFER
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "no_high_confidence_link"
         assert adj.get("canonical_id") == id1
@@ -583,7 +583,7 @@ def test_adjudicate_accepts_link_at_exact_min_confidence(monkeypatch) -> None:
         assert out.existing_canonical_id == id1
 
 
-def test_adjudicate_rejects_llm_choice_when_link_pair_denied(monkeypatch) -> None:
+def test_adjudicate_defers_llm_choice_when_link_pair_denied(monkeypatch) -> None:
     """High-confidence LLM pick is ignored when :func:`link_pair_allowed` returns False."""
     monkeypatch.setattr(
         "worker.substrate.canonical.adjudication.link_pair_allowed",
@@ -643,7 +643,7 @@ def test_adjudicate_rejects_llm_choice_when_link_pair_denied(monkeypatch) -> Non
             model="gpt-5-nano",
         )
 
-        assert out.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+        assert out.decision == CanonicalPersistDecision.DEFER
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "no_high_confidence_link"
 
@@ -938,7 +938,7 @@ def test_adjudicate_political_district_fuzzy_plan_runs_llm(monkeypatch) -> None:
         assert out.existing_canonical_id == id1
 
 
-def test_adjudicate_political_district_coerces_when_district_key_mismatch(monkeypatch) -> None:
+def test_adjudicate_political_district_defers_when_district_key_mismatch(monkeypatch) -> None:
     engine = create_engine("sqlite://", echo=False)
     SQLModel.metadata.create_all(engine)
 
@@ -1004,7 +1004,7 @@ def test_adjudicate_political_district_coerces_when_district_key_mismatch(monkey
             model="gpt-5-nano",
         )
 
-        assert out.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+        assert out.decision == CanonicalPersistDecision.DEFER
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "district_key_mismatch_coerced"
 

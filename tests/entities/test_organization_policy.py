@@ -133,7 +133,7 @@ def test_adjudicate_ambiguous_organization_upgrades_when_llm_confident(monkeypat
         assert out.existing_canonical_id == id1
 
 
-def test_adjudicate_ambiguous_organization_materializes_when_llm_rejects_link(
+def test_adjudicate_ambiguous_organization_defers_when_llm_is_uncertain(
     monkeypatch,
 ) -> None:
     engine = _engine()
@@ -186,7 +186,7 @@ def test_adjudicate_ambiguous_organization_materializes_when_llm_rejects_link(
             stylebook_id=sb_id,
             model="gpt-4o-mini",
         )
-        assert out.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+        assert out.decision == CanonicalPersistDecision.DEFER
 
 
 def test_adjudicate_type_mismatch_links_cross_type_when_llm_confident(monkeypatch) -> None:

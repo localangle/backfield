@@ -147,7 +147,9 @@ Every recommendation carries an action, a tier, and a source (`review_run`, `ing
 `cleanup_tool`). Tiers are assigned on the server: `confident` at model confidence 0.9 or when rules
 decide, `likely` at 0.7, otherwise `needs_review`. Model confidence only backs the tier when the
 recommended action is the model's answer; when a check overrides it (for example, a refused link),
-the recommendation is `needs_review`. The model also reports `specific_entity`; a mention that
+the recommendation is `needs_review`. When in doubt, defer: a model answer only creates a new
+canonical when it is a confident (0.9) `no_match`. An `uncertain` answer, a link below the link
+threshold, or a link a check refuses defers instead. The model also reports `specific_entity`; a mention that
 describes a kind of thing ("kosher supermarket", "home") defers instead of creating, and so does a
 location row with no location type. A suggestion only repeats the model's answer when the final
 plan followed it. Proximity-only matches and recommendations without a

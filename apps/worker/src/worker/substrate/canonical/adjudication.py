@@ -40,6 +40,7 @@ from sqlmodel import Session, select
 from worker.substrate.canonical.adjudication_result import (
     ADJUDICATION_CORRECTIVE_SUFFIX,
     ADJUDICATION_JSON_CONTRACT,
+    adjudication_allows_create,
     adjudication_allows_link,
     adjudication_audit_fields,
     parse_canonical_adjudication_result,
@@ -309,14 +310,14 @@ def resolve_location_adjudication_plan(
         merged = tuple(list(plan.resolution_reasons) + [extra])
         if (
             outcome not in UNCONFIRMED_ADJUDICATION_OUTCOMES
-            and parsed.specific_entity
+            and adjudication_allows_create(parsed)
             and substrate_may_materialize_canonical_after_recall(location)
         ):
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
             )
-        if parsed.specific_entity and not (location.location_type or "").strip():
+        if adjudication_allows_create(parsed) and not (location.location_type or "").strip():
             merged = (*merged, _UNTYPED_LOCATION_REASON)
         return CanonicalPersistPlan(
             decision=CanonicalPersistDecision.DEFER,

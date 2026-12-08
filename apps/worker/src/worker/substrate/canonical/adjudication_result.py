@@ -6,6 +6,7 @@ import math
 from enum import StrEnum
 from typing import Any, Literal
 
+from backfield_entities.canonical.plan_types import ADJUDICATION_CREATE_MIN_CONFIDENCE
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
@@ -86,7 +87,8 @@ ADJUDICATION_JSON_CONTRACT = (
     "- decision: exactly one of \"link_existing\", \"no_match\", \"uncertain\"\n"
     "- canonical_id: UUID string matching one candidate id when decision is "
     "\"link_existing\", otherwise null\n"
-    "- confidence: number from 0.0 to 1.0 (not a string)\n"
+    "- confidence: number from 0.0 to 1.0 (not a string): how sure you are of your decision "
+    "(for no_match, how sure you are that no candidate is the same entity)\n"
     "- same_identity: boolean; true only when the chosen candidate is the same "
     "real-world entity as the substrate row\n"
     "- conflicting_identity_evidence: boolean; true when article/name/type evidence "
@@ -145,6 +147,15 @@ def adjudication_allows_link(
         and result.same_identity
         and not result.conflicting_identity_evidence
         and result.confidence >= min_confidence
+    )
+
+
+def adjudication_allows_create(result: CanonicalAdjudicationResult) -> bool:
+    """True only for a confident "no match" on a specific entity; anything less defers."""
+    return (
+        result.decision == CanonicalAdjudicationDecision.NO_MATCH
+        and result.specific_entity
+        and result.confidence >= ADJUDICATION_CREATE_MIN_CONFIDENCE
     )
 
 

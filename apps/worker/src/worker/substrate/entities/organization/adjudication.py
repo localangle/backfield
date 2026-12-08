@@ -39,6 +39,7 @@ from sqlmodel import Session, select
 from worker.substrate.canonical.adjudication_result import (
     ADJUDICATION_CORRECTIVE_SUFFIX,
     ADJUDICATION_JSON_CONTRACT,
+    adjudication_allows_create,
     adjudication_allows_link,
     adjudication_audit_fields,
     parse_canonical_adjudication_result,
@@ -394,9 +395,8 @@ def resolve_organization_adjudication_plan(
             "min_confidence_for_link": ADJUDICATION_LINK_MIN_CONFIDENCE,
         }
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if parsed.specific_entity and organization_may_materialize_canonical_after_recall(
-            organization
-        ):
+        may_create = organization_may_materialize_canonical_after_recall(organization)
+        if adjudication_allows_create(parsed) and may_create:
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
