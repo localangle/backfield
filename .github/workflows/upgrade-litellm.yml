@@ -1,8 +1,7 @@
 name: Upgrade LiteLLM
 
+# Manual only. Schedule removed; run via workflow_dispatch.
 on:
-  schedule:
-    - cron: "0 9 * * 1"
   workflow_dispatch:
 
 permissions:
