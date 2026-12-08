@@ -11,7 +11,7 @@ from backfield_db import (
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, SQLModel, create_engine
-from worker.substrate.candidates.ai_review import _process_location_candidate_review
+from worker.substrate.review.candidate_recommendations import _process_location_candidate_review
 
 from tests.project_helpers import project_ownership_fields
 
@@ -118,7 +118,7 @@ def test_ai_review_links_near_location_despite_missing_geography(monkeypatch) ->
         assert any(reason.get("code") == "canonical_adjudication" for reason in reasons)
         assert any(
             reason.get("code") == "canonical_suggestion"
-            and reason.get("source") == "candidate_ai_review"
+            and reason.get("source") == "review_run"
             and reason.get("suggested_action") == "link_existing"
             and reason.get("stylebook_location_canonical_id") == canonical_id
             for reason in reasons

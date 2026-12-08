@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from backfield_entities.quality.cleanup_ai_review import (
+from backfield_entities.quality.cluster_partition import (
     CleanupClusterMember,
     build_cluster_partition_prompt,
     build_proposals_from_partition,

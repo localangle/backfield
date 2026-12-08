@@ -56,12 +56,9 @@ from backfield_db import (
     BackfieldProject,
     Stylebook,
     StylebookBundleJob,
-    StylebookCandidateAiReview,
-    StylebookCleanupAiReview,
     StylebookCleanupCheckRun,
 )
 from backfield_db.session import get_engine, null_pool_session
-from backfield_entities.catalog.candidate_ai_review import list_open_candidate_ids_for_review
 from backfield_entities.catalog.full_bundle import export_stylebook_bundle, import_stylebook_bundle
 from backfield_entities.ingest.semantic_indexing.reindex_contract import SemanticReindexScope
 from backfield_entities.processed_item_article_link import (
@@ -74,18 +71,8 @@ from backfield_entities.quality.check_runs import (
 )
 from backfield_entities.quality.finders._duplicate_labels import DEFAULT_FULL_SIMILARITY_THRESHOLD
 from backfield_entities.quality.finders.duplicate_locations import (
-    DEFAULT_FULL_SIMILARITY_THRESHOLD as LOCATION_FULL_THRESHOLD,
-)
-from backfield_entities.quality.finders.duplicate_locations import (
     DEFAULT_HEAD_SIMILARITY_THRESHOLD as LOCATION_HEAD_THRESHOLD,
 )
-from backfield_entities.quality.finders.duplicate_locations import (
-    duplicate_location_cluster_ids,
-)
-from backfield_entities.quality.finders.duplicate_organizations import (
-    duplicate_organization_cluster_ids,
-)
-from backfield_entities.quality.finders.duplicate_people import duplicate_person_cluster_ids
 from backfield_events import pop_recorded_events, record_run_terminal_event
 from backfield_events.delivery import find_due_delivery_ids
 from backfield_observability.celery_publish import register_publish_timestamp_hook
@@ -140,11 +127,6 @@ from worker.s3_ingestion_ledger import (
     mark_ledger_succeeded,
 )
 from worker.semantic_indexing.reindex import run_semantic_reindex_for_scope
-from worker.substrate.candidates.ai_review import run_candidate_ai_review
-from worker.substrate.cleanup.ai_review import (
-    load_cluster_members,
-    run_cleanup_review_clusters,
-)
 from worker.webhooks.delivery import deliver_webhook_delivery
 
 logger = logging.getLogger(__name__)
@@ -2185,137 +2167,6 @@ def reindex_semantic_documents(
         return run_semantic_reindex_for_scope(session, scope)
 
 
-def _fail_cleanup_ai_review(engine: Any, review_id: str, message: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        if str(review.status) == "cancelled":
-            return
-        review.status = "failed"
-        review.error_message = message[:10000]
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-def _duplicate_cluster_ids_for_check(
-    session: Session,
-    *,
-    check_id: str,
-    stylebook_id: int,
-) -> list[list[str]]:
-    if check_id == "duplicate-people":
-        return duplicate_person_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        )
-    if check_id == "duplicate-organizations":
-        return duplicate_organization_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        )
-    if check_id == "duplicate-locations":
-        return duplicate_location_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=LOCATION_FULL_THRESHOLD,
-            head_threshold=LOCATION_HEAD_THRESHOLD,
-        )
-    raise ValueError(f"Unsupported cleanup AI review check_id: {check_id}")
-
-
-@celery_app.task(name="worker.tasks.execute_cleanup_ai_review")
-def execute_cleanup_ai_review(review_id: str) -> None:
-    """Run LLM partition proposals for all duplicate clusters in a cleanup check."""
-    from worker.substrate.cleanup.cleanup_llm_auth import resolve_cleanup_llm_auth
-
-    engine = get_engine()
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        if review.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_ai_review(engine, review_id, "Stylebook not found")
-            return
-        check_id = str(review.check_id)
-        stylebook_id = int(review.stylebook_id)
-        organization_id = int(stylebook.organization_id)
-        try:
-            llm_auth = resolve_cleanup_llm_auth(
-                session,
-                organization_id=organization_id,
-                provider_model_id=review.provider_model_id,
-                ai_model_config_id=review.ai_model_config_id,
-            )
-        except ValueError as exc:
-            _fail_cleanup_ai_review(engine, review_id, str(exc))
-            return
-        model = llm_auth.model
-        model_config_id = llm_auth.model_config_id
-        api_key_overlay = dict(llm_auth.api_key_overlay)
-        try:
-            cluster_id_lists = _duplicate_cluster_ids_for_check(
-                session,
-                check_id=check_id,
-                stylebook_id=stylebook_id,
-            )
-        except ValueError as exc:
-            _fail_cleanup_ai_review(engine, review_id, str(exc))
-            return
-        review.status = "running"
-        review.cluster_count = len(cluster_id_lists)
-        review.processed_cluster_count = 0
-        review.proposal_count = 0
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-    cluster_payloads: list[list] = []
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_ai_review(engine, review_id, "Stylebook not found")
-            return
-        check_id = str(review.check_id)
-        stylebook_id = int(review.stylebook_id)
-        organization_id = int(stylebook.organization_id)
-        for member_ids in cluster_id_lists:
-            members = load_cluster_members(
-                session,
-                check_id=check_id,
-                stylebook_id=stylebook_id,
-                organization_id=organization_id,
-                member_ids=member_ids,
-            )
-            if len(members) >= 2:
-                cluster_payloads.append(members)
-        session.commit()
-
-    try:
-        run_cleanup_review_clusters(
-            engine,
-            review_id=review_id,
-            check_id=check_id,
-            stylebook_id=stylebook_id,
-            members_by_cluster=cluster_payloads,
-            model=model,
-            model_config_id=model_config_id,
-            api_key_overlay=api_key_overlay,
-        )
-    except Exception as exc:
-        logger.exception("execute_cleanup_ai_review failed")
-        _fail_cleanup_ai_review(engine, review_id, str(exc))
-
-
 def _fail_cleanup_check_run(engine: Any, run_id: str, message: str) -> None:
     with Session(engine) as session:
         run = session.get(StylebookCleanupCheckRun, run_id)
@@ -2431,85 +2282,3 @@ def execute_cleanup_check_run(run_id: str) -> None:
         logger.exception("execute_cleanup_check_run failed")
         _fail_cleanup_check_run(engine, run_id, str(exc))
 
-
-def _fail_candidate_ai_review(engine: Any, review_id: str, message: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None:
-            return
-        if str(review.status) == "cancelled":
-            return
-        review.status = "failed"
-        review.error_message = message[:10000]
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-@celery_app.task(name="worker.tasks.execute_candidate_ai_review")
-def execute_candidate_ai_review(review_id: str) -> None:
-    """Run LLM recommendations for open candidate queue rows."""
-    engine = get_engine()
-    entity_type: str = ""
-    stylebook_id = 0
-    project_id = 0
-    model = ""
-    model_config_id: str | None = None
-    candidate_ids: list[int] = []
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None:
-            return
-        if review.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_candidate_ai_review(engine, review_id, "Stylebook not found")
-            return
-        entity_type = str(review.entity_type).strip()
-        stylebook_id = int(review.stylebook_id)
-        project_id = int(review.project_id)
-        model = (review.provider_model_id or "").strip()
-        model_config_id = (review.ai_model_config_id or "").strip() or None
-        if not model and not model_config_id:
-            from backfield_ai.embeddings import EmbeddingConfigurationError
-            from backfield_ai.model_resolve import resolve_generative_default_provider_model
-
-            try:
-                model, model_config_id = resolve_generative_default_provider_model(
-                    session, project_id
-                )
-            except EmbeddingConfigurationError as exc:
-                _fail_candidate_ai_review(engine, review_id, str(exc))
-                return
-        try:
-            candidate_ids = list_open_candidate_ids_for_review(
-                session,
-                entity_type=entity_type,  # type: ignore[arg-type]
-                project_id=project_id,
-            )
-        except ValueError as exc:
-            _fail_candidate_ai_review(engine, review_id, str(exc))
-            return
-        review.status = "running"
-        review.candidate_count = len(candidate_ids)
-        review.processed_count = 0
-        review.recommendation_count = 0
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-    try:
-        run_candidate_ai_review(
-            engine,
-            review_id=review_id,
-            entity_type=entity_type,  # type: ignore[arg-type]
-            stylebook_id=stylebook_id,
-            project_id=project_id,
-            candidate_ids=candidate_ids,
-            model=model,
-            model_config_id=model_config_id,
-        )
-    except Exception as exc:
-        logger.exception("execute_candidate_ai_review failed")
-        _fail_candidate_ai_review(engine, review_id, str(exc))

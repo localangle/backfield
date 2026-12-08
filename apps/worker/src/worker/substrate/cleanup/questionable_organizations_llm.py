@@ -16,7 +16,7 @@ from backfield_entities.quality.finders._questionable_organization_evidence impo
 )
 from sqlmodel import Session
 
-from worker.substrate.cleanup.cleanup_llm_auth import overlay_catalog_auth
+from worker.substrate.review.llm_auth import overlay_catalog_auth
 
 
 @dataclass(frozen=True)

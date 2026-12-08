@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react"
+import { Fragment } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { useProjectCatalogScope } from "@/lib/catalogNavigation"
 import { useScopeBreadcrumbRoot } from "@/lib/breadcrumbs"
@@ -12,8 +12,6 @@ import type {
   CandidateQueuePageConfig,
   QueueCandidateBase,
 } from "@/lib/entityConfigs/candidateQueueTypes"
-import { CandidateAiReviewDialog } from "@/components/CandidateAiReviewDialog"
-import { useCandidateAiReviewPolling } from "@/hooks/useCandidateAiReviewPolling"
 import { CandidateQueueCreatedToast } from "@/components/CandidateQueueCreatedToast"
 import { CandidateQueueLinkedToast } from "@/components/CandidateQueueLinkedToast"
 import { CandidateQueueInlineNote } from "@/components/CandidateQueueInlineNote"
@@ -52,9 +50,7 @@ import Pagination from "@/components/Pagination"
 import { cn } from "@/lib/utils"
 import { candidateQueueNameKey } from "@/lib/candidateQueueSimilarity"
 import { updateCandidateProjectFilter } from "@/lib/candidateQueueState"
-import { isActiveReviewStatus } from "@/lib/cleanupAiReview"
 import {
-  canStartCandidateAiReview,
   candidateProjectFilterState,
   candidateProjectOptions,
 } from "@/lib/stylebook-api/stylebookCandidates"
@@ -91,7 +87,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
   const page = useCandidateQueuePage(config)
   const {
     projectSlug,
-    reviewProjectSlug,
     stylebookSlug,
     projects,
     projectsLoading,
@@ -118,8 +113,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
-    acceptingAiRecommendations,
-    hasQueueRecommendations,
     linkModalId,
     linkModalInitialCanonicalId,
     linkModalSearchQuery,
@@ -137,7 +130,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     handleDefer,
     handleClearRecommendation,
     linkCandidateToSuggestedCanonical,
-    acceptAiRecommendations,
     openCreateModal,
     closeCreateModal,
     submitCreateFromModal,
@@ -148,36 +140,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     refreshListQuiet,
   } = page
 
-  const aiReviewEnabled = Boolean(config.aiReviewEntityType && stylebookSlug && reviewProjectSlug)
-  const aiReviewProjectSelected = canStartCandidateAiReview(reviewProjectSlug)
-  const [aiReviewDialogOpen, setAiReviewDialogOpen] = useState(false)
-  const [stoppingAiReview, setStoppingAiReview] = useState(false)
-  const candidateAiReview = useCandidateAiReviewPolling({
-    stylebookSlug,
-    projectSlug: reviewProjectSlug,
-    entityType: config.aiReviewEntityType ?? "person",
-    enabled: aiReviewEnabled,
-    onReviewTerminal: () => void refreshListQuiet(),
-    onProgress: () => void refreshListQuiet(),
-  })
-  const aiReviewActive = Boolean(
-    candidateAiReview.review && isActiveReviewStatus(candidateAiReview.review.status),
-  )
-
-  async function handleAiReviewButtonClick() {
-    if (!aiReviewProjectSelected) return
-    if (aiReviewActive) {
-      setStoppingAiReview(true)
-      try {
-        await candidateAiReview.stopReview()
-      } finally {
-        setStoppingAiReview(false)
-      }
-      return
-    }
-    setAiReviewDialogOpen(true)
-  }
-
   const LinkModal = config.linkModal
   const projectFilterState = candidateProjectFilterState(projectSlug, projects)
   const projectOptions = candidateProjectOptions(projectSlug, projects)
@@ -187,7 +149,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
   const tableColgroup = resolveCandidateQueueColgroup(columnCount, config.tableLayout)
   const canonicalBasePath = `${catalogBasePath}/${config.entitySlug}/canonical`
   const rowActionsBusy =
-    acceptingAiRecommendations ||
     acceptingId !== null ||
     deferringId !== null ||
     linkingSuggestedId !== null ||
@@ -201,22 +162,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
         : cluster.displayName,
     )
     .join(", ")
-
-  const showAiQueueActions = status === "open"
-  const queueEmpty = !loading && listTotal === 0
-  const acceptRecommendationsDisabled =
-    queueEmpty ||
-    !hasQueueRecommendations ||
-    loading ||
-    rowActionsBusy ||
-    aiReviewActive
-  const reviewWithAiDisabled =
-    !aiReviewProjectSelected ||
-    queueEmpty ||
-    loading ||
-    rowActionsBusy ||
-    candidateAiReview.loading ||
-    stoppingAiReview
 
   return (
     <div className="container mx-auto p-6 space-y-6">
@@ -303,71 +248,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
               <CardTitle>Review queue</CardTitle>
               <CardDescription>{config.copy.reviewQueueDescription}</CardDescription>
             </div>
-            {showAiQueueActions ? (
-              <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0">
-                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                  {config.aiReviewEntityType ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant={aiReviewActive ? "destructive" : "outline"}
-                      title={
-                        aiReviewProjectSelected
-                          ? undefined
-                          : "Choose a project to review with AI"
-                      }
-                      disabled={!aiReviewActive && reviewWithAiDisabled}
-                      onClick={() => void handleAiReviewButtonClick()}
-                    >
-                      {stoppingAiReview ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                          Stopping…
-                        </>
-                      ) : aiReviewActive ? (
-                        "Stop"
-                      ) : (
-                        <>
-                          <Sparkles className="h-4 w-4 mr-2" />
-                          Review with AI
-                        </>
-                      )}
-                    </Button>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={acceptRecommendationsDisabled}
-                    onClick={() => void acceptAiRecommendations()}
-                  >
-                    {acceptingAiRecommendations ? (
-                      <>
-                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                        Accepting recommendations…
-                      </>
-                    ) : (
-                      "Accept recommendations"
-                    )}
-                  </Button>
-                </div>
-                {config.aiReviewEntityType && aiReviewActive ? (
-                  <p className="text-sm text-muted-foreground inline-flex items-center gap-2 sm:justify-end">
-                    <Loader2 className="h-4 w-4 animate-spin shrink-0" />
-                    Reviewing ({candidateAiReview.review?.processed_count ?? 0}/
-                    {candidateAiReview.review?.candidate_count ?? 0})…
-                  </p>
-                ) : null}
-                {config.aiReviewEntityType &&
-                candidateAiReview.review?.status === "cancelled" ? (
-                  <p className="text-sm text-muted-foreground sm:text-right">Review stopped</p>
-                ) : null}
-                {config.aiReviewEntityType && candidateAiReview.review?.status === "failed" ? (
-                  <p className="text-sm text-destructive sm:text-right">
-                    {candidateAiReview.review.error_message ?? "AI review failed"}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -876,17 +756,6 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
         includeType={config.copy.potentialLinks.includeType}
         includeAddress={config.copy.potentialLinks.includeAddress}
       />
-
-      {config.aiReviewEntityType ? (
-        <CandidateAiReviewDialog
-          open={aiReviewDialogOpen}
-          onOpenChange={setAiReviewDialogOpen}
-          stylebookSlug={stylebookSlug}
-          projectSlug={reviewProjectSlug}
-          entityType={config.aiReviewEntityType}
-          onReviewStarted={(reviewId) => void candidateAiReview.startTracking(reviewId)}
-        />
-      ) : null}
     </div>
   )
 }

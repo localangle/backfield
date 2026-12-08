@@ -8,9 +8,6 @@ from backfield_db import (
     Stylebook,
     StylebookActivity,
     StylebookBundleJob,
-    StylebookCandidateAiReview,
-    StylebookCleanupAiProposal,
-    StylebookCleanupAiReview,
     StylebookCleanupCheckResult,
     StylebookCleanupCheckRun,
     StylebookCleanupDismissal,
@@ -311,17 +308,11 @@ def _reset_substrate_links_for_stylebook_delete(
 def _clear_stylebook_fk_dependents(session: Session, *, stylebook_id: int) -> None:
     """Remove child rows whose FKs to ``stylebook`` are not ``ON DELETE CASCADE``.
 
-    Membership and slug redirects cascade in Postgres. Activity, bundle jobs, cleanup
-    workflow tables, and candidate AI reviews do not and must be cleared first.
+    Membership and slug redirects cascade in Postgres. Activity, bundle jobs, and
+    cleanup workflow tables do not and must be cleared first.
     """
     sid = int(stylebook_id)
-    # Child-before-parent: proposals → reviews; results → runs.
-    session.exec(
-        delete(StylebookCleanupAiProposal).where(StylebookCleanupAiProposal.stylebook_id == sid)
-    )
-    session.exec(
-        delete(StylebookCleanupAiReview).where(StylebookCleanupAiReview.stylebook_id == sid)
-    )
+    # Child-before-parent: results → runs.
     session.exec(
         delete(StylebookCleanupCheckResult).where(StylebookCleanupCheckResult.stylebook_id == sid)
     )
@@ -330,9 +321,6 @@ def _clear_stylebook_fk_dependents(session: Session, *, stylebook_id: int) -> No
     )
     session.exec(
         delete(StylebookCleanupDismissal).where(StylebookCleanupDismissal.stylebook_id == sid)
-    )
-    session.exec(
-        delete(StylebookCandidateAiReview).where(StylebookCandidateAiReview.stylebook_id == sid)
     )
     session.exec(delete(StylebookActivity).where(StylebookActivity.stylebook_id == sid))
     session.exec(

@@ -26,7 +26,6 @@ from backfield_db import (
     BackfieldWorkspace,
     BackfieldWorkspaceMembership,
     StylebookActivity,
-    StylebookCandidateAiReview,
     StylebookConnection,
     StylebookLocationMeta,
     StylebookOrganizationMeta,
@@ -315,9 +314,6 @@ def _clear_project_non_cascading_dependents(session: Session, *, project_id: int
         delete(BackfieldAiDefaultModelRole).where(BackfieldAiDefaultModelRole.project_id == pid)
     )
     session.exec(delete(StylebookActivity).where(StylebookActivity.project_id == pid))
-    session.exec(
-        delete(StylebookCandidateAiReview).where(StylebookCandidateAiReview.project_id == pid)
-    )
     session.exec(
         delete(SubstratePersonSemanticDocument).where(
             SubstratePersonSemanticDocument.project_id == pid

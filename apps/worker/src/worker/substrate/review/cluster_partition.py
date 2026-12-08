@@ -1,19 +1,14 @@
-"""Worker helpers for Stylebook cleanup AI review runs."""
+"""Duplicate-cluster member loading and partition model calls for the Stylebook review run."""
 
 from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
-from datetime import UTC, datetime
 from typing import Any
 
 from agate_utils.llm import call_llm
 from backfield_db import (
     BackfieldProject,
-    StylebookCleanupAiProposal,
-    StylebookCleanupAiReview,
     StylebookLocationCanonical,
     StylebookOrganizationCanonical,
     StylebookPersonCanonical,
@@ -27,11 +22,10 @@ from backfield_db import (
     SubstratePersonMention,
     SubstratePersonMentionOccurrence,
 )
-from backfield_entities.activity import EVENT_AI_REVIEW_COMPLETED, log_stylebook_activity_safe
-from backfield_entities.quality.cleanup_ai_review import (
+from backfield_entities.quality.cluster_partition import (
     MAX_MENTION_SAMPLES_IN_PROMPT,
-    CleanupAiProposalDraft,
     CleanupClusterMember,
+    ClusterProposalDraft,
     build_cluster_partition_prompt,
     build_proposals_from_partition,
     cluster_id_for_member_ids,
@@ -39,13 +33,11 @@ from backfield_entities.quality.cleanup_ai_review import (
 )
 from sqlmodel import Session, col, func, select
 
-from worker.substrate.ai_review_cancel import ai_review_status_is_cancelled, load_review_status
 from worker.substrate.canonical.llm_call_policy import (
     ADJUDICATION_LLM_MAX_RETRIES,
     ADJUDICATION_LLM_TIMEOUT_S,
 )
-from worker.substrate.canonical.parallel_llm import canonical_adjudication_max_concurrent
-from worker.substrate.cleanup.cleanup_llm_auth import (
+from worker.substrate.review.llm_auth import (
     call_llm_kwargs_from_overlay,
     is_llm_auth_error,
 )
@@ -462,7 +454,7 @@ def run_cluster_partition_llm(
         )
         data = json.loads(raw)
     except json.JSONDecodeError:
-        logger.warning("cleanup AI review LLM returned non-JSON for model=%s", model)
+        logger.warning("review run partition LLM returned non-JSON for model=%s", model)
         return None
     if not isinstance(data, dict):
         return None
@@ -476,7 +468,7 @@ def propose_for_cluster(
     model: str,
     model_config_id: str | None,
     api_key_overlay: dict[str, str],
-) -> list[CleanupAiProposalDraft]:
+) -> list[ClusterProposalDraft]:
     if len(members) < 2:
         return []
     cluster_id = cluster_id_for_member_ids([member.id for member in members])
@@ -492,7 +484,7 @@ def propose_for_cluster(
         if is_llm_auth_error(exc):
             raise
         logger.exception(
-            "cleanup AI review cluster LLM failed check_id=%s cluster_id=%s",
+            "review run cluster LLM failed check_id=%s cluster_id=%s",
             check_id,
             cluster_id,
         )
@@ -507,164 +499,3 @@ def propose_for_cluster(
         members=members,
         groups=groups,
     )
-
-
-def proposal_draft_to_row(
-    *,
-    review_id: str,
-    stylebook_id: int,
-    check_id: str,
-    draft: CleanupAiProposalDraft,
-) -> StylebookCleanupAiProposal:
-    return StylebookCleanupAiProposal(
-        review_id=review_id,
-        stylebook_id=stylebook_id,
-        check_id=check_id,
-        cluster_id=draft.cluster_id,
-        action=draft.action,
-        target_canonical_id=draft.target_canonical_id,
-        member_ids_json=list(draft.member_ids),
-        confidence=float(draft.confidence),
-        rationale=draft.rationale,
-        status="pending",
-    )
-
-
-def _cleanup_ai_review_is_cancelled(engine: Any, review_id: str) -> bool:
-    status = load_review_status(engine, model=StylebookCleanupAiReview, review_id=review_id)
-    return ai_review_status_is_cancelled(status)
-
-
-def _persist_cluster_proposals(
-    engine: Any,
-    *,
-    review_id: str,
-    stylebook_id: int,
-    check_id: str,
-    drafts: list[CleanupAiProposalDraft],
-    processed_cluster_count: int,
-    proposal_count: int,
-) -> None:
-    if _cleanup_ai_review_is_cancelled(engine, review_id):
-        return
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None or ai_review_status_is_cancelled(str(review.status)):
-            return
-        for draft in drafts:
-            session.add(
-                proposal_draft_to_row(
-                    review_id=review_id,
-                    stylebook_id=stylebook_id,
-                    check_id=check_id,
-                    draft=draft,
-                )
-            )
-        review.processed_cluster_count = processed_cluster_count
-        review.proposal_count = proposal_count
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-def _mark_cleanup_review_succeeded(engine: Any, *, review_id: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None or ai_review_status_is_cancelled(str(review.status)):
-            return
-        review.status = "succeeded"
-        review.updated_at = datetime.now(UTC)
-        log_stylebook_activity_safe(
-            session,
-            stylebook_id=int(review.stylebook_id),
-            actor_type="system",
-            source="cleanup_ai",
-            event_type=EVENT_AI_REVIEW_COMPLETED,
-            entity_type="check",
-            entity_id=str(review.check_id),
-            payload_json={
-                "review_id": str(review.id),
-                "cluster_count": int(review.cluster_count),
-                "processed_cluster_count": int(review.processed_cluster_count),
-                "proposal_count": int(review.proposal_count),
-                "status": "succeeded",
-            },
-        )
-        session.add(review)
-        session.commit()
-
-
-def run_cleanup_review_clusters(
-    engine: Any,
-    *,
-    review_id: str,
-    check_id: str,
-    stylebook_id: int,
-    members_by_cluster: list[list[CleanupClusterMember]],
-    model: str,
-    model_config_id: str | None,
-    api_key_overlay: dict[str, str],
-) -> None:
-    """Run cluster LLM calls in parallel and persist progress after each cluster finishes."""
-    if _cleanup_ai_review_is_cancelled(engine, review_id):
-        return
-    if not members_by_cluster:
-        _mark_cleanup_review_succeeded(engine, review_id=review_id)
-        return
-
-    max_workers = canonical_adjudication_max_concurrent()
-    processed_cluster_count = 0
-    proposal_count = 0
-
-    def _task(members: list[CleanupClusterMember]) -> list[CleanupAiProposalDraft]:
-        if _cleanup_ai_review_is_cancelled(engine, review_id):
-            return []
-        return propose_for_cluster(
-            check_id=check_id,
-            members=members,
-            model=model,
-            model_config_id=model_config_id,
-            api_key_overlay=api_key_overlay,
-        )
-
-    if max_workers <= 1 or len(members_by_cluster) <= 1:
-        for members in members_by_cluster:
-            if _cleanup_ai_review_is_cancelled(engine, review_id):
-                return
-            drafts = _task(members)
-            processed_cluster_count += 1
-            proposal_count += len(drafts)
-            _persist_cluster_proposals(
-                engine,
-                review_id=review_id,
-                stylebook_id=stylebook_id,
-                check_id=check_id,
-                drafts=drafts,
-                processed_cluster_count=processed_cluster_count,
-                proposal_count=proposal_count,
-            )
-    else:
-        workers = min(max_workers, len(members_by_cluster))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            future_to_members = {
-                pool.submit(copy_context().run, _task, members): members
-                for members in members_by_cluster
-            }
-            for future in as_completed(future_to_members):
-                if _cleanup_ai_review_is_cancelled(engine, review_id):
-                    break
-                drafts = future.result()
-                processed_cluster_count += 1
-                proposal_count += len(drafts)
-                _persist_cluster_proposals(
-                    engine,
-                    review_id=review_id,
-                    stylebook_id=stylebook_id,
-                    check_id=check_id,
-                    drafts=drafts,
-                    processed_cluster_count=processed_cluster_count,
-                    proposal_count=proposal_count,
-                )
-
-    if not _cleanup_ai_review_is_cancelled(engine, review_id):
-        _mark_cleanup_review_succeeded(engine, review_id=review_id)

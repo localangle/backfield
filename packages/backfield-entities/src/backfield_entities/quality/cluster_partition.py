@@ -1,4 +1,4 @@
-"""AI-assisted duplicate-cluster cleanup review (prompt + proposal construction)."""
+"""Duplicate-cluster partition prompt and merge / keep-separate proposal construction."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ class CleanupClusterMember:
 
 
 @dataclass(frozen=True)
-class CleanupAiProposalDraft:
+class ClusterProposalDraft:
     cluster_id: str
     action: CleanupAiAction
     target_canonical_id: str | None
@@ -275,11 +275,11 @@ def build_proposals_from_partition(
     cluster_id: str,
     members: list[CleanupClusterMember],
     groups: list[CleanupClusterPartitionGroup],
-) -> list[CleanupAiProposalDraft]:
+) -> list[ClusterProposalDraft]:
     if len(groups) <= 0:
         return []
     by_id = _member_by_id(members)
-    proposals: list[CleanupAiProposalDraft] = []
+    proposals: list[ClusterProposalDraft] = []
 
     for group in groups:
         group_members = [by_id[member_id] for member_id in group.member_ids if member_id in by_id]
@@ -292,7 +292,7 @@ def build_proposals_from_partition(
             ):
                 continue
             proposals.append(
-                CleanupAiProposalDraft(
+                ClusterProposalDraft(
                     cluster_id=cluster_id,
                     action="merge",
                     target_canonical_id=keeper_id,
@@ -309,7 +309,7 @@ def build_proposals_from_partition(
                     for right_id in right_group.member_ids:
                         pair = tuple(sorted((left_id, right_id)))
                         proposals.append(
-                            CleanupAiProposalDraft(
+                            ClusterProposalDraft(
                                 cluster_id=cluster_id,
                                 action="keep_separate",
                                 target_canonical_id=None,

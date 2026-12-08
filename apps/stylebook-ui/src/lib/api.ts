@@ -112,32 +112,7 @@ export {
   type MergeCleanupLocationCanonicalResponse,
   type CleanupClusterCanonical,
   type DuplicateCluster,
-  type CleanupAiModel,
-  type CleanupAiModelsResponse,
-  type CleanupAiReview,
-  type CleanupAiProposal,
-  type CleanupAiProposalAction,
-  type CleanupAiProposalsResponse,
-  type CleanupAiProposalActionResponse,
-  listCleanupAiModels,
-  startCleanupAiReview,
-  getCleanupAiReview,
-  getLatestCleanupAiReview,
-  cancelCleanupAiReview,
-  listCleanupAiProposals,
-  acceptCleanupAiProposal,
-  rejectCleanupAiProposal,
 } from "@/lib/stylebook-api/cleanup"
-export {
-  type CandidateAiModel,
-  type CandidateAiReview,
-  type CandidateAiReviewEntityType,
-  listCandidateAiModels,
-  startCandidateAiReview,
-  getCandidateAiReview,
-  getLatestCandidateAiReview,
-  cancelCandidateAiReview,
-} from "@/lib/stylebook-api/candidateAiReview"
 
 export {
   type AnalyzeCsvResponse,

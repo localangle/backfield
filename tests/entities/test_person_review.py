@@ -11,7 +11,7 @@ from backfield_db import (
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_WAIVED
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision
 from backfield_entities.entities.person.persist import (
-    apply_candidate_ai_review_recommendation,
+    apply_candidate_review_recommendation,
     apply_canonical_persist_plan,
 )
 from backfield_entities.entities.person.policy import decide_person_canonical_persist_plan
@@ -275,7 +275,7 @@ def test_policy_non_person_ai_review_recommends_defer() -> None:
 
             plan = decide_person_canonical_persist_plan(session, stylebook_id=sb_id, person=person)
             assert plan.decision == CanonicalPersistDecision.DEFER
-            apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+            apply_candidate_review_recommendation(session, person=person, plan=plan)
             session.commit()
             session.refresh(person)
             raw = person.canonical_review_reasons_json
@@ -339,7 +339,7 @@ def test_policy_pseudonym_defers_with_defer_suggestion() -> None:
             isinstance(r, dict) and r.get("code") == REASON_PSEUDONYM
             for r in plan.resolution_reasons
         )
-        apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+        apply_candidate_review_recommendation(session, person=person, plan=plan)
         session.commit()
         session.refresh(person)
         raw = person.canonical_review_reasons_json
@@ -374,7 +374,7 @@ def test_policy_flag_review_runs_recall_and_ai_review_suggests_create() -> None:
             for r in plan.resolution_reasons
         )
 
-        apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+        apply_candidate_review_recommendation(session, person=person, plan=plan)
         session.commit()
         session.refresh(person)
         raw = person.canonical_review_reasons_json
@@ -405,7 +405,7 @@ def test_policy_first_name_only_defers_with_defer_suggestion() -> None:
 
         plan = decide_person_canonical_persist_plan(session, stylebook_id=sb_id, person=person)
         assert plan.decision == CanonicalPersistDecision.DEFER
-        apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+        apply_candidate_review_recommendation(session, person=person, plan=plan)
         session.commit()
         session.refresh(person)
         raw = person.canonical_review_reasons_json
@@ -471,7 +471,7 @@ def test_child_ai_review_recommends_defer() -> None:
         session.commit()
         session.refresh(person)
         plan = decide_person_canonical_persist_plan(session, stylebook_id=sb_id, person=person)
-        apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+        apply_candidate_review_recommendation(session, person=person, plan=plan)
         session.commit()
         session.refresh(person)
         raw = person.canonical_review_reasons_json

@@ -1,18 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { Breadcrumbs } from "@/components/Breadcrumbs"
-import { CleanupAiReviewDialog } from "@/components/CleanupAiReviewDialog"
 import { DuplicateClusterList } from "@/components/DuplicateClusterList"
 import { StylebookHomeTabs } from "@/components/StylebookHomeTabs"
 import Pagination from "@/components/Pagination"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAppMessage } from "@/components/AppMessageProvider"
-import { Loader2, Sparkles } from "lucide-react"
+import { Loader2 } from "lucide-react"
 import { useProjectCatalogScope } from "@/lib/catalogNavigation"
 import { useScopeBreadcrumbRoot } from "@/lib/breadcrumbs"
-import { CLEANUP_AI_HIGH_CONFIDENCE_THRESHOLD, isActiveReviewStatus } from "@/lib/cleanupAiReview"
-import { useCleanupAiReviewPolling } from "@/hooks/useCleanupAiReviewPolling"
 import {
   cleanupCheckConfigById,
   cleanupEntityDetailPath,
@@ -24,7 +21,6 @@ import {
   applyDeleteEmptyToClusterResults,
   applyDismissCanonicalToListResults,
   applyDismissClusterToResults,
-  applyKeepSeparateProposalToClusterResults,
   applyMergeToClusterResults,
   assignStableClusterIds,
   pairKeyForIds,
@@ -42,9 +38,6 @@ import {
   mergeCleanupLocationCanonical,
   mergeCleanupOrganizationCanonical,
   mergeCleanupPersonCanonical,
-  acceptCleanupAiProposal,
-  rejectCleanupAiProposal,
-  type CleanupAiProposal,
   type CleanupCheckRunStatus,
   type CleanupLocationIssue,
   type CleanupMismatchIssue,
@@ -135,39 +128,11 @@ export default function CleanupCheck() {
   const clusterStableIdByMemberRef = useRef<Map<string, string>>(new Map())
   const nextClusterStableIdRef = useRef(0)
   const dismissedCleanupPairsRef = useRef<Set<string>>(new Set())
-  const [aiDialogOpen, setAiDialogOpen] = useState(false)
-  const [stoppingAiReview, setStoppingAiReview] = useState(false)
   const [questionableBulkAction, setQuestionableBulkAction] = useState<
     "keep-all" | "delete-all" | null
   >(null)
   const questionableBulkActionRef = useRef<"keep-all" | "delete-all" | null>(null)
   const isClusterCheck = config?.kind === "cluster"
-
-  const {
-    review: aiReview,
-    proposals: aiProposals,
-    startTracking: startAiReviewTracking,
-    stopReview: stopAiReview,
-    removeProposal: removeAiProposal,
-  } = useCleanupAiReviewPolling({
-    stylebookSlug,
-    checkId: config?.id ?? "",
-    enabled: Boolean(stylebookSlug && isClusterCheck),
-  })
-  const aiReviewActive = Boolean(aiReview && isActiveReviewStatus(aiReview.status))
-
-  async function handleAiReviewButtonClick() {
-    if (aiReviewActive) {
-      setStoppingAiReview(true)
-      try {
-        await stopAiReview()
-      } finally {
-        setStoppingAiReview(false)
-      }
-      return
-    }
-    setAiDialogOpen(true)
-  }
 
   const entityType = config?.entityType ?? "location"
   const linkedRecordLabel = cleanupLinkedRecordLabel(entityType)
@@ -577,125 +542,6 @@ export default function CleanupCheck() {
     }
   }, [stylebookSlug, config, loadAllQuestionableCanonicals, showError, refreshHubCheckCount])
 
-  const applyAcceptedMergeProposal = useCallback(
-    (proposal: CleanupAiProposal) => {
-      const targetCanonicalId = proposal.target_canonical_id
-      if (proposal.action !== "merge" || !targetCanonicalId) return
-      setClusterResults((prev) => {
-        if (!prev) return prev
-        let next = prev
-        for (const memberId of proposal.member_ids) {
-          if (memberId === targetCanonicalId) continue
-          next = applyMergeToClusterResults(next, memberId, targetCanonicalId, 0)
-        }
-        return next
-      })
-    },
-    [],
-  )
-
-  const applyAcceptedKeepSeparateProposal = useCallback((proposal: CleanupAiProposal) => {
-    if (proposal.action !== "keep_separate") return
-    setClusterResults((prev) =>
-      prev
-        ? applyKeepSeparateProposalToClusterResults(
-            prev,
-            proposal,
-            dismissedCleanupPairsRef.current,
-          )
-        : prev,
-    )
-  }, [])
-
-  const handleAcceptAiProposal = useCallback(
-    async (proposal: CleanupAiProposal) => {
-      if (!stylebookSlug) return
-      try {
-        const result = await acceptCleanupAiProposal({
-          stylebookSlug,
-          proposalId: proposal.id,
-        })
-        if (result.status === "applied") {
-          if (proposal.action === "merge") {
-            applyAcceptedMergeProposal(proposal)
-          } else if (proposal.action === "keep_separate") {
-            applyAcceptedKeepSeparateProposal(proposal)
-          }
-          void refreshHubCheckCount()
-        }
-        removeAiProposal(proposal.id)
-      } catch (error) {
-        showError(error instanceof Error ? error.message : "Failed to accept AI suggestion")
-      }
-    },
-    [
-      stylebookSlug,
-      showError,
-      applyAcceptedMergeProposal,
-      applyAcceptedKeepSeparateProposal,
-      removeAiProposal,
-      refreshHubCheckCount,
-    ],
-  )
-
-  const handleRejectAiProposal = useCallback(
-    async (proposal: CleanupAiProposal) => {
-      if (!stylebookSlug) return
-      try {
-        await rejectCleanupAiProposal({ stylebookSlug, proposalId: proposal.id })
-        removeAiProposal(proposal.id)
-      } catch (error) {
-        showError(error instanceof Error ? error.message : "Failed to reject AI suggestion")
-      }
-    },
-    [stylebookSlug, showError, removeAiProposal],
-  )
-
-  const highConfidenceProposals = useMemo(
-    () =>
-      aiProposals.filter(
-        (proposal) => proposal.confidence >= CLEANUP_AI_HIGH_CONFIDENCE_THRESHOLD,
-      ),
-    [aiProposals],
-  )
-
-  const handleAcceptAllHighConfidence = useCallback(async () => {
-    if (!stylebookSlug || highConfidenceProposals.length === 0) return
-    for (const proposal of highConfidenceProposals) {
-      try {
-        const result = await acceptCleanupAiProposal({
-          stylebookSlug,
-          proposalId: proposal.id,
-        })
-        if (result.status === "applied") {
-          if (proposal.action === "merge") {
-            applyAcceptedMergeProposal(proposal)
-          } else if (proposal.action === "keep_separate") {
-            applyAcceptedKeepSeparateProposal(proposal)
-          }
-        }
-        removeAiProposal(proposal.id)
-      } catch {
-        // Continue with remaining proposals.
-      }
-    }
-    void refreshHubCheckCount()
-  }, [
-    stylebookSlug,
-    highConfidenceProposals,
-    applyAcceptedMergeProposal,
-    applyAcceptedKeepSeparateProposal,
-    removeAiProposal,
-    refreshHubCheckCount,
-  ])
-
-  const handleReviewStarted = useCallback(
-    (reviewId: string) => {
-      void startAiReviewTracking(reviewId)
-    },
-    [startAiReviewTracking],
-  )
-
   const pagination = useMemo(() => {
     if (clusterResults) {
       return {
@@ -729,12 +575,6 @@ export default function CleanupCheck() {
     }
     void loadResults()
   }, [clusterResults, listResults, loadResults])
-
-  const showAiReviewControls =
-    canEdit &&
-    isClusterCheck &&
-    checkRunStatus === "succeeded" &&
-    (loading || pagination.total > 0 || aiReviewActive)
 
   const needsRun =
     checkRunStatus === "never_run" ||
@@ -792,61 +632,6 @@ export default function CleanupCheck() {
 
       <StylebookHomeTabs />
 
-      {showAiReviewControls ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={aiReviewActive ? "destructive" : "outline"}
-            disabled={stoppingAiReview}
-            onClick={() => void handleAiReviewButtonClick()}
-          >
-            {stoppingAiReview ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                Stopping…
-              </>
-            ) : aiReviewActive ? (
-              "Stop"
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4 mr-2" />
-                Review with AI
-              </>
-            )}
-          </Button>
-          {aiReviewActive ? (
-            <span className="text-sm text-muted-foreground inline-flex items-center gap-2">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Reviewing clusters ({aiReview?.processed_cluster_count ?? 0}/
-              {aiReview?.cluster_count ?? 0})…
-            </span>
-          ) : null}
-          {aiReview?.status === "cancelled" ? (
-            <span className="text-sm text-muted-foreground">Review stopped</span>
-          ) : null}
-          {aiReview?.status === "failed" ? (
-            <span className="text-sm text-destructive">
-              AI review failed{aiReview.error_message ? `: ${aiReview.error_message}` : "."}
-            </span>
-          ) : null}
-          {highConfidenceProposals.length > 0 ? (
-            <Button type="button" size="sm" onClick={() => void handleAcceptAllHighConfidence()}>
-              Accept all high-confidence ({highConfidenceProposals.length})
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {showAiReviewControls ? (
-        <CleanupAiReviewDialog
-          open={aiDialogOpen}
-          onOpenChange={setAiDialogOpen}
-          stylebookSlug={stylebookSlug}
-          checkId={config.id}
-          onReviewStarted={handleReviewStarted}
-        />
-      ) : null}
-
       {isClusterCheck ? (
         <div className="max-w-md">
           <Input
@@ -884,12 +669,9 @@ export default function CleanupCheck() {
           detailHref={detailHref}
           linkedRecordLabel={linkedRecordLabel}
           canEdit={canEdit}
-          aiProposals={aiProposals}
           onMerge={canEdit ? handleMerge : undefined}
           onDeleteEmpty={canEdit ? handleDeleteEmpty : undefined}
           onDismissCluster={canEdit ? handleDismissCluster : undefined}
-          onAcceptAiProposal={canEdit ? handleAcceptAiProposal : undefined}
-          onRejectAiProposal={canEdit ? handleRejectAiProposal : undefined}
         />
       ) : config.id === "missing-geometry-locations" ? (
         <GeographyIssuesList

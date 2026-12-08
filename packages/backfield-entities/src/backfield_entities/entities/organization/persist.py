@@ -464,10 +464,10 @@ def apply_canonical_persist_plan_review_only(
     session.add(organization)
 
 
-CANDIDATE_AI_REVIEW_SOURCE = "candidate_ai_review"
+CANDIDATE_REVIEW_SOURCE = "review_run"
 
 
-def apply_candidate_ai_review_recommendation(
+def apply_candidate_review_recommendation(
     session: Session,
     *,
     organization: SubstrateOrganization,
@@ -495,7 +495,7 @@ def apply_candidate_ai_review_recommendation(
     has_suggestion = False
     if extra is not None:
         suggestion = dict(extra)
-        suggestion["source"] = CANDIDATE_AI_REVIEW_SOURCE
+        suggestion["source"] = CANDIDATE_REVIEW_SOURCE
         reasons.append(suggestion)
         has_suggestion = True
     organization.canonical_review_reasons_json = reasons

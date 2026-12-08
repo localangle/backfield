@@ -1,17 +1,12 @@
-"""Worker helpers for Stylebook candidate queue AI review runs."""
+"""Candidate recommendations for the Stylebook review run (re-plan plus model adjudication)."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import copy_context
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from typing import Any, Literal
 
 from backfield_db import (
-    StylebookCandidateAiReview,
     SubstrateArticle,
     SubstrateLocation,
     SubstrateOrganization,
@@ -19,19 +14,17 @@ from backfield_db import (
     SubstratePersonMention,
     SubstratePersonMentionOccurrence,
 )
-from backfield_entities.activity import EVENT_AI_REVIEW_COMPLETED, log_stylebook_activity_safe
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
 from backfield_entities.canonical.plan_types import CanonicalPersistPlan
-from backfield_entities.catalog.candidate_ai_review import list_open_candidate_ids_for_review
 from backfield_entities.entities.location.persist import (
-    apply_candidate_ai_review_recommendation as apply_location_candidate_ai_review,
+    apply_candidate_review_recommendation as apply_location_candidate_review,
 )
 from backfield_entities.entities.location.policy import (
     decide_location_canonical_persist_plan,
     plan_requires_llm_canonical_adjudication,
 )
 from backfield_entities.entities.organization.persist import (
-    apply_candidate_ai_review_recommendation as apply_organization_candidate_ai_review,
+    apply_candidate_review_recommendation as apply_organization_candidate_review,
 )
 from backfield_entities.entities.organization.policy import (
     decide_organization_canonical_persist_plan,
@@ -42,13 +35,13 @@ from backfield_entities.entities.organization.review import (
     parse_organization_boundary_from_review_reasons,
     plan_with_boundary_defer_override,
 )
-from backfield_entities.entities.person.persist import apply_candidate_ai_review_recommendation
+from backfield_entities.entities.person.persist import apply_candidate_review_recommendation
 from backfield_entities.entities.person.policy import (
     decide_person_canonical_persist_plan,
     plan_requires_llm_person_canonical_adjudication,
 )
 from sqlmodel import Session, col, select
-from worker.substrate.ai_review_cancel import ai_review_status_is_cancelled, load_review_status
+
 from worker.substrate.canonical.adjudication import (
     LocationAdjudicationPrepared,
     prepare_location_adjudication,
@@ -56,7 +49,6 @@ from worker.substrate.canonical.adjudication import (
     run_location_adjudication_llm,
 )
 from worker.substrate.canonical.parallel_llm import (
-    candidate_ai_review_max_concurrent,
     commit_session_before_session_free_llm,
 )
 from worker.substrate.entities.organization.adjudication import (
@@ -93,54 +85,6 @@ class _OrganizationReviewPlan:
 class _LocationReviewPlan:
     plan: CanonicalPersistPlan
     adjudication_prep: LocationAdjudicationPrepared | None
-
-
-def _fail_candidate_ai_review(engine: Any, review_id: str, message: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None or ai_review_status_is_cancelled(str(review.status)):
-            return
-        review.status = "failed"
-        review.error_message = message[:10000]
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-def _candidate_ai_review_is_cancelled(engine: Any, review_id: str) -> bool:
-    from backfield_db import StylebookCandidateAiReview as ReviewModel
-
-    status = load_review_status(engine, model=ReviewModel, review_id=review_id)
-    return ai_review_status_is_cancelled(status)
-
-
-def _mark_candidate_ai_review_succeeded(engine: Any, review_id: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None or ai_review_status_is_cancelled(str(review.status)):
-            return
-        review.status = "succeeded"
-        review.updated_at = datetime.now(UTC)
-        log_stylebook_activity_safe(
-            session,
-            stylebook_id=int(review.stylebook_id),
-            project_id=int(review.project_id),
-            actor_type="system",
-            source="candidate_ai",
-            event_type=EVENT_AI_REVIEW_COMPLETED,
-            entity_type="check",
-            entity_id=str(review.entity_type),
-            payload_json={
-                "review_id": str(review.id),
-                "entity_type": str(review.entity_type),
-                "candidate_count": int(review.candidate_count),
-                "processed_count": int(review.processed_count),
-                "recommendation_count": int(review.recommendation_count),
-                "status": "succeeded",
-            },
-        )
-        session.add(review)
-        session.commit()
 
 
 def _article_context_for_person(
@@ -282,7 +226,7 @@ def _apply_person_candidate_review(
                 session=session,
                 stylebook_id=stylebook_id,
             )
-        has_rec = apply_candidate_ai_review_recommendation(session, person=person, plan=plan)
+        has_rec = apply_candidate_review_recommendation(session, person=person, plan=plan)
         session.commit()
         return has_rec
 
@@ -388,7 +332,7 @@ def _apply_organization_candidate_review(
                 session=session,
                 stylebook_id=stylebook_id,
             )
-        has_rec = apply_organization_candidate_ai_review(
+        has_rec = apply_organization_candidate_review(
             session, organization=organization, plan=plan
         )
         session.commit()
@@ -496,7 +440,7 @@ def _apply_location_candidate_review(
                 session=session,
                 stylebook_id=stylebook_id,
             )
-        has_rec = apply_location_candidate_ai_review(session, location=location, plan=plan)
+        has_rec = apply_location_candidate_review(session, location=location, plan=plan)
         session.commit()
         return has_rec
 
@@ -529,136 +473,42 @@ def _process_location_candidate_review(
     )
 
 
-def _persist_review_progress(
+def refresh_candidate_recommendation(
     engine: Any,
     *,
-    review_id: str,
-    processed_count: int,
-    recommendation_count: int,
-) -> None:
-    if _candidate_ai_review_is_cancelled(engine, review_id):
-        return
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None or ai_review_status_is_cancelled(str(review.status)):
-            return
-        review.processed_count = processed_count
-        review.recommendation_count = recommendation_count
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-def run_candidate_ai_review(
-    engine: Any,
-    *,
-    review_id: str,
     entity_type: CandidateEntityType,
     stylebook_id: int,
     project_id: int,
-    candidate_ids: list[int],
+    candidate_id: int,
     model: str,
     model_config_id: str | None,
-) -> None:
-    if _candidate_ai_review_is_cancelled(engine, review_id):
-        return
-    if not candidate_ids:
-        _mark_candidate_ai_review_succeeded(engine, review_id)
-        return
-
-    processors: dict[CandidateEntityType, Callable[[int], tuple[int, bool]]] = {
-        "person": lambda cid: (
-            cid,
-            _process_person_candidate_review(
-                engine,
-                stylebook_id=stylebook_id,
-                project_id=project_id,
-                person_id=cid,
-                model=model,
-                model_config_id=model_config_id,
-            ),
-        ),
-        "organization": lambda cid: (
-            cid,
-            _process_organization_candidate_review(
-                engine,
-                stylebook_id=stylebook_id,
-                project_id=project_id,
-                organization_id=cid,
-                model=model,
-                model_config_id=model_config_id,
-            ),
-        ),
-        "location": lambda cid: (
-            cid,
-            _process_location_candidate_review(
-                engine,
-                stylebook_id=stylebook_id,
-                project_id=project_id,
-                location_id=cid,
-                model=model,
-                model_config_id=model_config_id,
-            ),
-        ),
-    }
-    run_one = processors.get(entity_type)
-    if run_one is None:
-        raise ValueError(f"Unsupported candidate AI review entity_type: {entity_type}")
-
-    def _run_one_safe(candidate_id: int) -> tuple[int, bool]:
-        if _candidate_ai_review_is_cancelled(engine, review_id):
-            return candidate_id, False
-        try:
-            return run_one(candidate_id)
-        except Exception:
-            logger.exception(
-                "candidate AI review failed for %s id=%s",
-                entity_type,
-                candidate_id,
-            )
-            return candidate_id, False
-
-    max_workers = candidate_ai_review_max_concurrent()
-    recommendation_count = 0
-    processed_count = 0
-
-    if max_workers <= 1 or len(candidate_ids) <= 1:
-        for candidate_id in candidate_ids:
-            if _candidate_ai_review_is_cancelled(engine, review_id):
-                return
-            _cid, has_rec = _run_one_safe(candidate_id)
-            processed_count += 1
-            if has_rec:
-                recommendation_count += 1
-            _persist_review_progress(
-                engine,
-                review_id=review_id,
-                processed_count=processed_count,
-                recommendation_count=recommendation_count,
-            )
-    else:
-        workers = min(max_workers, len(candidate_ids))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            future_to_id = {
-                pool.submit(copy_context().run, _run_one_safe, candidate_id): candidate_id
-                for candidate_id in candidate_ids
-            }
-            for future in as_completed(future_to_id):
-                if _candidate_ai_review_is_cancelled(engine, review_id):
-                    break
-                _cid, has_rec = future.result()
-                processed_count += 1
-                if has_rec:
-                    recommendation_count += 1
-                _persist_review_progress(
-                    engine,
-                    review_id=review_id,
-                    processed_count=processed_count,
-                    recommendation_count=recommendation_count,
-                )
-
-    if not _candidate_ai_review_is_cancelled(engine, review_id):
-        _mark_candidate_ai_review_succeeded(engine, review_id)
-
-
-__all__ = ["list_open_candidate_ids_for_review", "run_candidate_ai_review"]
+) -> bool:
+    """Re-plan one pending candidate and write its recommendation; True when one was written."""
+    if entity_type == "person":
+        return _process_person_candidate_review(
+            engine,
+            stylebook_id=stylebook_id,
+            project_id=project_id,
+            person_id=candidate_id,
+            model=model,
+            model_config_id=model_config_id,
+        )
+    if entity_type == "organization":
+        return _process_organization_candidate_review(
+            engine,
+            stylebook_id=stylebook_id,
+            project_id=project_id,
+            organization_id=candidate_id,
+            model=model,
+            model_config_id=model_config_id,
+        )
+    if entity_type == "location":
+        return _process_location_candidate_review(
+            engine,
+            stylebook_id=stylebook_id,
+            project_id=project_id,
+            location_id=candidate_id,
+            model=model,
+            model_config_id=model_config_id,
+        )
+    raise ValueError(f"Unsupported candidate entity_type: {entity_type}")
