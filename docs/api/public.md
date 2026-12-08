@@ -270,13 +270,15 @@ Routes under `/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cle
 and are deliberately left out of `/public/v1/openapi.json` and `public.openapi.json` until they
 graduate. The API Playground lists their read operations under a separate **Cleanup (preview)**
 group, loaded from `GET /public/v1/cleanup/openapi.json` (no key needed; it is the schema only).
-Operations that change data (opening and closing runs, merges) are not shown in the Playground. The
+Operations that change data (opening and closing runs, applying changes, starting reviews, and
+writing recommendations) are not shown in the Playground. The
 Stylebook is
 always named in the path and must belong to the key's organization. The app's own `/openapi.json`
 lists them. The design is tracked in the Stylebook cleanup API plan under `docs/plan/`.
 
-The read routes (export, evidence, compare, checks, candidates, dismissals, integrity, capabilities)
-and the first apply route (merges, with runs and an action ledger) are built. See [`cleanup.md`](cleanup.md) for the route list,
+The read routes (export, evidence, compare, checks, candidates, dismissals, integrity, capabilities),
+the apply routes (with runs and an action ledger), Stylebook reviews, and recommendation write-back
+are built. See [`cleanup.md`](cleanup.md) for the route list,
 conventions, and the keyed contract.
 
 ## Related documentation

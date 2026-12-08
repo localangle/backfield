@@ -185,6 +185,20 @@ Generate a local Fernet key with:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
+## A Stylebook review will not start or stays queued
+
+- "No organization default generative model" or "No AI credentials" (`422`): the review uses the
+  organization's default generative model and organization AI credentials. Set both in
+  organization AI settings.
+- "A review is already running" (`409`, `review_running`): each Stylebook runs one review at a time.
+  Wait for it or use **Stop review**.
+- The review stays queued: check that the worker is up and consumes the same `CELERY_QUEUE` as the
+  APIs. A review task redelivered after a worker restart resumes at its first unfinished phase.
+- The review shows running but the worker is not working on it: **Stop review** marks it stopped
+  right away, which frees the Stylebook for a new review.
+- Starting a review through the API returns `409` with `confirmation_required`: the estimate is
+  above `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS` (default 5000). Resend with `confirm: true`.
+
 ## Stylebook bundle routes return 503
 
 Set `STYLEBOOK_BUNDLE_S3_BUCKET` and matching AWS credentials on both Stylebook API and worker. In Compose, place the values in the root `.env`; an explicitly empty Compose environment override masks `env_file`.

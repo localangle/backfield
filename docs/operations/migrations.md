@@ -120,6 +120,13 @@ New environments use the normal migrate-before-app order. The bullets below docu
 hazards for upgrades that still cross these revisions (tenancy cutover was `068`–`072`; current
 heads are far past that).
 
+- The unified Stylebook review migration (`087_stylebook_review_run`) drops
+  `stylebook_candidate_ai_review`, `stylebook_cleanup_ai_review`, and
+  `stylebook_cleanup_ai_proposal`. AI review proposals that were never accepted are lost (accepted
+  ones already changed the catalog); run a Stylebook review afterward to get fresh recommendations.
+  Downgrading does not recreate those tables, and it deletes AI call records that belong only to a
+  review run. Back up the database before running `make migrate` (or `backfield migrate`) across
+  this revision on any database whose AI review history matters, including a local one.
 - The organization-scoped project slug migration (`071_project_org_slug_scope`) permits the same
   project slug in different organizations and is an explicit exception to the normal
   migrate-before-app sequence. Environments that still need to cross `071` must use two

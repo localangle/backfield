@@ -117,9 +117,15 @@ shared entity rows are not trusted because sibling batch items may reuse the sam
   source/reference time (article publication time when available).
   These fields are a currentness summary, not validity intervals or `as_of` history.
 - Transfer and review workflows: `stylebook_bundle_job`, `stylebook_cleanup_dismissal`,
-  `stylebook_cleanup_ai_review`, `stylebook_cleanup_ai_proposal`,
-  `stylebook_cleanup_check_run`, `stylebook_cleanup_check_result`,
-  `stylebook_candidate_ai_review`.
+  `stylebook_cleanup_check_run`, `stylebook_cleanup_check_result`, `stylebook_review_run`, and
+  `stylebook_review_verdict`. A review run (one in flight per Stylebook, enforced by a partial
+  unique index) records phase progress, the model, the estimate, AI calls, and actual cost. Each
+  check it runs is a `stylebook_cleanup_check_run` with `review_run_id`, and each result keeps its
+  recommendation in `recommendation_json`. Candidate recommendations live in the candidate's
+  `canonical_review_reasons_json`. `stylebook_review_verdict` caches the model's answer per question
+  fingerprint so later reviews skip unchanged questions. Migration `087` dropped the earlier
+  `stylebook_candidate_ai_review`, `stylebook_cleanup_ai_review`, and
+  `stylebook_cleanup_ai_proposal` tables and their unaccepted proposals.
 - Keyed cleanup API: `stylebook_cleanup_run` (a caller-opened grouping), `stylebook_cleanup_action`
   (the ledger: one row per applied item with its request, result, and before-state, written in the
   same transaction as the change), and `stylebook_canonical_redirect` (`merged_into`: a merged-away
@@ -135,8 +141,8 @@ is only the default offered at project creation; changing it does not rewrite ex
 ownership.
 
 Deleting a Stylebook reassigns projects, workspaces, and graph Stylebook refs, resets linked
-substrate rows to pending, removes non-cascading dependents (activity, bundle jobs, cleanup and
-candidate AI review rows), and deletes canonical trees before the catalog row itself.
+substrate rows to pending, removes non-cascading dependents (activity, bundle jobs, cleanup rows, review runs, and cached
+review verdicts), and deletes canonical trees before the catalog row itself.
 
 ## Shared entity field contracts
 
@@ -211,4 +217,7 @@ Project secrets use unique `(project_id, key)` identities. Organization integrat
 unique `(organization_id, integration_key)` identities and hold shared provider credentials.
 AI model rows reference those integration secrets rather than storing provider keys in model
 configuration or call-accounting rows. AI call records retain routing, usage, cost, latency, and
-safe error metadata; they do not store prompts or responses.
+safe error metadata; they do not store prompts or responses. Calls made by a Stylebook review carry
+`organization_id`, `stylebook_review_run_id`, and `call_purpose` and may have no `project_id`; a
+check constraint requires a project or a review run on each new row, so a review's spend can be
+summed without a project.

@@ -39,6 +39,9 @@ The UI build targets install locked dependencies before running the production b
 - `tests/entities/`: entity-domain tests
 - `tests/contracts/`: cross-service schema, index, and runtime contract checks
 - `tests/worker/`: worker behavior
+- `tests/core_api/test_cleanup_review_api.py`: starting reviews, tool write-back, review queues,
+  and parity between the Stylebook API and `/public/v1` review shapes
+- `tests/entities/test_matching_channels.py`: the shared matcher's retrieval channels
 - `tests/test_cleanup_openapi_contract.py`: fails when `docs/api/cleanup.openapi.json` is stale;
   regenerate with `uv run python scripts/export_cleanup_openapi.py`
 - `tests/smoke/`: live-stack and specialized smoke harnesses

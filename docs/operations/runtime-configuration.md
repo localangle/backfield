@@ -83,7 +83,7 @@ equivalent to an unset value and can mask a safe local default with an unusable 
 
 The worker app name is `agate_worker`. Queue task families include whole-run and per-item execution,
 S3 batch setup/finalization and reviewed-output synchronization, Stylebook bundle transfer, semantic
-reindexing, cleanup checks and AI review, and candidate AI review.
+reindexing, and Stylebook reviews.
 
 ### Credentials (Settings first)
 
@@ -169,8 +169,6 @@ Each Celery child owns a pool, so worker concurrency multiplies database capacit
   120 / 30.
 - `CANONICAL_ADJUDICATION_MAX_CONCURRENT`: parallel LLM calls per Backfield Output domain pass;
   default **12**.
-- `CANDIDATE_AI_REVIEW_MAX_CONCURRENT`: parallel candidate-review LLM work; defaults to the lower
-  of adjudication concurrency and 3.
 - `DBOUTPUT_MAX_CONCURRENT_PERSISTS`: Redis-backed cap on concurrent transactional persistence;
   default **12** (`0` disables). Embedding / connection inference run after the slot is released.
 - `DBOUTPUT_PERSIST_LOCK_TTL_S`: persistence-gate lock lifetime; default 1800.
@@ -222,6 +220,10 @@ soft-timeouts appear.
 - `BACKFIELD_CLEANUP_CEILINGS`: optional JSON object overriding per-run apply caps. Defaults:
   `{"merge":5000,"edit":5000,"alias":5000,"dismissal":5000,"decision":5000,"retirement":500,"deletion":200}`.
 - Legacy `BACKFIELD_CLEANUP_CEILING_<OPERATION>` single keys still work when set.
+- `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS`: estimated AI calls above which starting a Stylebook
+  review needs explicit confirmation (the start request answers `409` with the estimate until it
+  is resent with `confirm`). Default 5000; `0` asks whenever any AI calls are expected. Read by the Stylebook API and Core
+  API when estimating or starting a review.
 
 ### Flow S3
 

@@ -90,8 +90,8 @@ Register the type and routes, then mount thin page wrappers around
 
 The detail page includes details, grouped mentions, metadata, and connections.
 Only types with geography add a geography section. The candidate queue must include
-review reasons, inline notes, suggestions, similar-canonical warning, and shared
-post-action behavior.
+review reasons, inline notes, suggestions, similar-canonical warning, the shared
+recommendation row with tiered bulk accept, and shared post-action behavior.
 
 See [`../frontend/stylebook.md`](../frontend/stylebook.md) for URL and scope
 contracts.

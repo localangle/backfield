@@ -58,7 +58,10 @@ conflict. Person identity uses normalized name and affiliation; title is not par
 of the substrate identity fingerprint. Organization policy uses its own name and
 organization signals. Projects may use rules-only or AI-assisted canonical
 adjudication; model-assisted links must still satisfy the shared confidence
-threshold.
+threshold. Candidates come from the shared matcher (`backfield_entities.matching`),
+which each type exposes as a `*_match_shortlist` helper; a new type adds its own
+shortlist and keeps its identity rules in policy. See
+[`canonicalization.md`](../../architecture/canonicalization.md#shared-matcher).
 
 PlaceExtract and GeocodeAgent preserve one terminal row for every extracted
 location. Explicit country, subdivision, postal, and address components constrain
@@ -105,8 +108,9 @@ suffixes and surname particles do not create false conflicts.
 Location mismatch helpers compare names after folding accents, apostrophes, and
 spelling variants (`Theatre` / `Theater`, `Saint` / `St.`), and rescue a link when
 the substrate name matches a trusted alias on the target canonical. Trusted
-aliases are catalog-editorial ones plus those written by a cleanup merge or AI
-review (`stylebook_cleanup_merge`, `stylebook_cleanup_ai_review`); aliases written
+aliases are catalog-editorial ones plus those written by a cleanup merge
+(`stylebook_cleanup_merge`, including accepted review recommendations) or by the
+retired AI review (`stylebook_cleanup_ai_review`, still trusted on existing rows); aliases written
 by `substrate_ingest` are not trusted. A trusted exact alias can satisfy the named
 place-head check during cache resolution, adjudication, and sync commit; it does
 not bypass canonical self-consistency, type, or jurisdiction checks. Routine

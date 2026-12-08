@@ -120,16 +120,19 @@ Candidate queues are Stylebook-wide inboxes across all accessible projects assig
 Stylebook. “All accessible projects” is the default; when several projects contribute, the page
 shows each candidate's project and offers a project filter. The filter stays hidden when only one
 project contributes. The page still opens as the combined inbox, and that project is the scope
-for the subtitle and for AI review. Link and create actions use the candidate's own project. The shared shell
+for the subtitle and the per-tier counts. Link and create actions use the candidate's own project. The shared shell
 provides:
 
 - Open and deferred queues with server-side filtering and pagination.
 - Project provenance and optional project filtering.
 - Product-readable review reasons and inline editor notes.
 - Suggested-canonical lookup plus manual Stylebook search.
-- Create-new confirmation with a similar-canonical warning.
-- Link, create, and defer recommendations from AI review.
-- Incremental AI-review polling and bulk acceptance.
+- Create-new confirmation with a "link instead" prompt when the server marks a suggestion `strong`.
+- The shared recommendation row (`RecommendationSummary`): tier, source, rationale, a changed-since-
+  review warning, Accept, and Dismiss recommendation.
+- One bulk accept per tier ("Accept all confident" / "Accept all likely"), which skips changed items.
+- A banner for candidates recommended as the same new record (`review_group`); accepting one creates
+  it once and links the rest.
 - Post-action notices and an optional related-candidates follow-up.
 
 For rolling deployments, deploy the Stylebook-scoped candidate list, count, and type endpoints
@@ -160,9 +163,14 @@ the shared delete prompt is used. Do not show canonical status in the detail car
 ## Stylebook Review
 
 The Stylebook home and `/cleanup` routes share **Entities** and **Review** tabs.
-Review runs are explicit: opening the page does not start work. The hub shows
-durable run state, issue count from the latest successful run, and last-run
-freshness. A row starts its check, then polls the latest run until completion.
+Reviews are explicit: opening the page does not start work. **Run review** opens an estimate
+(review model, AI requests, "About $X", and a per-phase breakdown, with a warning for large reviews)
+before starting one review over the whole Stylebook. While it runs, the hub polls the latest review
+and shows phase progress with a **Stop review** button; afterward it shows when the review finished, how fresh
+it is, and the actual cost. Queues are listed in run order (candidate queues, then each check) with
+open, changed, and per-tier counts. Check pages and check counts always cover the whole Stylebook;
+the project filter narrows only candidate queues. Individual checks do not have their own run
+buttons.
 
 Implemented checks cover:
 
@@ -172,9 +180,11 @@ Implemented checks cover:
 - questionable person and organization canonicals, with individual and bulk keep/delete actions.
 
 Duplicate review supports merge, delete-empty, and keep-separate decisions.
-Dismissals are durable. AI review can propose the same merge or dismissal actions;
-accepting a proposal uses the same backend operations as manual review. Every
-flagged item links to its canonical detail page.
+Dismissals are durable. Each flagged item shows its recommendation in the same row component as
+candidate queues, and accepting one uses the same backend operations as manual review. Merge,
+split, and keep-separate recommendations can be accepted individually or by tier; flag and keep
+recommendations on questionable and mismatch lists are informational, so the editor still decides.
+Every flagged item links to its canonical detail page.
 
 ## Cross-app navigation
 
