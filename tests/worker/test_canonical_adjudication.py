@@ -1140,3 +1140,61 @@ def test_adjudicate_defers_a_generic_mention_instead_of_creating(monkeypatch) ->
 
         assert out.decision == CanonicalPersistDecision.DEFER
         assert unconfirmed_link_canonical_id(out) is None
+
+
+def test_adjudicate_explains_why_an_untyped_place_is_not_created(monkeypatch) -> None:
+    engine = create_engine("sqlite://", echo=False)
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        pid, sb_id = _bootstrap(session)
+        village = StylebookLocationCanonical(
+            stylebook_id=sb_id,
+            label="Downers Grove, IL",
+            slug="downers-grove-il",
+            location_type="city",
+            primary_substrate_location_id=None,
+            status="active",
+        )
+        session.add(village)
+        session.commit()
+        session.refresh(village)
+        village_id = str(village.id)
+        loc = SubstrateLocation(
+            project_id=pid,
+            name="Downers Grove Township, IL",
+            normalized_name="downers grove township, il",
+            location_type=None,
+            identity_fingerprint="fp-adj-untyped",
+        )
+        session.add(loc)
+        session.commit()
+        session.refresh(loc)
+        plan = CanonicalPersistPlan(
+            decision=CanonicalPersistDecision.DEFER,
+            resolution_reasons=(
+                {
+                    "code": "ambiguous_canonical_match",
+                    "best_canonical_id": village_id,
+                    "best_score": 0.5,
+                    "recall_canonical_ids": [village_id],
+                },
+            ),
+        )
+
+        def _fake_llm(*_a, **_k) -> str:
+            return _adj_json_reject(0.99, "This mention is the township, not the village.")
+
+        monkeypatch.setattr("worker.substrate.canonical.adjudication.call_llm", _fake_llm)
+
+        out = adjudicate_ambiguous_plan_with_llm(
+            session,
+            plan=plan,
+            location=loc,
+            stylebook_id=sb_id,
+            model="gpt-5-nano",
+        )
+
+        assert out.decision == CanonicalPersistDecision.DEFER
+        assert any(r.get("code") == "untyped_location" for r in out.resolution_reasons)
+

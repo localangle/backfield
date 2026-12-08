@@ -35,8 +35,8 @@ from agate_nodes.extraction.grounding import (
 )
 from agate_nodes.extraction.shared_llm import (
     effective_llm_timeout,
-    llm_attempt_timeout,
     extract_reasoning_effort,
+    llm_attempt_timeout,
     model_config_id_from_params,
     preflight_unchunked_prompt,
     resolve_extract_litellm_model,
@@ -49,6 +49,7 @@ from agate_nodes.place_extract.compact_array_parse import (
 from agate_nodes.place_extract.compact_codes import expand_row_enum_fields
 from agate_nodes.place_extract.compact_expand import expand_compact_entry
 from agate_nodes.place_extract.compact_prompt import COMPACT_OUTPUT_INSTRUCTIONS
+from agate_nodes.place_extract.legacy_prompts import LEGACY_PLACE_PROMPT_FINGERPRINTS
 from agate_nodes.place_extract.llm_location_parse import place_from_llm_location_entry
 from agate_nodes.place_extract.place_schemas import Place
 from agate_nodes.place_extract.prompt_template import (
@@ -246,6 +247,7 @@ class PlaceExtractNode:
         prompt_template = resolve_place_extract_prompt(
             bundled=bundled_prompt,
             custom=params.prompt,
+            legacy_fingerprints=LEGACY_PLACE_PROMPT_FINGERPRINTS,
         )
         prompt = self._build_prompt(flattened_input, prompt_template)
         output_format = self._load_compact_output_format_template()

@@ -373,10 +373,9 @@ A flow saves a prompt only when someone edits it. New nodes start with none and 
 bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
 default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
 added; those copies resolve to the bundled prompt at run time when they match a version listed in
-the node's `legacy_prompts.py`. When you change `extract.md` for Person or Organization Extract,
-add the fingerprint of the version it replaces (`prompt_fingerprint` in
-`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update. Place Extract
-resolves saved copies only against the current bundled prompt.
+the node's `legacy_prompts.py`. When you change `extract.md` for Place, Person, or Organization
+Extract, add the fingerprint of the version it replaces (`prompt_fingerprint` in
+`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update.
 
 Embed Text input limit: the embedding model (`text-embedding-3-small`) rejects inputs over 8,192
 tokens, so the composed input (headline, body, then metadata) is capped at 8,000 real tokens

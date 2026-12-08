@@ -62,7 +62,7 @@ def test_format_lines_skips_ambiguous_canonical_match() -> None:
     ]
 
 
-def test_format_lines_skips_suggestion_and_note() -> None:
+def test_format_lines_skip_the_rationale_the_recommendation_already_shows() -> None:
     raw = [
         {"code": "canonical_suggestion", "suggested_action": "link_existing"},
         {"code": "review_note", "note": "editor note"},
@@ -75,10 +75,9 @@ def test_format_lines_skips_suggestion_and_note() -> None:
             "rationale": "None of the candidates match Greg Abbott.",
             "outcome": "no_high_confidence_link",
         },
+        {"code": "untyped_location", "message": "No place type was found."},
     ]
-    assert format_candidate_review_lines(raw) == [
-        "None of the candidates match Greg Abbott.",
-    ]
+    assert format_candidate_review_lines(raw) == ["No place type was found."]
 
 
 def test_first_line_prefers_message_over_code_default() -> None:

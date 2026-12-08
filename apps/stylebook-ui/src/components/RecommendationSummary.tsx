@@ -65,7 +65,7 @@ export function RecommendationSummary({
         </p>
       ) : null}
       {recommendation.rationale ? (
-        <p className="text-xs text-muted-foreground line-clamp-2">{recommendation.rationale}</p>
+        <p className="text-xs text-muted-foreground">{recommendation.rationale}</p>
       ) : null}
     </div>
   )

@@ -261,6 +261,15 @@ def run_location_adjudication_llm(prepared: LocationAdjudicationPrepared) -> dic
     return None
 
 
+_UNTYPED_LOCATION_REASON: dict[str, Any] = {
+    "code": "untyped_location",
+    "message": (
+        "No place type was found for this mention, so it can't become a new Stylebook entry "
+        "automatically. Create one by hand if it is a real place."
+    ),
+}
+
+
 def resolve_location_adjudication_plan(
     plan: CanonicalPersistPlan,
     *,
@@ -307,6 +316,8 @@ def resolve_location_adjudication_plan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
             )
+        if parsed.specific_entity and not (location.location_type or "").strip():
+            merged = (*merged, _UNTYPED_LOCATION_REASON)
         return CanonicalPersistPlan(
             decision=CanonicalPersistDecision.DEFER,
             resolution_reasons=merged,

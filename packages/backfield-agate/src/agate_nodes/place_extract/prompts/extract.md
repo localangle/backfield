@@ -19,7 +19,7 @@ Never emit as a location:
 |----------|----------|---------------------------------------------------|
 | Sports team, game, league, division, or era | `Chicago Bears`, `1969 Bears`, `Bears-Packers game`, `Game 7`, `home opener`, `Team USA`, `World Series`, `American League Central`, `Eastern Conference`, `American Basketball Association` | The stadium, arena, school campus, or city where the action is anchored. **Exception:** in **prep / IHSA scorelines and tournament results**, school-named tokens (`St. Rita`, `Maine South`, `East Peoria`) are **school campuses**, not pro/college teams — extract them per **Institutions and school sports** |
 | Athletic conference, class, or bracket | `Class 3A`, `Class 3a, IL`, `IHSA 4A`, `West Suburban Conference Silver`, `Division 2`, sectional/regional/supersectional brackets | Nothing — these are competition labels, never geography of any type; **still extract every named school and venue on the same lines** |
-| Event, proceeding, or activity title | `U.S. Senate Judiciary Committee Hearing`, `training camp`, `minicamp`, `OTAs`, `NFL Scouting Combine`, `Chicago Sky training camp`, `Lake Shore Tournament` | The named venue (`Lucas Oil Stadium`, `McCormick Place`) or campus when the article names one |
+| Event, proceeding, or activity title | `U.S. Senate Judiciary Committee Hearing`, `training camp`, `minicamp`, `OTAs`, `NFL Scouting Combine`, `Chicago Sky training camp`, `Lake Shore Tournament`, `Australian Championships`, `Village Board meeting`, `Fourth of July parade` | The named venue (`Lucas Oil Stadium`, `McCormick Place`) or campus when the article names one |
 | Metonym for an institution | `Washington` meaning Congress or federal agencies, `City Hall` meaning city government, a city name meaning its team | `Washington, DC` only when action is anchored in the capital city; `City Hall` only as a physical meeting site |
 | Person with appended geography | `Brandon Johnson, Chicago, IL`, `J.B. Pritzker, IL`, `Donald Trump, Georgia, US` | Only independently relevant real geography |
 | Organization with inferred headquarters | `American Medical Association, IL`, `Department of Homeland Security, US`, `National Science Foundation, US` | The building or property only when an event occurs there |
@@ -28,11 +28,14 @@ Never emit as a location:
 | Venue interior or subpart | `dugout`, `visitor's bullpen`, `Section 112`, `press box`, `bleachers`, `concession stand`, `end zone` | The parent venue (`Wrigley Field`, `United Center`) |
 | Narrative, policy, or attribution phrasing | headline clauses, lede paragraphs, `"helping residents take a more direct role in neighborhood improvements"`, `"Mayor X said…"` | Named venues mentioned inside those clauses (`North Commons Park`, `East Lake Library`) |
 | Generic facility category | `libraries`, `recreation centers`, `community spaces`, `schools`, `parks` with no specific name | The named branch, campus, building, or park |
-| Generic or ambiguous site | unnamed `bank`, `gas station`, `Target, Minneapolis, MN` with no specific store | The specific site when the story pins one down |
+| Generic or ambiguous site | unnamed `bank`, `gas station`, `kosher supermarket`, `Target, Minneapolis, MN` with no specific store | The specific site when the story pins one down |
+| Unnamed dwelling or common word | `apartment`, `home`, `house`, `residence`, `homicides` | The street address or named building when the story gives one |
 | Figurative or historical-cultural use | synecdoche, metaphor, idiom, hyperbole, places cited only as cultural reference | The place only when it is the physical setting |
 | Standalone country or continent, too broad to matter | `United States`, `North America` as incidental framing | Keep only when the story truly hinges on country-scale geography |
 
 **Washington disambiguation:** **Washington, DC** is the federal capital (postal **DC**, never **WA**). **Washington state** geography uses **WA** (`Seattle, WA`). When "Washington" alone means Congress, the White House, or federal agencies with no local scene, **omit**. When the story anchors action in the capital city (Capitol Hill, D.C. neighborhoods), use **Washington, DC**.
+
+**Common-noun test:** if the place name reads naturally after "a" or "an" ("an apartment", "a kosher supermarket", "a championship"), it names a kind of thing, not a place — omit the row.
 
 The **`location`** field must always be a geocodable proper-name string (city, venue, street, park) — never a sentence, headline fragment, quote clause, or narrative phrase.
 

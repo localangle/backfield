@@ -11,6 +11,7 @@ from backfield_entities.entities.organization.review_display import (
     organization_canonical_type_mismatch_display_message,
 )
 from backfield_entities.review.candidate_groups import create_recommendation_groups
+from backfield_entities.review.recommendation import candidate_recommendation_from_reasons
 from backfield_entities.review.staleness import candidate_reviews
 from sqlmodel import Session
 
@@ -111,9 +112,15 @@ def _line_for_reason(item: dict[str, Any]) -> str | None:
 def format_candidate_review_lines(
     raw: list[Any] | dict[str, Any] | None,
 ) -> list[str]:
-    """Ordered, de-duplicated display lines for Stylebook candidate queue rows."""
+    """Ordered, de-duplicated display lines for Stylebook candidate queue rows.
+
+    The recommendation already shows its rationale, so the same text is not repeated here.
+    """
     lines: list[str] = []
     seen: set[str] = set()
+    recommendation = candidate_recommendation_from_reasons(raw)
+    if recommendation is not None and recommendation.rationale:
+        seen.add(recommendation.rationale.strip())
     for item in parse_review_reason_items(raw):
         line = _line_for_reason(item)
         if not line or line in seen:
