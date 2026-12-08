@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from agate_runtime.upstream_input import flatten_upstream_inputs
@@ -34,12 +33,13 @@ def run_embed_text(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, 
     flattened = _flatten_input(inputs if isinstance(inputs, dict) else {})
     embedded_text, truncated = compose_article_embed_text(flattened)
 
-    project_id_raw = os.getenv("BACKFIELD_PROJECT_ID", "").strip()
-    if not project_id_raw.isdigit():
+    from agate_runtime.run_execution import current_project_id
+
+    project_id = current_project_id()
+    if project_id is None:
         raise RuntimeError(
-            "EmbedText requires BACKFIELD_PROJECT_ID (run inside the Agate worker with a project)."
+            "EmbedText requires a bound project (run inside the Agate worker with a project)."
         )
-    project_id = int(project_id_raw)
     model_config_id = _resolve_model_config_id(params if isinstance(params, dict) else {})
 
     batch = embed_texts_for_model_config(

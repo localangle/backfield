@@ -49,7 +49,7 @@ from agate_nodes.person_extract.reconcile import stitch_people_candidates
 
 logger = logging.getLogger(__name__)
 
-TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))
+TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
 CELERY_TIMEOUT_BUFFER = 300
 
 

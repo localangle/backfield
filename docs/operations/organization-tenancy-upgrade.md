@@ -60,7 +60,7 @@ forcing the migration.
 Two connection details differ between the commands here, and getting them wrong is quiet rather
 than loud:
 
-- `backfield tenancy-audit` reads **`BACKFIELD_DATABASE_URL`** (then `DATABASE_URL`). It does *not*
+- `backfield tenancy-audit` reads **`BACKFIELD_DATABASE_URL`**. It does *not*
   read `BACKFIELD_DATABASE_URL_DIRECT`, and falls back to a localhost default, so a task configured
   only with the direct URL will audit the wrong database or fail to connect.
 - `backfield-migrate` and `backfield organization create` prefer **`BACKFIELD_DATABASE_URL_DIRECT`**.

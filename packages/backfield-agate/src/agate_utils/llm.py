@@ -26,12 +26,13 @@ def default_system_message(*, force_json: bool) -> str:
 
 
 def resolve_project_system_prompt(explicit: Optional[str] = None) -> Optional[str]:
-    """Return the project overlay: explicit kwarg, else ``BACKFIELD_PROJECT_SYSTEM_PROMPT`` env."""
+    """Return the project overlay: explicit kwarg, else the bound run-execution prompt."""
     if explicit is not None:
         text = str(explicit).strip()
         return text or None
-    env = os.getenv("BACKFIELD_PROJECT_SYSTEM_PROMPT", "").strip()
-    return env or None
+    from agate_runtime.run_execution import current_project_system_prompt
+
+    return current_project_system_prompt()
 
 
 def merge_system_messages(
@@ -160,7 +161,9 @@ def call_llm(
         raise ValueError("Prompt cannot be empty")
 
     # Worker runs: route through LiteLLM + optional tracked persistence per attempt.
-    if os.getenv("BACKFIELD_RUN_ID"):
+    from agate_runtime.run_execution import current_run_id
+
+    if current_run_id():
         from backfield_ai.agate_llm_bridge import call_llm_tracked_sync
 
         return call_llm_tracked_sync(

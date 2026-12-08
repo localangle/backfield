@@ -9,17 +9,15 @@ from sqlalchemy.engine import make_url
 
 def ensure_database_exists() -> None:
     """
-    Ensure the target database from DATABASE_URL/BACKFIELD_DATABASE_URL exists.
+    Ensure the target database from BACKFIELD_DATABASE_URL(_DIRECT) exists.
 
     This is primarily for local Docker Compose: if the Postgres data directory is
     persisted but the target DB was never created, services that run Alembic on
     startup will fail with "database does not exist".
     """
 
-    raw_url = (
-        os.environ.get("BACKFIELD_DATABASE_URL_DIRECT")
-        or os.environ.get("BACKFIELD_DATABASE_URL")
-        or os.environ.get("DATABASE_URL")
+    raw_url = os.environ.get("BACKFIELD_DATABASE_URL_DIRECT") or os.environ.get(
+        "BACKFIELD_DATABASE_URL"
     )
     if not raw_url:
         # Mirror session.py fallback, but don't silently create anything for unknown targets.

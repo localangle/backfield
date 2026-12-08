@@ -33,7 +33,7 @@ AsyncNodeRunner = Callable[
 AfterEachNodeHook = Callable[[str, str, float], None]
 
 # Default per-async-node wall budget (seconds). Sync nodes rely on Celery + DB timeouts.
-_DEFAULT_ASYNC_NODE_TIMEOUT_S = 600.0
+_DEFAULT_ASYNC_NODE_TIMEOUT_S = 1200.0
 
 
 def _async_node_timeout_s() -> float | None:

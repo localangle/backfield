@@ -199,7 +199,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 Set `STYLEBOOK_BUNDLE_S3_BUCKET` and matching AWS credentials on both Stylebook API and worker. In Compose, place the values in the root `.env`; an explicitly empty Compose environment override masks `env_file`.
 
-For a non-AWS object store, ensure `AWS_S3_ENDPOINT_URL` or `AWS_ENDPOINT_URL` is reachable by the API, worker, and browser when it follows a presigned export URL.
+For a non-AWS object store, ensure `AWS_S3_ENDPOINT_URL` is reachable by the API, worker, and browser when it follows a presigned export URL.
 
 ## Overpass returns 429, 5xx, or HTML
 

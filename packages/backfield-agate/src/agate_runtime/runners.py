@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
-from agate_runtime.context import AgateEnvContext
-from agate_runtime.output_node import OutputConsolidator
 from agate_nodes.geocode_agent.node import (
     GeocodeAgent,
     GeocodeAgentInput,
@@ -30,19 +27,22 @@ from agate_nodes.place_extract.node_port import (
     PlaceExtractParams,
 )
 
+from agate_runtime.context import AgateEnvContext
+from agate_runtime.output_node import OutputConsolidator
+
 
 def default_context() -> AgateEnvContext:
-    """Build run context from worker env overlays when present."""
-    prompt = os.getenv("BACKFIELD_PROJECT_SYSTEM_PROMPT", "").strip() or None
-    run_id = os.getenv("BACKFIELD_RUN_ID", "backfield")
-    raw_pid = os.getenv("BACKFIELD_PROJECT_ID")
-    project_id: int | None = None
-    if raw_pid and str(raw_pid).strip().isdigit():
-        project_id = int(str(raw_pid).strip())
+    """Build run context from the bound run-execution context (or legacy env fallback)."""
+    from agate_runtime.run_execution import (
+        current_project_id,
+        current_project_system_prompt,
+        current_run_id,
+    )
+
     return AgateEnvContext(
-        run_id=str(run_id),
-        project_id=project_id,
-        project_system_prompt=prompt,
+        run_id=str(current_run_id() or "backfield"),
+        project_id=current_project_id(),
+        project_system_prompt=current_project_system_prompt(),
     )
 
 

@@ -9,7 +9,7 @@ Not registered on the ``backfield`` CLI menu. Run from the repo root:
   uv run python scripts/backfill_article_timestamps.py --project-id 1 --limit 100 --apply
 
 Dry-run by default. Only fills null columns. Does not invent ``published`` from
-``updated`` or ``pub_date``. Uses ``BACKFIELD_DATABASE_URL`` (then ``DATABASE_URL``).
+``updated`` or ``pub_date``. Uses ``BACKFIELD_DATABASE_URL``.
 """
 
 from __future__ import annotations

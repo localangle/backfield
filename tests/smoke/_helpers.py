@@ -551,10 +551,7 @@ def cleanup_snapshot_delta(
 
 
 def get_database_url() -> str:
-    return os.environ.get(
-        "BACKFIELD_DATABASE_URL",
-        os.environ.get("DATABASE_URL", _DEFAULT_DATABASE_URL),
-    )
+    return os.environ.get("BACKFIELD_DATABASE_URL", _DEFAULT_DATABASE_URL)
 
 
 @contextmanager

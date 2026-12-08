@@ -24,7 +24,7 @@ Do not diverge metric names or Service values without updating both repos.
 Required on every metric:
 
 - `Client` — from `BACKFIELD_CLIENT`
-- `Environment` — from `BACKFIELD_ENV` or `ENVIRONMENT`
+- `Environment` — from `BACKFIELD_ENV`
 - `Service` — from the locked enum above
 
 Optional:
@@ -67,7 +67,7 @@ Webhook metrics never use project IDs, endpoint IDs, URLs, or error text as dime
 |-------|--------|-------|
 | `client` | `BACKFIELD_CLIENT` | Trusted deployment slug; required when metrics are enabled |
 | `request_client` | HTTP `X-Client-ID` / user-agent / peer | Caller label only — never a metric dimension |
-| `environment` | `BACKFIELD_ENV` / `ENVIRONMENT` | Default `development` |
+| `environment` | `BACKFIELD_ENV` | Default `development` |
 | `service` | Hard-coded per process | Must match Service enum |
 | `version` / `git_sha` | `APP_VERSION` / `GIT_SHA` | Logs only in v1 |
 | `severity` | Mirror of level name | Prefer `severity` in new queries; keep `level` |
@@ -89,7 +89,7 @@ the run result.
   ECS `command` is ignored and Celery starts instead of the collector.
 - **Schedule:** every 60 seconds.
 - **Network/secrets:** same Redis (`REDIS_URL`) and DB reachability as the worker; prefer a **read-only** DB role for counting active `agate_run` rows.
-- **Environment:** `BACKFIELD_CLIENT` (required), `BACKFIELD_ENV` / `ENVIRONMENT`, `REDIS_URL`, `CELERY_QUEUE` (default `agate`), `BACKFIELD_DATABASE_URL` / `DATABASE_URL`.
+- **Environment:** `BACKFIELD_CLIENT` (required), `BACKFIELD_ENV`, `REDIS_URL`, `CELERY_QUEUE` (default `agate`), `BACKFIELD_DATABASE_URL`.
 - **No writes:** collector must not mutate Redis lists or application tables.
 - **Failure mode:** on Redis/DB/decode failure, log a sanitized structured error and **omit** the affected gauge(s). Cloud must treat missing data as **degraded**, not healthy.
 - **Not on Celery:** never enqueue the collector through the shared `agate` queue.

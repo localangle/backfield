@@ -20,7 +20,7 @@ def require_session_secret() -> str:
     Resolved at use time (not import time) so tooling that imports this package
     for validation helpers can load without a session secret in the environment.
     """
-    secret = (os.getenv("SESSION_SECRET") or os.getenv("SECRET_KEY") or "").strip()
+    secret = (os.getenv("SESSION_SECRET") or "").strip()
     if not secret:
         raise RuntimeError(
             "SESSION_SECRET must be set to a non-empty value. "

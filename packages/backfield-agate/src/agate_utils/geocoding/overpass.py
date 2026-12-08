@@ -72,7 +72,7 @@ def _overpass_endpoint_urls() -> list[str]:
 
 
 def _overpass_max_concurrent() -> int:
-    raw = os.environ.get("OVERPASS_MAX_CONCURRENT", "1").strip()
+    raw = os.environ.get("OVERPASS_MAX_CONCURRENT", "4").strip()
     try:
         return max(1, int(raw))
     except ValueError:
@@ -80,7 +80,7 @@ def _overpass_max_concurrent() -> int:
 
 
 def _overpass_query_stagger_s() -> float:
-    raw = os.environ.get("OVERPASS_QUERY_STAGGER_S", "1.0").strip()
+    raw = os.environ.get("OVERPASS_QUERY_STAGGER_S", "0.5").strip()
     try:
         return max(0.0, float(raw))
     except ValueError:
@@ -320,13 +320,14 @@ def run_query_with_overpy(
     Env:
         OVERPASS_API_URL: primary interpreter (default: overpy public endpoint)
         OVERPASS_MIRROR_URLS: comma-separated fallback interpreters
-        OVERPASS_MAX_CONCURRENT: max in-flight requests per worker process
+        OVERPASS_MAX_CONCURRENT: max in-flight requests per worker process (default 4)
         GEOCODE_OVERPASS_MAX_CONCURRENT: max in-flight requests across all workers
         OVERPASS_LOOKUP_BUDGET_S: total seconds per lookup (all queries, retries, waits)
         OVERPASS_REQUEST_TIMEOUT_S: per-request cap (also limited by the remaining budget)
         OVERPASS_ATTEMPTS_PER_ENDPOINT: tries per endpoint for transient errors
         OVERPASS_COOLDOWN_S: fleet-wide pause after the servers look overloaded (0 = off)
         OVERPASS_USER_AGENT: HTTP User-Agent header
+        OVERPASS_QUERY_STAGGER_S: delay between related queries (default 0.5)
 
     Args:
         query: OverpassQL query to execute

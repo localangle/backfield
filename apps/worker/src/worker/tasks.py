@@ -24,6 +24,7 @@ from agate_runtime import GraphSpec, NeedsAttention, execute_graph
 from agate_runtime.json_input_batch import json_input_batch_documents_from_spec
 from agate_runtime.nodes import NODE_RUNNERS
 from agate_runtime.nodes.json_input import json_input_output_from_dict
+from agate_runtime.run_execution import run_execution_context
 from agate_runtime.run_graph_spec import (
     GRAPH_SPEC_JSON_KEY,
     merge_run_result_payload,
@@ -172,8 +173,8 @@ def _kick_webhook_dispatch(session: Session) -> None:
 # Must match ``apps/agate-api`` cancel handler so workers stop after ``POST /runs/{id}/cancel``.
 _RUN_CANCELLED_MESSAGE = "Run cancelled by user"
 
-_TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))
-_TASK_HARD_TIME_LIMIT = int(os.getenv("TASK_HARD_TIME_LIMIT", "4200"))
+_TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
+_TASK_HARD_TIME_LIMIT = int(os.getenv("TASK_HARD_TIME_LIMIT", "1800"))
 _STALE_RUNNING_GRACE_S = int(os.getenv("TASK_STALE_RUNNING_GRACE_S", "300"))
 _STALE_RUNNING_AFTER_S = _TASK_HARD_TIME_LIMIT + _STALE_RUNNING_GRACE_S
 _STALE_RUNNING_MESSAGE = "Processing interrupted (worker lost or exceeded time limit)"
@@ -556,19 +557,15 @@ def _run_execution_env(
     processed_item_id: int | None = None,
     project_system_prompt: str | None = None,
 ):
-    updates: dict[str, str] = {
-        "BACKFIELD_PROJECT_ID": str(project_id),
-        "BACKFIELD_ORGANIZATION_ID": str(organization_id),
-        "BACKFIELD_GRAPH_ID": str(graph_id),
-        "BACKFIELD_RUN_ID": str(run_id),
-    }
-    if replace_article_geography:
-        updates["BACKFIELD_REPLACE_ARTICLE_GEOGRAPHY"] = "1"
-    if processed_item_id is not None:
-        updates["BACKFIELD_PROCESSED_ITEM_ID"] = str(int(processed_item_id))
-    if project_system_prompt:
-        updates["BACKFIELD_PROJECT_SYSTEM_PROMPT"] = project_system_prompt
-    with env_overlay(updates):
+    with run_execution_context(
+        project_id=project_id,
+        organization_id=organization_id,
+        graph_id=graph_id,
+        run_id=run_id,
+        replace_article_geography=replace_article_geography,
+        processed_item_id=processed_item_id,
+        project_system_prompt=project_system_prompt,
+    ):
         yield
 
 
@@ -1977,7 +1974,7 @@ def _s3_client_stylebook_bundles() -> Any:
         session_kwargs["aws_secret_access_key"] = aws_secret_key
         if aws_session_token:
             session_kwargs["aws_session_token"] = aws_session_token
-    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL")
+    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL")
     if endpoint:
         return boto3.client("s3", endpoint_url=endpoint, **session_kwargs)
     return boto3.client("s3", **session_kwargs)

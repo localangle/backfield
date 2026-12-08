@@ -391,22 +391,24 @@ def _persist_db_output_in_session(
 
 
 def run_db_output(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
-    project_id_raw = os.getenv("BACKFIELD_PROJECT_ID")
-    graph_id = os.getenv("BACKFIELD_GRAPH_ID")
-    run_id = os.getenv("BACKFIELD_RUN_ID")
-    if not project_id_raw or not graph_id or not run_id:
-        raise RuntimeError(
-            "Missing BACKFIELD_PROJECT_ID / BACKFIELD_GRAPH_ID / BACKFIELD_RUN_ID env vars "
-            "(worker should set these around execute_graph)"
-        )
-    project_id = int(project_id_raw)
-    replace_geography = os.getenv("BACKFIELD_REPLACE_ARTICLE_GEOGRAPHY", "").strip() in (
-        "1",
-        "true",
-        "yes",
+    from agate_runtime.run_execution import (
+        current_graph_id,
+        current_processed_item_id,
+        current_project_id,
+        current_replace_article_geography,
+        current_run_id,
     )
-    item_id_raw = os.getenv("BACKFIELD_PROCESSED_ITEM_ID", "").strip()
-    processed_item_id = int(item_id_raw) if item_id_raw.isdigit() else None
+
+    project_id = current_project_id()
+    graph_id = current_graph_id()
+    run_id = current_run_id()
+    if project_id is None or not graph_id or not run_id:
+        raise RuntimeError(
+            "Missing run execution context (project / graph / run). "
+            "The worker should bind run_execution_context around execute_graph."
+        )
+    replace_geography = current_replace_article_geography()
+    processed_item_id = current_processed_item_id()
 
     body = consolidated_body_from_dboutput(params, inputs)
     node_params = params if isinstance(params, dict) else None
