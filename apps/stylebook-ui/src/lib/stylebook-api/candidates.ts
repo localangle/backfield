@@ -213,6 +213,8 @@ export async function updateCandidateNote(
 export interface SuggestedCanonicalItem {
   canonical_id: string
   label: string
+  /** The server would link to this record without asking. */
+  strong?: boolean
   location_type?: string | null
   formatted_address?: string | null
 }

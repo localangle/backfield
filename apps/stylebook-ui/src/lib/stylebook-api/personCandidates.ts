@@ -182,6 +182,8 @@ export async function updatePersonCandidateNote(
 export interface SuggestedPersonCanonicalItem {
   canonical_id: string
   label: string
+  /** The server would link to this record without asking. */
+  strong?: boolean
   person_type?: string | null
   title?: string | null
   affiliation?: string | null

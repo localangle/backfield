@@ -1,14 +1,19 @@
-import type {
-  CandidateQueueSuggestionLabels,
-  QueueCandidateBase,
-} from "@/lib/entityConfigs/candidateQueueTypes"
+import type { CandidateQueueSuggestionLabels } from "@/lib/entityConfigs/candidateQueueTypes"
+import type { Recommendation } from "@/lib/stylebook-api/review"
 
 export type SuggestedRowAction = "link" | "create_new" | "defer" | null
 
-/** Row action aligned with `canonical_suggestion.suggested_action` from the API. */
-export function suggestedRowAction(candidate: {
+type CandidateWithSuggestion = {
+  recommendation?: Recommendation | null
   canonical_suggestion?: { suggested_action?: string | null } | null
-}): SuggestedRowAction {
+}
+
+/** Row action from the candidate's recommendation (or its raw suggestion on older rows). */
+export function suggestedRowAction(candidate: CandidateWithSuggestion): SuggestedRowAction {
+  const action = candidate.recommendation?.action
+  if (action === "link") return "link"
+  if (action === "create") return "create_new"
+  if (action === "defer") return "defer"
   const raw = candidate.canonical_suggestion?.suggested_action
   if (raw === "link_existing") return "link"
   if (raw === "materialize_new") return "create_new"
@@ -17,7 +22,7 @@ export function suggestedRowAction(candidate: {
 }
 
 export function suggestedActionShortLabel(
-  candidate: { canonical_suggestion?: { suggested_action?: string | null } | null },
+  candidate: CandidateWithSuggestion,
   labels: CandidateQueueSuggestionLabels,
 ): string | null {
   const sug = suggestedRowAction(candidate)
@@ -25,10 +30,4 @@ export function suggestedActionShortLabel(
   if (sug === "create_new") return labels.create_new
   if (sug === "defer") return labels.defer
   return null
-}
-
-export function candidatesWithSuggestedAction<T extends QueueCandidateBase>(
-  candidates: T[],
-): T[] {
-  return candidates.filter((candidate) => suggestedRowAction(candidate) !== null)
 }

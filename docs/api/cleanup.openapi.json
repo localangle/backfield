@@ -1174,6 +1174,12 @@
             "title": "Algorithm Version",
             "type": "string"
           },
+          "changed_count": {
+            "default": 0,
+            "description": "Open results with a record changed after the review.",
+            "title": "Changed Count",
+            "type": "integer"
+          },
           "completed_at": {
             "anyOf": [
               {
@@ -1242,6 +1248,10 @@
             "description": "`never_run`, `queued`, `running`, `succeeded` or `failed`.",
             "title": "Status",
             "type": "string"
+          },
+          "tiers": {
+            "$ref": "#/components/schemas/TierCounts",
+            "description": "Open results by recommendation tier."
           },
           "title": {
             "title": "Title",
@@ -4565,6 +4575,27 @@
           "items"
         ],
         "title": "RunPage",
+        "type": "object"
+      },
+      "TierCounts": {
+        "properties": {
+          "confident": {
+            "default": 0,
+            "title": "Confident",
+            "type": "integer"
+          },
+          "likely": {
+            "default": 0,
+            "title": "Likely",
+            "type": "integer"
+          },
+          "needs_review": {
+            "default": 0,
+            "title": "Needs Review",
+            "type": "integer"
+          }
+        },
+        "title": "TierCounts",
         "type": "object"
       }
     },

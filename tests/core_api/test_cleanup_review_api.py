@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from backfield_ai.review_model import ReviewModel, ReviewModelUnavailableError
-from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun
+from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun, SubstratePerson
 from backfield_entities.cleanup.candidates import list_candidates
 from backfield_entities.cleanup.check_reads import (
     build_run_scope,
@@ -15,6 +15,8 @@ from backfield_entities.cleanup.check_reads import (
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.cleanup.export import ExportFilters
 from backfield_entities.quality.check_runs import cleanup_algorithm_version, cleanup_scope_hash
+from backfield_entities.review.candidate_groups import create_recommendation_groups
+from backfield_entities.review.queues import review_queues
 from backfield_entities.review.recommendation import Recommendation, RecommendationGroup
 from backfield_entities.review.write_back import carry_forward_tool_recommendations
 from stylebook_api.helpers.candidate_review_display import attach_candidate_reviews
@@ -332,9 +334,67 @@ def test_stylebook_ui_and_public_api_serialize_the_same_review_fields(
         cleanup_session,
         stylebook_id=cleanup_world.stylebook_id,
         entity_type="person",
+        project_ids=[cleanup_world.project_id],
         rows=[row],
         candidates=[{"id": candidate}],
     )
     [public_candidate] = page.items
     assert ui_candidate["recommendation"] == public_candidate.recommendation.model_dump(mode="json")
     assert ui_candidate["changed_since_review"] == public_candidate.changed_since_review
+
+
+def _create_suggestion(fingerprint: str) -> dict:
+    return {
+        "code": "canonical_suggestion",
+        "suggested_action": "materialize_new",
+        "source": "review_run",
+        "tier": "confident",
+        "fingerprint": fingerprint,
+        "model_confidence": 0.95,
+        "reviewed_at": "2026-01-01T00:00:00+00:00",
+    }
+
+
+def test_same_name_create_recommendations_form_one_group(cleanup_session, cleanup_world) -> None:
+    first = _pending(cleanup_session, cleanup_world, "Ada Lovelace", [_create_suggestion("fp-ada")])
+    second = _pending(
+        cleanup_session, cleanup_world, "Ada Lovelace", [_create_suggestion("fp-ada")]
+    )
+    other = _pending(cleanup_session, cleanup_world, "Ada Lovelace", [_create_suggestion("fp-2")])
+    rows = [cleanup_session.get(SubstratePerson, cid) for cid in (first, second, other)]
+
+    groups = create_recommendation_groups(
+        cleanup_session, entity_type="person", project_ids=[cleanup_world.project_id], rows=rows
+    )
+
+    assert groups == {first: sorted([first, second]), second: sorted([first, second])}
+
+
+def test_review_queues_list_candidates_then_checks_with_tier_counts(
+    cleanup_session, cleanup_world
+) -> None:
+    target = _person(cleanup_session, cleanup_world, "Grace Hopper")
+    _pending(cleanup_session, cleanup_world, "Grace Hopper", [_suggestion(target)])
+    _pending(cleanup_session, cleanup_world, "New Person", [_create_suggestion("fp-new")])
+    members = [
+        _person(cleanup_session, cleanup_world, "Alan Turing"),
+        _person(cleanup_session, cleanup_world, "Alan M. Turing"),
+    ]
+    _cluster_run(cleanup_session, cleanup_world, members, _keep_separate())
+
+    queues = review_queues(
+        cleanup_session,
+        stylebook_id=cleanup_world.stylebook_id,
+        organization_id=cleanup_world.organization_id,
+        candidate_project_ids=[cleanup_world.project_id],
+    ).queues
+
+    assert [queue.kind for queue in queues[:3]] == ["candidates"] * 3
+    assert queues[3].check_id == "questionable-person-canonicals"
+    people = next(queue for queue in queues if queue.id == "candidates-people")
+    assert people.counts.open == 2
+    assert people.counts.tiers.likely == 1
+    assert people.counts.tiers.confident == 1
+    duplicates = next(queue for queue in queues if queue.check_id == CHECK_ID)
+    assert duplicates.counts.open == 1
+    assert duplicates.status == "succeeded"

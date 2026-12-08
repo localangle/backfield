@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { GripVertical, Trash2 } from "lucide-react"
 import { Link } from "react-router-dom"
 import type { CleanupClusterCanonical } from "@/lib/api"
@@ -16,6 +16,7 @@ type DuplicateClusterListProps = {
   onMerge?: (sourceId: string, targetId: string) => void | Promise<void>
   onDeleteEmpty?: (canonicalId: string) => void | Promise<void>
   onDismissCluster?: (clusterId: string, memberIds: string[]) => void | Promise<void>
+  renderReview?: (clusterId: string) => ReactNode
 }
 
 function formatTypeLabel(
@@ -85,6 +86,7 @@ export function DuplicateClusterList({
   onMerge,
   onDeleteEmpty,
   onDismissCluster,
+  renderReview,
 }: DuplicateClusterListProps) {
   const [dragSourceId, setDragSourceId] = useState<string | null>(null)
   const [dropTargetId, setDropTargetId] = useState<string | null>(null)
@@ -142,6 +144,7 @@ export function DuplicateClusterList({
             </div>
           </CardHeader>
           <CardContent className="space-y-2">
+            {renderReview?.(cluster.cluster_id)}
             {cluster.canonicals.map((canonical) => {
               const isDropTarget =
                 canEdit &&

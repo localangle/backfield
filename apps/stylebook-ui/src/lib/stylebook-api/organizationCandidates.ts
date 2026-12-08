@@ -177,6 +177,8 @@ export async function updateOrganizationCandidateNote(
 export interface SuggestedOrganizationCanonicalItem {
   canonical_id: string
   label: string
+  /** The server would link to this record without asking. */
+  strong?: boolean
   organization_type?: string | null
 }
 

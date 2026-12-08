@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { Breadcrumbs } from "@/components/Breadcrumbs"
 import { DuplicateClusterList } from "@/components/DuplicateClusterList"
@@ -33,11 +33,11 @@ import {
   deleteCanonicalOrganization,
   dismissCleanupIssue,
   getCleanupCheckResults,
-  getLatestCleanupCheckRun,
   listCleanupChecks,
   mergeCleanupLocationCanonical,
   mergeCleanupOrganizationCanonical,
   mergeCleanupPersonCanonical,
+  type CleanupCheck,
   type CleanupCheckRunStatus,
   type CleanupLocationIssue,
   type CleanupMismatchIssue,
@@ -51,6 +51,17 @@ import {
   type PaginatedCleanupQuestionablePeopleResponse,
 } from "@/lib/api"
 import { useCanEditStylebook } from "@/lib/stylebookEditContext"
+import { BulkAcceptRecommendations } from "@/components/BulkAcceptRecommendations"
+import { RecommendationSummary } from "@/components/RecommendationSummary"
+import {
+  acceptOutcomeMessage,
+  canAcceptRecommendation,
+  checkBulkAcceptItems,
+  checkResultAcceptItem,
+  describeCheckRecommendation,
+  type BulkAcceptTier,
+} from "@/lib/reviewRecommendations"
+import { acceptRecommendations, type CheckResultReview } from "@/lib/stylebook-api/review"
 import { placeExtractTypeLabel } from "@/lib/place-extract-type-label"
 
 const PER_PAGE = 25
@@ -89,6 +100,20 @@ async function deleteEmptyCleanupCanonical(
   }
 }
 
+/** Server reviews are keyed by the server cluster id; the page shows stable local ids. */
+function reviewsByStableClusterId(
+  paginated: PaginatedDuplicateClustersResponse,
+  stableClusters: PaginatedDuplicateClustersResponse["clusters"],
+): Record<string, CheckResultReview> {
+  const reviews = paginated.reviews ?? {}
+  const byStableId: Record<string, CheckResultReview> = {}
+  paginated.clusters.forEach((cluster, index) => {
+    const review = reviews[cluster.cluster_id]
+    if (review) byStableId[stableClusters[index].cluster_id] = review
+  })
+  return byStableId
+}
+
 function entitySingular(entityType: CleanupEntityType): string {
   switch (entityType) {
     case "person":
@@ -120,7 +145,11 @@ export default function CleanupCheck() {
   const urlQuery = searchParams.get("q") ?? ""
   const [searchQuery, setSearchQuery] = useState(() => urlQuery)
   const [loading, setLoading] = useState(true)
-  const [checkRunStatus, setCheckRunStatus] = useState<CleanupCheckRunStatus>("never_run")
+  const [checkSummary, setCheckSummary] = useState<CleanupCheck | null>(null)
+  const checkRunStatus: CleanupCheckRunStatus = checkSummary?.status ?? "never_run"
+  const [reviewsByItem, setReviewsByItem] = useState<Record<string, CheckResultReview>>({})
+  const [acceptingItemId, setAcceptingItemId] = useState<string | null>(null)
+  const [bulkAcceptTier, setBulkAcceptTier] = useState<BulkAcceptTier | null>(null)
   const [page, setPage] = useState(1)
   const [clusterResults, setClusterResults] =
     useState<PaginatedDuplicateClustersResponse | null>(null)
@@ -144,33 +173,19 @@ export default function CleanupCheck() {
     [catalogBasePath, catalogScopeSuffix, entityType],
   )
 
-  const refreshHubCheckCount = useCallback(async () => {
+  const refreshCheckSummary = useCallback(async () => {
     if (!stylebookSlug || !config) return
     try {
-      await listCleanupChecks({
-        stylebookSlug,
-        checkId: config.id,
-        project: cleanupProjectSlug,
-      })
+      const response = await listCleanupChecks({ stylebookSlug, checkId: config.id })
+      setCheckSummary(response.checks[0] ?? null)
     } catch {
-      // Hub refreshes on next visit; ignore background sync failures.
+      setCheckSummary(null)
     }
-  }, [stylebookSlug, config, cleanupProjectSlug])
+  }, [stylebookSlug, config])
 
   useEffect(() => {
-    if (!stylebookSlug || !config) return
-    void getLatestCleanupCheckRun({
-      stylebookSlug,
-      checkId: config.id,
-      project: cleanupProjectSlug,
-    })
-      .then((run) => {
-        setCheckRunStatus(run?.status ?? "never_run")
-      })
-      .catch(() => {
-        setCheckRunStatus("never_run")
-      })
-  }, [stylebookSlug, config, cleanupProjectSlug])
+    void refreshCheckSummary()
+  }, [refreshCheckSummary])
 
   useEffect(() => {
     setPage(1)
@@ -216,17 +231,17 @@ export default function CleanupCheck() {
       if (config.kind === "cluster") {
         dismissedCleanupPairsRef.current.clear()
         const paginated = response as PaginatedDuplicateClustersResponse
-        setClusterResults({
-          ...paginated,
-          clusters: assignStableClusterIds(
-            paginated.clusters,
-            clusterStableIdByMemberRef.current,
-            nextClusterStableIdRef,
-          ),
-        })
+        const stableClusters = assignStableClusterIds(
+          paginated.clusters,
+          clusterStableIdByMemberRef.current,
+          nextClusterStableIdRef,
+        )
+        setClusterResults({ ...paginated, clusters: stableClusters })
+        setReviewsByItem(reviewsByStableClusterId(paginated, stableClusters))
         setListResults(null)
       } else {
         setListResults(response as PaginatedCleanupListResults)
+        setReviewsByItem(response.reviews ?? {})
         setClusterResults(null)
       }
     } catch (error) {
@@ -276,7 +291,7 @@ export default function CleanupCheck() {
             ? applyMergeToClusterResults(prev, sourceId, targetId, result.relinked_substrate_count)
             : prev,
         )
-        void refreshHubCheckCount()
+        void refreshCheckSummary()
       } catch (error) {
         showError(
           error instanceof Error
@@ -293,7 +308,7 @@ export default function CleanupCheck() {
       findCanonicalLabel,
       showConfirm,
       showError,
-      refreshHubCheckCount,
+      refreshCheckSummary,
     ],
   )
 
@@ -312,7 +327,7 @@ export default function CleanupCheck() {
         setClusterResults((prev) =>
           prev ? applyDeleteEmptyToClusterResults(prev, canonicalId) : prev,
         )
-        void refreshHubCheckCount()
+        void refreshCheckSummary()
       } catch (error) {
         showError(
           error instanceof Error
@@ -321,7 +336,7 @@ export default function CleanupCheck() {
         )
       }
     },
-    [stylebookSlug, entityType, findCanonicalLabel, showConfirm, showError, refreshHubCheckCount],
+    [stylebookSlug, entityType, findCanonicalLabel, showConfirm, showError, refreshCheckSummary],
   )
 
   const handleDismissCluster = useCallback(
@@ -352,14 +367,14 @@ export default function CleanupCheck() {
         setClusterResults((prev) =>
           prev ? applyDismissClusterToResults(prev, clusterId) : prev,
         )
-        void refreshHubCheckCount()
+        void refreshCheckSummary()
       } catch (error) {
         showError(
           error instanceof Error ? error.message : "Failed to dismiss duplicate group",
         )
       }
     },
-    [stylebookSlug, config, showConfirm, showError, refreshHubCheckCount],
+    [stylebookSlug, config, showConfirm, showError, refreshCheckSummary],
   )
 
   const handleDismissListIssue = useCallback(
@@ -374,14 +389,14 @@ export default function CleanupCheck() {
         setListResults((prev) =>
           prev ? applyDismissCanonicalToListResults(prev, canonicalId) : prev,
         )
-        void refreshHubCheckCount()
+        void refreshCheckSummary()
       } catch (error) {
         showError(
           error instanceof Error ? error.message : "Failed to dismiss issue",
         )
       }
     },
-    [stylebookSlug, config, showError, refreshHubCheckCount],
+    [stylebookSlug, config, showError, refreshCheckSummary],
   )
 
   const isQuestionableCanonicalCheck =
@@ -437,7 +452,7 @@ export default function CleanupCheck() {
         setListResults((prev) =>
           prev ? applyDismissCanonicalToListResults(prev, canonicalId) : prev,
         )
-        void refreshHubCheckCount()
+        void refreshCheckSummary()
       } catch (error) {
         showError(
           error instanceof Error
@@ -446,7 +461,7 @@ export default function CleanupCheck() {
         )
       }
     },
-    [stylebookSlug, config, showError, refreshHubCheckCount],
+    [stylebookSlug, config, showError, refreshCheckSummary],
   )
 
   const handleKeepAllQuestionableCanonicals = useCallback(async () => {
@@ -474,14 +489,14 @@ export default function CleanupCheck() {
           total: Math.max(0, prev.total - rows.length),
         } as PaginatedCleanupListResults
       })
-      void refreshHubCheckCount()
+      void refreshCheckSummary()
     } catch (error) {
       showError(error instanceof Error ? error.message : "Failed to keep records")
     } finally {
       questionableBulkActionRef.current = null
       setQuestionableBulkAction(null)
     }
-  }, [stylebookSlug, config, loadAllQuestionableCanonicals, showError, refreshHubCheckCount])
+  }, [stylebookSlug, config, loadAllQuestionableCanonicals, showError, refreshCheckSummary])
 
   const handleDeleteAllQuestionableCanonicals = useCallback(async () => {
     if (!stylebookSlug || !config || questionableBulkActionRef.current !== null) return
@@ -520,7 +535,7 @@ export default function CleanupCheck() {
           } as PaginatedCleanupListResults
         })
       }
-      void refreshHubCheckCount()
+      void refreshCheckSummary()
       if (deleted > 0 && failures.length === 0) {
         return
       }
@@ -540,7 +555,103 @@ export default function CleanupCheck() {
       questionableBulkActionRef.current = null
       setQuestionableBulkAction(null)
     }
-  }, [stylebookSlug, config, loadAllQuestionableCanonicals, showError, refreshHubCheckCount])
+  }, [stylebookSlug, config, loadAllQuestionableCanonicals, showError, refreshCheckSummary])
+
+  const finishAccept = useCallback(
+    async (totals: { applied: number; skipped: number; failed: number }) => {
+      const message = acceptOutcomeMessage(totals)
+      if (message) showError(message)
+      await loadResults()
+      void refreshCheckSummary()
+    },
+    [loadResults, refreshCheckSummary, showError],
+  )
+
+  const handleAcceptRecommendation = useCallback(
+    async (itemId: string, review: CheckResultReview) => {
+      if (!stylebookSlug) return
+      let allowChanged = false
+      if (review.changed_since_review) {
+        const confirmed = await showConfirm(
+          "Records here changed after the review. Accept the recommendation anyway?",
+          { title: "Accept anyway?", confirmLabel: "Accept" },
+        )
+        if (!confirmed) return
+        allowChanged = true
+      }
+      const item = checkResultAcceptItem(review, { allowChanged })
+      if (!item) return
+      setAcceptingItemId(itemId)
+      try {
+        await finishAccept(await acceptRecommendations(stylebookSlug, [item]))
+      } catch (error) {
+        showError(error instanceof Error ? error.message : "Failed to accept the recommendation")
+      } finally {
+        setAcceptingItemId(null)
+      }
+    },
+    [stylebookSlug, showConfirm, showError, finishAccept],
+  )
+
+  const loadAllReviews = useCallback(async () => {
+    const all: Record<string, CheckResultReview> = {}
+    if (!stylebookSlug || !config) return all
+    let pageNum = 1
+    let hasNext = true
+    while (hasNext) {
+      const response = await getCleanupCheckResults({
+        stylebookSlug,
+        checkId: config.id,
+        page: pageNum,
+        perPage: 100,
+      })
+      Object.assign(all, response.reviews ?? {})
+      hasNext = response.has_next
+      pageNum += 1
+    }
+    return all
+  }, [stylebookSlug, config])
+
+  const handleBulkAccept = useCallback(
+    async (tier: BulkAcceptTier) => {
+      if (!stylebookSlug) return
+      setBulkAcceptTier(tier)
+      try {
+        const items = checkBulkAcceptItems(await loadAllReviews(), tier)
+        if (items.length > 0) {
+          await finishAccept(await acceptRecommendations(stylebookSlug, items))
+        }
+      } catch (error) {
+        showError(error instanceof Error ? error.message : "Failed to accept recommendations")
+      } finally {
+        setBulkAcceptTier(null)
+      }
+    },
+    [stylebookSlug, loadAllReviews, finishAccept, showError],
+  )
+
+  const renderReview = useCallback(
+    (itemId: string): ReactNode => {
+      const review = reviewsByItem[itemId]
+      const recommendation = review?.recommendation
+      if (!review || !recommendation) return null
+      return (
+        <RecommendationSummary
+          className="mt-1 mb-2"
+          recommendation={recommendation}
+          description={describeCheckRecommendation(recommendation, findCanonicalLabel)}
+          changedSinceReview={review.changed_since_review}
+          accepting={acceptingItemId === itemId}
+          onAccept={
+            canEdit && canAcceptRecommendation(recommendation)
+              ? () => void handleAcceptRecommendation(itemId, review)
+              : undefined
+          }
+        />
+      )
+    },
+    [reviewsByItem, findCanonicalLabel, acceptingItemId, canEdit, handleAcceptRecommendation],
+  )
 
   const pagination = useMemo(() => {
     if (clusterResults) {
@@ -644,6 +755,14 @@ export default function CleanupCheck() {
         </div>
       ) : null}
 
+      {canEdit && isClusterCheck && !needsRun ? (
+        <BulkAcceptRecommendations
+          counts={checkSummary?.tiers ?? null}
+          acceptingTier={bulkAcceptTier}
+          onAccept={(tier) => void handleBulkAccept(tier)}
+        />
+      ) : null}
+
       {loading ? (
         <div className="flex items-center gap-2 text-muted-foreground py-8">
           <Loader2 className="h-5 w-5 animate-spin" />
@@ -652,10 +771,10 @@ export default function CleanupCheck() {
       ) : needsRun ? (
         <p className="text-muted-foreground py-8 text-center">
           {checkRunStatus === "running" || checkRunStatus === "queued"
-            ? "This review is running. Results will appear here when it finishes."
+            ? "A review is running. Results will appear here when it reaches this list."
             : checkRunStatus === "failed"
-              ? "This review failed. Run it again from the Review tab to see candidates."
-              : "Run this review from the Review tab to see candidates."}
+              ? "This part of the last review had a problem. Run a new review from the Review tab."
+              : "Run a review from the Review tab to see results here."}
         </p>
       ) : pageExhaustedWithMore ? (
         <EmptyCleanupPageAction
@@ -669,6 +788,7 @@ export default function CleanupCheck() {
           detailHref={detailHref}
           linkedRecordLabel={linkedRecordLabel}
           canEdit={canEdit}
+          renderReview={renderReview}
           onMerge={canEdit ? handleMerge : undefined}
           onDeleteEmpty={canEdit ? handleDeleteEmpty : undefined}
           onDismissCluster={canEdit ? handleDismissCluster : undefined}
@@ -678,6 +798,7 @@ export default function CleanupCheck() {
           canonicals={(listResults as PaginatedCleanupLocationIssuesResponse | null)?.canonicals ?? []}
           locationDetailHref={detailHref}
           canEdit={canEdit}
+          renderReview={renderReview}
           onDismiss={canEdit ? handleDismissListIssue : undefined}
         />
       ) : isQuestionableCanonicalCheck ? (
@@ -687,6 +808,7 @@ export default function CleanupCheck() {
           entityType={entityType}
           detailHref={detailHref}
           canEdit={canEdit}
+          renderReview={renderReview}
           bulkAction={questionableBulkAction}
           onKeep={canEdit ? handleKeepQuestionableCanonical : undefined}
           onDelete={canEdit ? handleDeleteQuestionableCanonical : undefined}
@@ -699,6 +821,7 @@ export default function CleanupCheck() {
           entityType={entityType}
           detailHref={detailHref}
           canEdit={canEdit}
+          renderReview={renderReview}
           onDismiss={canEdit ? handleDismissListIssue : undefined}
         />
       )}
@@ -762,12 +885,14 @@ function MismatchedLinksList({
   detailHref,
   canEdit = false,
   onDismiss,
+  renderReview,
 }: {
   canonicals: CleanupMismatchIssue[]
   entityType: CleanupEntityType
   detailHref: (canonicalId: string) => string
   canEdit?: boolean
   onDismiss?: (canonicalId: string) => void | Promise<void>
+  renderReview?: (canonicalId: string) => ReactNode
 }) {
   const emptyLabel =
     entityType === "person"
@@ -849,6 +974,7 @@ function MismatchedLinksList({
                   >
                     {canonical.label}
                   </Link>
+                  {renderReview?.(canonical.id)}
                 </td>
                 <td className="px-3 py-3 text-muted-foreground min-w-0">
                   <span className="block truncate" title={examplesText}>
@@ -936,6 +1062,7 @@ function QuestionableCanonicalsList({
   onDelete,
   onKeepAll,
   onDeleteAll,
+  renderReview,
 }: {
   canonicals: CleanupQuestionableCanonicalIssue[]
   totalOpen: number
@@ -947,6 +1074,7 @@ function QuestionableCanonicalsList({
   onDelete?: (canonicalId: string) => void | Promise<void>
   onKeepAll?: () => void | Promise<void>
   onDeleteAll?: () => void | Promise<void>
+  renderReview?: (canonicalId: string) => ReactNode
 }) {
   const showActions = canEdit && onKeep && onDelete
   const showBulkActions = showActions && onKeepAll && onDeleteAll && totalOpen > 0
@@ -1052,6 +1180,7 @@ function QuestionableCanonicalsList({
                   >
                     {canonical.label}
                   </Link>
+                  {renderReview?.(canonical.id)}
                   <div className="mt-1 text-xs text-muted-foreground whitespace-normal break-words leading-snug">
                     {entityType === "person" && canonical.person_type
                       ? placeExtractTypeLabel(canonical.person_type)
@@ -1146,11 +1275,13 @@ function GeographyIssuesList({
   locationDetailHref,
   canEdit = false,
   onDismiss,
+  renderReview,
 }: {
   canonicals: CleanupLocationIssue[]
   locationDetailHref: (canonicalId: string) => string
   canEdit?: boolean
   onDismiss?: (canonicalId: string) => void | Promise<void>
+  renderReview?: (canonicalId: string) => ReactNode
 }) {
   if (canonicals.length === 0) {
     return (
@@ -1211,6 +1342,7 @@ function GeographyIssuesList({
                 >
                   {canonical.label}
                 </Link>
+                {renderReview?.(canonical.id)}
               </td>
               <td className="px-3 py-3 text-muted-foreground min-w-0">
                 <span

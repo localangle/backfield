@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useProjectCatalogScope } from "@/lib/catalogNavigation"
 import { candidateReviewProjectSlug } from "@/lib/stylebook-api/stylebookCandidates"
-import { pickCreateLinkNudge, duplicateCreateNewSummary } from "@/lib/candidateQueueSimilarity"
+import {
+  createRecommendationGroupsOnPage,
+  pickCreateLinkNudge,
+} from "@/lib/candidateQueueSimilarity"
 import { suggestedRowAction } from "@/lib/candidateQueueSuggestions"
 import { useCandidateQueueToasts } from "@/lib/useCandidateQueueToasts"
 import { useCandidateQueueInlineNote } from "@/lib/useCandidateQueueInlineNote"
@@ -14,8 +17,20 @@ import type {
   CandidateQueueStatus,
   QueueCandidateBase,
 } from "@/lib/entityConfigs/candidateQueueTypes"
+import {
+  acceptOutcomeMessage,
+  candidateAcceptItem,
+  candidateBulkAcceptItems,
+  type BulkAcceptTier,
+} from "@/lib/reviewRecommendations"
+import {
+  acceptRecommendations,
+  getReviewQueues,
+  type TierCounts,
+} from "@/lib/stylebook-api/review"
 
 export const REVIEW_QUEUE_PAGE_SIZE = 100
+const BULK_ACCEPT_PAGE_SIZE = 200
 
 export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
   config: CandidateQueuePageConfig<TCandidate>,
@@ -107,18 +122,10 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     [config.createDialog],
   )
 
-  const duplicateCreateNewOnPage = useMemo(
-    () => duplicateCreateNewSummary(candidates, getCandidateCreateDisplayName),
+  const createGroupsOnPage = useMemo(
+    () => createRecommendationGroupsOnPage(candidates, getCandidateCreateDisplayName),
     [candidates, getCandidateCreateDisplayName],
   )
-
-  const duplicateCreateNewCountByNameKey = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const cluster of duplicateCreateNewOnPage.clusters) {
-      counts.set(cluster.nameKey, cluster.count)
-    }
-    return counts
-  }, [duplicateCreateNewOnPage])
 
   const createModalCandidate = useMemo(
     () => (createModalId === null ? undefined : candidates.find((x) => x.id === createModalId)),
@@ -326,7 +333,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       }
       try {
         const res = await config.api.getSuggestedCanonicals(candidate.project_slug, candidateId, 16)
-        const nudge = pickCreateLinkNudge(res.suggestions, draft)
+        const nudge = pickCreateLinkNudge(res.suggestions)
         setCreateLinkNudge(
           nudge ? { canonicalId: nudge.canonicalId, label: nudge.label } : null,
         )
@@ -550,6 +557,82 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     [stylebookSlug, config.api, refreshListQuiet],
   )
 
+  const [queueTiers, setQueueTiers] = useState<TierCounts | null>(null)
+  const [acceptingRecommendationId, setAcceptingRecommendationId] = useState<number | null>(null)
+  const [bulkAcceptTier, setBulkAcceptTier] = useState<BulkAcceptTier | null>(null)
+
+  const refreshQueueTiers = useCallback(async () => {
+    if (!stylebookSlug) return
+    try {
+      const { queues } = await getReviewQueues(stylebookSlug, projectSlug || undefined)
+      const queue = queues.find((row) => row.id === `candidates-${config.entitySlug}`)
+      setQueueTiers(queue?.counts.tiers ?? null)
+    } catch {
+      setQueueTiers(null)
+    }
+  }, [stylebookSlug, projectSlug, config.entitySlug])
+
+  useEffect(() => {
+    if (status === "open") void refreshQueueTiers()
+  }, [status, refreshQueueTiers])
+
+  const finishAccept = useCallback(
+    async (totals: { applied: number; skipped: number; failed: number }) => {
+      setError(acceptOutcomeMessage(totals))
+      await refreshListQuiet()
+      void refreshQueueTiers()
+    },
+    [refreshListQuiet, refreshQueueTiers],
+  )
+
+  const acceptRecommendation = useCallback(
+    async (candidate: TCandidate, options: { allowChanged?: boolean } = {}) => {
+      const item = candidateAcceptItem(config.entitySlug, candidate, options)
+      if (!stylebookSlug || !item) return
+      setAcceptingRecommendationId(candidate.id)
+      setError(null)
+      try {
+        await finishAccept(await acceptRecommendations(stylebookSlug, [item]))
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to accept the recommendation")
+      } finally {
+        setAcceptingRecommendationId(null)
+      }
+    },
+    [stylebookSlug, config.entitySlug, finishAccept],
+  )
+
+  const acceptAllInTier = useCallback(
+    async (tier: BulkAcceptTier) => {
+      if (!stylebookSlug) return
+      setBulkAcceptTier(tier)
+      setError(null)
+      try {
+        const rows: TCandidate[] = []
+        let offset = 0
+        let hasNext = true
+        while (hasNext) {
+          const page = await config.api.list(stylebookSlug, projectSlug || undefined, "open", {
+            limit: BULK_ACCEPT_PAGE_SIZE,
+            offset,
+          })
+          rows.push(...page.candidates)
+          hasNext = page.has_next
+          offset += BULK_ACCEPT_PAGE_SIZE
+        }
+        const items = candidateBulkAcceptItems(config.entitySlug, rows, tier)
+        if (items.length > 0) {
+          await finishAccept(await acceptRecommendations(stylebookSlug, items))
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to accept recommendations")
+      } finally {
+        setBulkAcceptTier(null)
+      }
+    },
+    [stylebookSlug, projectSlug, config.api, config.entitySlug, finishAccept],
+  )
+
   const toggleExpanded = useCallback(
     async (candidate: TCandidate) => {
       const next = expandedId === candidate.id ? null : candidate.id
@@ -615,8 +698,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     listHasPrev,
     listTotalPages,
     candidates,
-    duplicateCreateNewOnPage,
-    duplicateCreateNewCountByNameKey,
+    createGroupsOnPage,
     getCandidateCreateDisplayName,
     status,
     setStatus,
@@ -629,6 +711,9 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
+    acceptingRecommendationId,
+    bulkAcceptTier,
+    queueTiers,
     linkModalId,
     linkModalInitialCanonicalId,
     linkModalSearchQuery,
@@ -645,6 +730,8 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     toggleExpanded,
     handleDefer,
     handleClearRecommendation,
+    acceptRecommendation,
+    acceptAllInTier,
     linkCandidateToSuggestedCanonical,
     openCreateModal,
     closeCreateModal,

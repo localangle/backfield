@@ -20,6 +20,7 @@ from stylebook_api.deps import get_auth, get_session
 from stylebook_api.entities.location import candidates as location_candidates
 from stylebook_api.entities.organization import candidates as organization_candidates
 from stylebook_api.entities.person import candidates as person_candidates
+from stylebook_api.helpers.candidate_review_display import attach_candidate_reviews
 from stylebook_api.stylebook_scope import (
     optional_project_filter_to_ids,
     require_stylebook_by_slug_in_auth_org,
@@ -28,6 +29,11 @@ from stylebook_api.stylebook_scope import (
 router = APIRouter(prefix="/v1/stylebooks", tags=["stylebook-candidates"])
 
 CandidateEntityType = Literal["locations", "people", "organizations"]
+_SINGULAR: dict[CandidateEntityType, str] = {
+    "locations": "location",
+    "people": "person",
+    "organizations": "organization",
+}
 
 
 class CandidateProjectCount(BaseModel):
@@ -114,7 +120,7 @@ def _scope(
     auth: dict[str, Any],
     stylebook_slug: str,
     project_slug: str | None,
-) -> tuple[list[int], dict[int, BackfieldProject]]:
+) -> tuple[int, list[int], dict[int, BackfieldProject]]:
     stylebook = require_stylebook_by_slug_in_auth_org(
         session,
         auth=auth,
@@ -135,7 +141,7 @@ def _scope(
         ).all()
         if project.id is not None
     }
-    return project_ids, projects
+    return int(stylebook.id), project_ids, projects
 
 
 def _validate_status(status: str) -> None:
@@ -161,7 +167,7 @@ def list_candidates(
     auth: dict[str, Any] = Depends(get_auth),
 ) -> PaginatedCandidatesResponse:
     _validate_status(status)
-    project_ids, projects = _scope(
+    stylebook_id, project_ids, projects = _scope(
         session,
         auth=auth,
         stylebook_slug=stylebook_slug,
@@ -189,6 +195,14 @@ def list_candidates(
         payload = serializer(row)
         payload.update(project_slug=project.slug, project_name=project.name)
         candidates.append(payload)
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type=_SINGULAR[entity_type],
+        project_ids=project_ids,
+        rows=list(rows),
+        candidates=candidates,
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -213,7 +227,7 @@ def count_candidates(
     auth: dict[str, Any] = Depends(get_auth),
 ) -> CandidateCountResponse:
     _validate_status(status)
-    project_ids, projects = _scope(
+    _stylebook_id, project_ids, projects = _scope(
         session,
         auth=auth,
         stylebook_slug=stylebook_slug,
@@ -261,7 +275,7 @@ def list_candidate_types(
     auth: dict[str, Any] = Depends(get_auth),
 ) -> CandidateTypesResponse:
     _validate_status(status)
-    project_ids, _ = _scope(
+    _stylebook_id, project_ids, _ = _scope(
         session,
         auth=auth,
         stylebook_slug=stylebook_slug,

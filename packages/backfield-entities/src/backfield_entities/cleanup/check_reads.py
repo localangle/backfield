@@ -23,7 +23,6 @@ from backfield_entities.quality.check_runs import (
     CleanupRunScope,
     cleanup_algorithm_version,
     cleanup_scope_hash,
-    count_visible_cached_results,
     get_latest_cleanup_check_run,
     get_latest_succeeded_cleanup_check_run,
     list_visible_cached_results,
@@ -37,7 +36,12 @@ from backfield_entities.quality.finders.duplicate_locations import (
     DEFAULT_FULL_SIMILARITY_THRESHOLD,
     DEFAULT_HEAD_SIMILARITY_THRESHOLD,
 )
-from backfield_entities.review.recommendation import Recommendation
+from backfield_entities.review.recommendation import (
+    QueueCounts,
+    Recommendation,
+    TierCounts,
+    count_queue,
+)
 from backfield_entities.review.staleness import (
     ReviewedItemState,
     active_canonical_ids,
@@ -60,6 +64,12 @@ class CheckSummary(BaseModel):
     algorithm_version: str
     status: str = Field(description="`never_run`, `queued`, `running`, `succeeded` or `failed`.")
     open_count: int = Field(description="Open results in the last finished run.")
+    changed_count: int = Field(
+        default=0, description="Open results with a record changed after the review."
+    )
+    tiers: TierCounts = Field(
+        default_factory=TierCounts, description="Open results by recommendation tier."
+    )
     run_id: str | None = None
     completed_at: datetime | None = None
     error_message: str | None = None
@@ -198,23 +208,11 @@ def _summary(
             session, stylebook_id=scope.stylebook_id, check_id=check.id, scope_hash=scope_hash
         )
     )
-    if finished is not None and project_id is None:
-        summary.open_count = count_visible_cached_results(
-            session,
-            run_id=str(finished.id),
-            stylebook_id=scope.stylebook_id,
-            check_id=check.id,
-        )
-    elif finished is not None and project_id is not None:
-        visible = list_visible_cached_results(
-            session,
-            run_id=str(finished.id),
-            stylebook_id=scope.stylebook_id,
-            check_id=check.id,
-            query=None,
-        )
-        summary.open_count = len(_in_project(session, check, visible, project_id=project_id))
     if finished is not None:
+        counts = check_queue_counts(session, check, run=finished, project_id=project_id)
+        summary.open_count = counts.open
+        summary.changed_count = counts.changed
+        summary.tiers = counts.tiers
         summary.completed_at = finished.completed_at
     return summary
 
@@ -344,6 +342,50 @@ def reviewed_result_states(
     ]
 
 
+def _open_rows(
+    session: Session,
+    check: CleanupCheckDef,
+    *,
+    run: StylebookCleanupCheckRun,
+    project_id: int | None,
+    query: str | None,
+    filters: ExportFilters,
+) -> tuple[list[StylebookCleanupCheckResult], set[str]]:
+    """Visible results a reader should see now, and which of their members are still active."""
+    stylebook_id = int(run.stylebook_id)
+    visible = list_visible_cached_results(
+        session, run_id=str(run.id), stylebook_id=stylebook_id, check_id=check.id, query=query
+    )
+    if project_id is not None:
+        visible = _in_project(session, check, visible, project_id=project_id)
+    if filters.mentioned_from is not None or filters.mentioned_to is not None:
+        visible = _within_mention_range(session, check, visible, filters)
+    active_ids = _active_ids_for(session, check, stylebook_id=stylebook_id, rows=visible)
+    # Merges and retirements since the run shrink clusters; one member left is nothing to review.
+    visible = [
+        row
+        for row in visible
+        if row.item_kind != "cluster"
+        or sum(1 for cid in _member_ids(row) if cid in active_ids) >= 2
+    ]
+    return visible, active_ids
+
+
+def check_queue_counts(
+    session: Session,
+    check: CleanupCheckDef,
+    *,
+    run: StylebookCleanupCheckRun,
+    project_id: int | None,
+) -> QueueCounts:
+    """Open, changed, and per-tier counts for one check's latest finished results."""
+    rows, active_ids = _open_rows(
+        session, check, run=run, project_id=project_id, query=None, filters=ExportFilters()
+    )
+    states = reviewed_result_states(session, check, run=run, rows=rows, active_ids=active_ids)
+    return count_queue([(state.recommendation, state.changed_since_review) for state in states])
+
+
 def get_check_results(
     session: Session,
     check: CleanupCheckDef,
@@ -378,25 +420,9 @@ def get_check_results(
     )
     if run is None:
         return empty
-    visible = list_visible_cached_results(
-        session,
-        run_id=str(run.id),
-        stylebook_id=scope.stylebook_id,
-        check_id=check.id,
-        query=query,
+    visible, active_ids = _open_rows(
+        session, check, run=run, project_id=project_id, query=query, filters=filters
     )
-    if project_id is not None:
-        visible = _in_project(session, check, visible, project_id=project_id)
-    if filters.mentioned_from is not None or filters.mentioned_to is not None:
-        visible = _within_mention_range(session, check, visible, filters)
-    active_ids = _active_ids_for(session, check, stylebook_id=scope.stylebook_id, rows=visible)
-    # Merges and retirements since the run shrink clusters; one member left is nothing to review.
-    visible = [
-        row
-        for row in visible
-        if row.item_kind != "cluster"
-        or sum(1 for cid in _member_ids(row) if cid in active_ids) >= 2
-    ]
     remaining = [row for row in visible if row.ordinal > after_ordinal]
     page = remaining[:limit]
     has_more = len(remaining) > limit

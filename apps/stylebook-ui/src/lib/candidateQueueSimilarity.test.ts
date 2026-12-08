@@ -1,59 +1,47 @@
 import { describe, expect, it } from "vitest"
 import {
-  candidateQueueNameKey,
-  duplicateCreateNewClusters,
-  duplicateCreateNewSummary,
+  createRecommendationGroupsOnPage,
   normalizeLabelForCompare,
+  pickCreateLinkNudge,
 } from "@/lib/candidateQueueSimilarity"
+
+function row(id: number, name: string, reviewGroup: number[] = []) {
+  return {
+    id,
+    project_id: 1,
+    project_slug: "news",
+    project_name: "News",
+    name,
+    review_group: reviewGroup,
+  }
+}
 
 describe("candidateQueueSimilarity", () => {
   it("normalizes labels for comparison", () => {
     expect(normalizeLabelForCompare("  Ronald  Acuña ")).toBe("ronald acuna")
   })
 
-  it("groups duplicate create-new suggestions by normalized name", () => {
+  it("lists each server create group once, sized across the whole queue", () => {
     const rows = [
-      {
-        id: 1,
-        project_id: 1,
-        project_slug: "news",
-        project_name: "News",
-        canonical_suggestion: { suggested_action: "materialize_new" },
-        name: "Ronald Acuña",
-      },
-      {
-        id: 2,
-        project_id: 1,
-        project_slug: "news",
-        project_name: "News",
-        canonical_suggestion: { suggested_action: "materialize_new" },
-        name: "Ronald Acuña",
-      },
-      {
-        id: 3,
-        project_id: 1,
-        project_slug: "news",
-        project_name: "News",
-        canonical_suggestion: { suggested_action: "link_existing" },
-        name: "Ronald Acuña",
-      },
-      {
-        id: 4,
-        project_id: 1,
-        project_slug: "news",
-        project_name: "News",
-        canonical_suggestion: { suggested_action: "materialize_new" },
-        name: "Mike Trout",
-      },
+      row(1, "Ronald Acuña", [1, 2, 9]),
+      row(2, "Ronald Acuña", [9, 2, 1]),
+      row(3, "Ronald Acuña"),
+      row(4, "Mike Trout", [4, 5]),
     ]
 
-    const clusters = duplicateCreateNewClusters(rows, (row) => row.name)
-    expect(clusters).toEqual([
-      { nameKey: candidateQueueNameKey("Ronald Acuña"), displayName: "Ronald Acuña", count: 2 },
+    expect(createRecommendationGroupsOnPage(rows, (candidate) => candidate.name)).toEqual([
+      { key: "1,2,9", displayName: "Ronald Acuña", count: 3 },
+      { key: "4,5", displayName: "Mike Trout", count: 2 },
     ])
+  })
 
-    const summary = duplicateCreateNewSummary(rows, (row) => row.name)
-    expect(summary.duplicateNameCount).toBe(1)
-    expect(summary.totalExtraRows).toBe(1)
+  it("nudges toward the server's strong match only", () => {
+    expect(
+      pickCreateLinkNudge([
+        { canonical_id: "a", label: "Ronald Acuna" },
+        { canonical_id: "b", label: "Ronald Acuña Jr.", strong: true },
+      ]),
+    ).toEqual({ canonicalId: "b", label: "Ronald Acuña Jr." })
+    expect(pickCreateLinkNudge([{ canonical_id: "a", label: "Ronald Acuña" }])).toBeNull()
   })
 })

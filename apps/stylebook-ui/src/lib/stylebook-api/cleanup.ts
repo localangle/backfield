@@ -1,4 +1,5 @@
 import { stylebookJsonFetch } from "@/lib/stylebook-api/client"
+import type { CheckResultReview, TierCounts } from "@/lib/stylebook-api/review"
 
 export type CleanupCheckKind = "cluster" | "list"
 
@@ -17,27 +18,16 @@ export interface CleanupCheck {
   entity_type: string
   kind: CleanupCheckKind
   count: number
+  /** Open results with a record changed after the review. */
+  changed_count: number
+  /** Open results by recommendation tier; changed ones count as needs review. */
+  tiers: TierCounts
   status: CleanupCheckRunStatus
   run_id?: string | null
   started_at?: string | null
   completed_at?: string | null
   ran_at?: string | null
   error_message?: string | null
-}
-
-export interface CleanupCheckRun {
-  id: string
-  stylebook_id: number
-  check_id: string
-  status: Exclude<CleanupCheckRunStatus, "never_run">
-  scope_hash: string
-  candidate_count: number
-  error_message?: string | null
-  started_at?: string | null
-  completed_at?: string | null
-  ran_at?: string | null
-  created_at: string
-  updated_at: string
 }
 
 export interface CleanupChecksResponse {
@@ -74,6 +64,8 @@ export interface PaginatedDuplicateClustersResponse {
   per_page: number
   has_next: boolean
   has_prev: boolean
+  /** Review fields keyed by cluster id (clusters) or record id (lists). */
+  reviews?: Record<string, CheckResultReview>
 }
 
 export type LocationGeographyIssueKind = "missing_geometry" | "distant_linked_places"
@@ -102,6 +94,8 @@ export interface PaginatedCleanupLocationIssuesResponse {
   per_page: number
   has_next: boolean
   has_prev: boolean
+  /** Review fields keyed by cluster id (clusters) or record id (lists). */
+  reviews?: Record<string, CheckResultReview>
 }
 
 export interface CleanupMismatchIssue {
@@ -129,6 +123,8 @@ export interface PaginatedCleanupMismatchIssuesResponse {
   per_page: number
   has_next: boolean
   has_prev: boolean
+  /** Review fields keyed by cluster id (clusters) or record id (lists). */
+  reviews?: Record<string, CheckResultReview>
 }
 
 export interface CleanupQuestionableOrganizationIssue extends CleanupMismatchIssue {
@@ -160,6 +156,8 @@ export interface PaginatedCleanupQuestionableOrganizationsResponse {
   per_page: number
   has_next: boolean
   has_prev: boolean
+  /** Review fields keyed by cluster id (clusters) or record id (lists). */
+  reviews?: Record<string, CheckResultReview>
 }
 
 export interface PaginatedCleanupQuestionablePeopleResponse {
@@ -169,6 +167,8 @@ export interface PaginatedCleanupQuestionablePeopleResponse {
   per_page: number
   has_next: boolean
   has_prev: boolean
+  /** Review fields keyed by cluster id (clusters) or record id (lists). */
+  reviews?: Record<string, CheckResultReview>
 }
 
 export type PaginatedCleanupListResults =
@@ -179,7 +179,6 @@ export type PaginatedCleanupListResults =
 
 export interface ListCleanupChecksParams {
   stylebookSlug: string
-  project?: string
   checkId?: string
 }
 
@@ -211,129 +210,16 @@ function paginatedClusterQuery(params: GetCleanupCheckResultsParams): string {
   return q.toString()
 }
 
-function cleanupCheckRunPath(stylebookSlug: string, checkId: string): string {
-  return `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/cleanup/checks/${encodeURIComponent(checkId)}/runs`
-}
-
-function cleanupScopeQuery(project?: string): string {
-  const q = new URLSearchParams()
-  if (project) q.set("project", project)
-  return q.toString()
-}
-
 export async function listCleanupChecks(
   params: ListCleanupChecksParams & { signal?: AbortSignal },
 ): Promise<CleanupChecksResponse> {
   const q = new URLSearchParams()
-  if (params.project) q.set("project", params.project)
   if (params.checkId) q.set("check_id", params.checkId)
   const suffix = q.toString() ? `?${q.toString()}` : ""
   return stylebookJsonFetch<CleanupChecksResponse>(
     `${cleanupChecksPath(params.stylebookSlug)}${suffix}`,
     { cache: "no-store", signal: params.signal },
   )
-}
-
-export async function startCleanupCheckRun(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-}): Promise<CleanupCheckRun> {
-  const suffix = cleanupScopeQuery(params.project)
-  return stylebookJsonFetch<CleanupCheckRun>(
-    `${cleanupCheckRunPath(params.stylebookSlug, params.checkId)}${suffix ? `?${suffix}` : ""}`,
-    { method: "POST" },
-  )
-}
-
-export async function cancelCleanupCheckRun(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-}): Promise<CleanupCheckRun> {
-  const suffix = cleanupScopeQuery(params.project)
-  return stylebookJsonFetch<CleanupCheckRun>(
-    `${cleanupCheckRunPath(params.stylebookSlug, params.checkId)}/cancel${suffix ? `?${suffix}` : ""}`,
-    { method: "POST" },
-  )
-}
-
-export async function getLatestCleanupCheckRun(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-}): Promise<CleanupCheckRun | null> {
-  const suffix = cleanupScopeQuery(params.project)
-  return stylebookJsonFetch<CleanupCheckRun | null>(
-    `${cleanupCheckRunPath(params.stylebookSlug, params.checkId)}/latest${suffix ? `?${suffix}` : ""}`,
-  )
-}
-
-const ACTIVE_RUN_STATUSES = new Set<CleanupCheckRun["status"]>(["queued", "running"])
-
-export async function pollCleanupCheckRun(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-  intervalMs?: number
-}): Promise<CleanupCheckRun> {
-  const intervalMs = params.intervalMs ?? 1500
-  let latest = await getLatestCleanupCheckRun(params)
-  if (!latest) {
-    throw new Error(`Review run not found: ${params.checkId}`)
-  }
-  while (ACTIVE_RUN_STATUSES.has(latest.status)) {
-    await new Promise((resolve) => window.setTimeout(resolve, intervalMs))
-    latest = await getLatestCleanupCheckRun(params)
-    if (!latest) {
-      throw new Error(`Review run not found: ${params.checkId}`)
-    }
-  }
-  return latest
-}
-
-/** Start a check run, wait for completion, and return the refreshed hub row. */
-export async function runCleanupCheck(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-}): Promise<CleanupCheck> {
-  await startCleanupCheckRun(params)
-  await pollCleanupCheckRun(params)
-  const response = await listCleanupChecks({
-    stylebookSlug: params.stylebookSlug,
-    project: params.project,
-    checkId: params.checkId,
-  })
-  const check = response.checks.find((row) => row.id === params.checkId)
-  if (!check) {
-    throw new Error(`Review not found: ${params.checkId}`)
-  }
-  return check
-}
-
-/** @deprecated Use runCleanupCheck */
-export async function runCleanupCheckCount(
-  params: ListCleanupChecksParams & { checkId: string },
-): Promise<CleanupCheck> {
-  return runCleanupCheck({
-    stylebookSlug: params.stylebookSlug,
-    checkId: params.checkId,
-    project: params.project,
-  })
-}
-
-/** @deprecated Use runCleanupCheck */
-export async function refreshPersistedCleanupCheckCount(params: {
-  stylebookSlug: string
-  checkId: string
-  project?: string
-}): Promise<{ ranAtIso: string; count: number }> {
-  const check = await runCleanupCheck(params)
-  return {
-    ranAtIso: check.completed_at ?? check.ran_at ?? new Date().toISOString(),
-    count: check.count,
-  }
 }
 
 export async function getDuplicateLocationClusters(

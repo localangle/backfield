@@ -280,6 +280,7 @@ def _list_open_candidates(
         session,
         stylebook_id=project.stylebook_id,
         entity_type="location",
+        project_ids=[project_id],
         rows=rows,
         candidates=[_candidate_dict_with_project(r, project) for r in rows],
     )
@@ -318,6 +319,7 @@ def _list_deferred_candidates(
         session,
         stylebook_id=project.stylebook_id,
         entity_type="location",
+        project_ids=[project_id],
         rows=rows,
         candidates=[_candidate_dict_with_project(r, project) for r in rows],
     )

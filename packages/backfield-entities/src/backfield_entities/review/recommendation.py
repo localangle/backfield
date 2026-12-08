@@ -65,6 +65,34 @@ class Recommendation(BaseModel):
     created_at: datetime | None = None
 
 
+class TierCounts(BaseModel):
+    confident: int = 0
+    likely: int = 0
+    needs_review: int = 0
+
+
+class QueueCounts(BaseModel):
+    open: int = Field(default=0, description="Open items in the queue.")
+    changed: int = Field(default=0, description="Items with a record changed after the review.")
+    tiers: TierCounts = Field(
+        default_factory=TierCounts,
+        description="Recommendations by tier; changed items count as needs review.",
+    )
+
+
+def count_queue(reviews: list[tuple[Recommendation | None, bool]]) -> QueueCounts:
+    """Tally ``(recommendation, changed_since_review)`` pairs for one queue."""
+    counts = QueueCounts(open=len(reviews))
+    for recommendation, changed in reviews:
+        if changed:
+            counts.changed += 1
+        if recommendation is None:
+            continue
+        tier = "needs_review" if changed else recommendation.tier
+        setattr(counts.tiers, tier, getattr(counts.tiers, tier) + 1)
+    return counts
+
+
 def assign_tier(
     *,
     rules_decisive: bool,

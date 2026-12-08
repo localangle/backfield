@@ -48,7 +48,9 @@ import {
 } from "@/components/ui/table"
 import Pagination from "@/components/Pagination"
 import { cn } from "@/lib/utils"
-import { candidateQueueNameKey } from "@/lib/candidateQueueSimilarity"
+import { useAppMessage } from "@/components/AppMessageProvider"
+import { BulkAcceptRecommendations } from "@/components/BulkAcceptRecommendations"
+import { RecommendationSummary } from "@/components/RecommendationSummary"
 import { updateCandidateProjectFilter } from "@/lib/candidateQueueState"
 import {
   candidateProjectFilterState,
@@ -83,6 +85,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
   const crumbRoot = useScopeBreadcrumbRoot()
   const stylebookLabel = useSelectedStylebookLabel()
   const [, setSearchParams] = useSearchParams()
+  const { showConfirm } = useAppMessage()
 
   const page = useCandidateQueuePage(config)
   const {
@@ -99,9 +102,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     listHasPrev,
     listTotalPages,
     candidates,
-    duplicateCreateNewOnPage,
-    duplicateCreateNewCountByNameKey,
-    getCandidateCreateDisplayName,
+    createGroupsOnPage,
     status,
     setStatus,
     query,
@@ -113,6 +114,9 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
+    acceptingRecommendationId,
+    bulkAcceptTier,
+    queueTiers,
     linkModalId,
     linkModalInitialCanonicalId,
     linkModalSearchQuery,
@@ -129,6 +133,8 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     toggleExpanded,
     handleDefer,
     handleClearRecommendation,
+    acceptRecommendation,
+    acceptAllInTier,
     linkCandidateToSuggestedCanonical,
     openCreateModal,
     closeCreateModal,
@@ -154,14 +160,23 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
     linkingSuggestedId !== null ||
     clearingRecommendationId !== null
 
-  const duplicateCreateNewBannerNames = duplicateCreateNewOnPage.clusters
+  const createGroupBannerNames = createGroupsOnPage
     .slice(0, 3)
-    .map((cluster) =>
-      cluster.count > 2
-        ? `${cluster.displayName} (${cluster.count})`
-        : cluster.displayName,
-    )
+    .map((group) => (group.count > 2 ? `${group.displayName} (${group.count})` : group.displayName))
     .join(", ")
+
+  const acceptCandidateRecommendation = async (candidate: (typeof candidates)[number]) => {
+    if (candidate.changed_since_review) {
+      const confirmed = await showConfirm(
+        "Records involved changed after the review. Accept the recommendation anyway?",
+        { title: "Accept anyway?", confirmLabel: "Accept" },
+      )
+      if (!confirmed) return
+      await acceptRecommendation(candidate, { allowChanged: true })
+      return
+    }
+    await acceptRecommendation(candidate)
+  }
 
   return (
     <div className="container mx-auto p-6 space-y-6">
@@ -296,22 +311,27 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
 
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
-          {status === "open" && duplicateCreateNewOnPage.duplicateNameCount > 0 ? (
+          {status === "open" ? (
+            <BulkAcceptRecommendations
+              counts={queueTiers}
+              acceptingTier={bulkAcceptTier}
+              onAccept={(tier) => void acceptAllInTier(tier)}
+            />
+          ) : null}
+
+          {status === "open" && createGroupsOnPage.length > 0 ? (
             <Alert>
               <AlertDescription className="space-y-1">
                 <p>
-                  {duplicateCreateNewOnPage.duplicateNameCount === 1
-                    ? "One name appears more than once with a suggestion to create a new entry"
-                    : `${duplicateCreateNewOnPage.duplicateNameCount} names appear more than once with a suggestion to create a new entry`}
-                  {duplicateCreateNewBannerNames ? `: ${duplicateCreateNewBannerNames}` : ""}
-                  {duplicateCreateNewOnPage.duplicateNameCount > 3
-                    ? `, and ${duplicateCreateNewOnPage.duplicateNameCount - 3} more`
-                    : ""}
+                  {createGroupsOnPage.length === 1
+                    ? "One name appears more than once with a recommendation to create a new entry"
+                    : `${createGroupsOnPage.length} names appear more than once with a recommendation to create a new entry`}
+                  {createGroupBannerNames ? `: ${createGroupBannerNames}` : ""}
+                  {createGroupsOnPage.length > 3 ? `, and ${createGroupsOnPage.length - 3} more` : ""}
                   .
                 </p>
                 <p className="text-muted-foreground">
-                  Accepting all recommendations creates one entry per name and links the others.
-                  That applies to the full filtered queue, not only this page.
+                  Accepting one of these creates the entry once and links the others to it.
                 </p>
               </AlertDescription>
             </Alert>
@@ -398,14 +418,7 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                       rowSug === "defer"
                         ? actionLabels.defer.titleSuggested
                         : actionLabels.defer.titleDefault
-                    const rowCreateNameKey =
-                      rowSug === "create_new"
-                        ? candidateQueueNameKey(getCandidateCreateDisplayName(c))
-                        : ""
-                    const rowDuplicateCount =
-                      rowCreateNameKey
-                        ? duplicateCreateNewCountByNameKey.get(rowCreateNameKey) ?? 0
-                        : 0
+                    const rowGroupCount = c.review_group?.length ?? 0
 
                     return (
                       <Fragment key={c.id}>
@@ -440,13 +453,13 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                 <span className="min-w-0 flex-1 whitespace-normal break-words">
                                   {c.suggested_name || "—"}
                                 </span>
-                                {rowDuplicateCount > 1 ? (
+                                {rowGroupCount > 1 ? (
                                   <Badge
                                     variant="outline"
                                     className="shrink-0 font-normal text-xs"
-                                    title={`${rowDuplicateCount} entries with this name on this page`}
+                                    title={`${rowGroupCount} candidates would share this new entry`}
                                   >
-                                    ×{rowDuplicateCount} in queue
+                                    ×{rowGroupCount} in queue
                                   </Badge>
                                 ) : null}
                                 {c.note ? (
@@ -456,7 +469,20 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                   />
                                 ) : null}
                               </div>
-                              {rowSugLabel ? (
+                              {c.recommendation && rowSugLabel ? (
+                                <RecommendationSummary
+                                  className="pl-10"
+                                  recommendation={c.recommendation}
+                                  description={rowSugLabel}
+                                  changedSinceReview={c.changed_since_review}
+                                  accepting={acceptingRecommendationId === c.id}
+                                  onAccept={
+                                    status === "open" && c.recommendation.fingerprint
+                                      ? () => void acceptCandidateRecommendation(c)
+                                      : undefined
+                                  }
+                                />
+                              ) : rowSugLabel ? (
                                 <div className="flex flex-wrap items-center gap-2 pl-10">
                                   <Badge variant="secondary" className="font-normal">
                                     Suggested
@@ -565,8 +591,8 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                   size="icon"
                                   variant="ghost"
                                   className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-                                  title="Clear AI recommendation"
-                                  aria-label="Clear AI recommendation"
+                                  title="Dismiss recommendation"
+                                  aria-label="Dismiss recommendation"
                                   disabled={
                                     acceptingId === c.id ||
                                     deferringId === c.id ||

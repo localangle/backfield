@@ -10,6 +10,7 @@ from backfield_entities.entities.organization.review_display import (
     borderline_organization_boundary_display_message,
     organization_canonical_type_mismatch_display_message,
 )
+from backfield_entities.review.candidate_groups import create_recommendation_groups
 from backfield_entities.review.staleness import candidate_reviews
 from sqlmodel import Session
 
@@ -127,10 +128,15 @@ def attach_candidate_reviews(
     *,
     stylebook_id: int | None,
     entity_type: str,
+    project_ids: list[int],
     rows: list[Any],
     candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Add ``recommendation`` and ``changed_since_review`` to serialized candidate rows."""
+    """Add ``recommendation``, ``changed_since_review``, and ``review_group`` to candidate rows.
+
+    ``review_group`` lists the open candidates (this one included) that ask the same question
+    and are all recommended for a new record; accepting one creates it once for all of them.
+    """
     if stylebook_id is None:
         return candidates
     reviews = candidate_reviews(
@@ -144,4 +150,9 @@ def attach_candidate_reviews(
             recommendation.model_dump(mode="json") if recommendation is not None else None
         )
         candidate["changed_since_review"] = changed
+    groups = create_recommendation_groups(
+        session, entity_type=entity_type, project_ids=project_ids, rows=rows
+    )
+    for candidate, row in zip(candidates, rows, strict=True):
+        candidate["review_group"] = groups.get(int(row.id), [])
     return candidates

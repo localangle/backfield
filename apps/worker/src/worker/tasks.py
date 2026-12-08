@@ -39,7 +39,6 @@ from agate_runtime.s3_batch import (
     s3_max_files_from_params,
 )
 from agate_runtime.s3_credentials import env_overlay, s3_client_from_env
-from agate_utils.llm import call_llm
 from backfield_ai.credentials import merge_project_and_org_llm_api_keys
 from backfield_ai.tracking_context import (
     LlmAttemptTrackingContext,
@@ -54,24 +53,13 @@ from backfield_db import (
     AgateProcessedItem,
     AgateRun,
     BackfieldProject,
-    Stylebook,
     StylebookBundleJob,
-    StylebookCleanupCheckRun,
 )
 from backfield_db.session import get_engine, null_pool_session
 from backfield_entities.catalog.full_bundle import export_stylebook_bundle, import_stylebook_bundle
 from backfield_entities.ingest.semantic_indexing.reindex_contract import SemanticReindexScope
 from backfield_entities.processed_item_article_link import (
     resolve_substrate_article_id_for_processed_item,
-)
-from backfield_entities.quality.check_runs import (
-    CleanupRunScope,
-    build_cleanup_check_items,
-    persist_cleanup_check_results,
-)
-from backfield_entities.quality.finders._duplicate_labels import DEFAULT_FULL_SIMILARITY_THRESHOLD
-from backfield_entities.quality.finders.duplicate_locations import (
-    DEFAULT_HEAD_SIMILARITY_THRESHOLD as LOCATION_HEAD_THRESHOLD,
 )
 from backfield_events import pop_recorded_events, record_run_terminal_event
 from backfield_events.delivery import find_due_delivery_ids
@@ -483,20 +471,6 @@ def _register_worker_process_hooks() -> None:
 
 
 _register_worker_process_hooks()
-
-
-def _call_llm_with_env_api_keys(prompt: str, **kwargs: Any) -> str:
-    """Pass org/project API keys explicitly; ``call_llm`` does not read env by default."""
-    return call_llm(
-        prompt,
-        openai_api_key=os.getenv("OPENAI_API_KEY"),
-        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY"),
-        gemini_api_key=os.getenv("GEMINI_API_KEY"),
-        openrouter_api_key=os.getenv("OPENROUTER_API_KEY"),
-        azure_api_key=os.getenv("AZURE_API_KEY"),
-        azure_api_base=os.getenv("AZURE_API_BASE"),
-        **kwargs,
-    )
 
 
 def _project_system_prompt_from_settings(settings_json: str | None) -> str | None:
@@ -2166,122 +2140,6 @@ def reindex_semantic_documents(
     )
     with Session(engine) as session:
         return run_semantic_reindex_for_scope(session, scope)
-
-
-def _fail_cleanup_check_run(engine: Any, run_id: str, message: str) -> None:
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, run_id)
-        if run is None:
-            return
-        if str(run.status) in ("succeeded", "failed", "cancelled"):
-            return
-        run.status = "failed"
-        run.error_message = message[:10000]
-        run.completed_at = datetime.now(UTC)
-        run.updated_at = datetime.now(UTC)
-        session.add(run)
-        session.commit()
-
-
-@celery_app.task(name="worker.tasks.execute_cleanup_check_run")
-def execute_cleanup_check_run(run_id: str) -> None:
-    """Execute one queued cleanup check run and persist cached candidate rows."""
-    engine = get_engine()
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, run_id)
-        if run is None:
-            return
-        if run.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(run.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_check_run(engine, run_id, "Stylebook not found")
-            return
-        scope_payload = run.scope_json if isinstance(run.scope_json, dict) else {}
-        try:
-            scope = CleanupRunScope(
-                stylebook_id=int(run.stylebook_id),
-                organization_id=int(
-                    scope_payload.get("organization_id", stylebook.organization_id)
-                ),
-                check_id=str(run.check_id),
-                full_threshold=float(
-                    scope_payload.get("full_threshold", DEFAULT_FULL_SIMILARITY_THRESHOLD)
-                ),
-                head_threshold=float(
-                    scope_payload.get("head_threshold", LOCATION_HEAD_THRESHOLD)
-                ),
-                project_ids=tuple(scope_payload["project_ids"])
-                if isinstance(scope_payload.get("project_ids"), list)
-                else None,
-                project_slug=scope_payload.get("project_slug"),
-            )
-        except (TypeError, ValueError) as exc:
-            _fail_cleanup_check_run(engine, run_id, f"Invalid run scope: {exc}")
-            return
-        run.status = "running"
-        run.started_at = datetime.now(UTC)
-        run.error_message = None
-        run.updated_at = datetime.now(UTC)
-        session.add(run)
-        session.commit()
-
-    try:
-        with Session(engine) as session:
-            run = session.get(StylebookCleanupCheckRun, run_id)
-            if run is None:
-                return
-            scope_payload = run.scope_json if isinstance(run.scope_json, dict) else {}
-            scope = CleanupRunScope(
-                stylebook_id=int(run.stylebook_id),
-                organization_id=int(scope_payload.get("organization_id", 0)),
-                check_id=str(run.check_id),
-                full_threshold=float(
-                    scope_payload.get("full_threshold", DEFAULT_FULL_SIMILARITY_THRESHOLD)
-                ),
-                head_threshold=float(
-                    scope_payload.get("head_threshold", LOCATION_HEAD_THRESHOLD)
-                ),
-                project_ids=tuple(scope_payload["project_ids"])
-                if isinstance(scope_payload.get("project_ids"), list)
-                else None,
-                project_slug=scope_payload.get("project_slug"),
-            )
-            if scope.check_id == "questionable-organization-canonicals":
-                from worker.substrate.canonical.parallel_llm import (
-                    canonical_adjudication_max_concurrent,
-                )
-                from worker.substrate.cleanup.questionable_organizations_llm import (
-                    resolve_questionable_organization_llm_context,
-                )
-
-                llm_context = resolve_questionable_organization_llm_context(
-                    session,
-                    scope=scope,
-                )
-                with env_overlay(llm_context.api_key_overlay):
-                    items = build_cleanup_check_items(
-                        session,
-                        scope=scope,
-                        call_llm=_call_llm_with_env_api_keys,
-                        questionable_org_model=llm_context.model,
-                        questionable_org_model_config_id=llm_context.model_config_id,
-                        questionable_org_max_workers=canonical_adjudication_max_concurrent(),
-                    )
-            else:
-                items = build_cleanup_check_items(session, scope=scope, call_llm=call_llm)
-            session.refresh(run)
-            if str(run.status) == "cancelled":
-                return
-            persist_cleanup_check_results(session, run=run, items=items)
-            run.status = "succeeded"
-            run.completed_at = datetime.now(UTC)
-            run.updated_at = datetime.now(UTC)
-            session.add(run)
-            session.commit()
-    except Exception as exc:
-        logger.exception("execute_cleanup_check_run failed")
-        _fail_cleanup_check_run(engine, run_id, str(exc))
 
 
 @celery_app.task(name="worker.tasks.execute_review_run")

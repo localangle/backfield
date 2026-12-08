@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react"
 import type { LinkPickTableRow } from "@/components/LinkPickTable"
+import type { CandidateReviewFields } from "@/lib/stylebook-api/review"
 
 /** Base candidate shape both entity types satisfy for queue behavior. */
 export type QueueCandidateBase = {
@@ -16,7 +17,7 @@ export type QueueCandidateBase = {
   canonical_suggestion?: {
     suggested_action?: string | null
   } | null
-}
+} & CandidateReviewFields
 
 export type CandidateQueueStatus = "open" | "deferred"
 
@@ -87,7 +88,9 @@ export type CandidateQueueApiAdapter<TCandidate extends QueueCandidateBase> = {
     projectSlug: string,
     candidateId: number,
     limit: number,
-  ) => Promise<{ suggestions: Array<{ canonical_id: string; label: string }> }>
+  ) => Promise<{
+    suggestions: Array<{ canonical_id: string; label: string; strong?: boolean }>
+  }>
   getCanonicalLabel: (canonicalId: string, stylebookSlug: string, projectSlug: string) => Promise<string>
 
   acceptCreateNew: (

@@ -18,6 +18,7 @@ from backfield_entities.review.accept import (
     accept_recommendations,
 )
 from backfield_entities.review.estimate import ReviewEstimate, estimate_review_run
+from backfield_entities.review.queues import ReviewQueuesOut, review_queues
 from backfield_entities.review.runs import (
     ReviewRunActiveError,
     ReviewRunOut,
@@ -32,13 +33,16 @@ from backfield_entities.review.start import (
 )
 from backfield_observability.celery_publish import register_publish_timestamp_hook
 from celery import Celery
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session
 
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.semantic_reindex import enqueue_semantic_reindex_for_entity
 from stylebook_api.stylebook_permissions import require_stylebook_edit_access
-from stylebook_api.stylebook_scope import require_stylebook_by_slug_in_auth_org
+from stylebook_api.stylebook_scope import (
+    optional_project_filter_to_ids,
+    require_stylebook_by_slug_in_auth_org,
+)
 
 router = APIRouter(prefix="/v1/stylebooks", tags=["stylebook-review"])
 
@@ -171,6 +175,31 @@ def cancel_review_run(
     if run is None or int(run.stylebook_id) != stylebook_id:
         raise HTTPException(status_code=404, detail="Review not found")
     return ReviewRunOut.from_row(request_review_run_cancel(session, run=run))
+
+
+@router.get("/{stylebook_slug}/review/queues", response_model=ReviewQueuesOut)
+def get_review_queues(
+    stylebook_slug: str,
+    project: str | None = Query(
+        None, description="Optional project slug; narrows the candidate queues only."
+    ),
+    auth: dict[str, Any] = Depends(get_auth),
+    session: Session = Depends(get_session),
+) -> ReviewQueuesOut:
+    stylebook_id, organization_id = _stylebook_ids(session, auth, stylebook_slug)
+    project_ids = optional_project_filter_to_ids(
+        session,
+        auth=auth,
+        project_slug=project,
+        organization_id=organization_id,
+        stylebook_id=stylebook_id,
+    )
+    return review_queues(
+        session,
+        stylebook_id=stylebook_id,
+        organization_id=organization_id,
+        candidate_project_ids=project_ids,
+    )
 
 
 @router.post(
