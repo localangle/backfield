@@ -121,9 +121,12 @@ project-scoped content such as metadata and connections.
 `/v1/stylebooks/{stylebook_slug}/review` runs one review over the whole Stylebook: candidates, then
 questionable records, duplicates, mismatches, and geography.
 
-- `GET estimate`: the organization's review model, questions and AI calls per phase, and estimated
-  cost. `422` when no review model is set.
-- `POST runs` with `{"confirm": bool}`: start a review. Above `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS`
+- `GET models`: the organization's active generative models and `selected_model_config_id`, the
+  model a review uses when none is chosen (the previous review's model, else the organization
+  default, else the only model; null when the editor must choose).
+- `GET estimate?model_config_id=`: the model, questions and AI calls per phase, and estimated cost.
+  `422` when the model is unavailable or no model is chosen and none can be inferred.
+- `POST runs` with `{"confirm": bool, "model_config_id": str | null}`: start a review. Above `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS`
   estimated calls it answers `409` with `reason: confirmation_required` and the estimate; one review
   per Stylebook at a time (`409`, `reason: review_running`).
 - `GET runs/latest` and `POST runs/{run_id}/cancel`: phase progress, AI calls, actual cost, and a

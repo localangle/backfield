@@ -3,8 +3,18 @@
 from __future__ import annotations
 
 import pytest
-from backfield_ai.review_model import ReviewModel, ReviewModelUnavailableError
-from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun, SubstratePerson
+from backfield_ai.review_model import (
+    ReviewModel,
+    ReviewModelUnavailableError,
+    list_review_models,
+    resolve_review_model,
+)
+from backfield_db import (
+    BackfieldAiModelConfig,
+    StylebookCleanupCheckResult,
+    StylebookCleanupCheckRun,
+    SubstratePerson,
+)
 from backfield_entities.cleanup.candidates import list_candidates
 from backfield_entities.cleanup.check_reads import (
     build_run_scope,
@@ -43,7 +53,9 @@ def apply_headers(cleanup_client, cleanup_world) -> dict[str, str]:
 @pytest.fixture
 def queued(monkeypatch) -> list[tuple[str, list]]:
     calls: list[tuple[str, list]] = []
-    monkeypatch.setattr(f"{REVIEW_MODULE}.resolve_review_model", lambda _session, _org: STUB_MODEL)
+    monkeypatch.setattr(
+        f"{REVIEW_MODULE}.resolve_review_model", lambda _session, _org, **_kw: STUB_MODEL
+    )
     monkeypatch.setattr(
         f"{REVIEW_MODULE}.enqueue_worker_task", lambda task, args: calls.append((task, args))
     )
@@ -125,7 +137,7 @@ def _keep_separate(fingerprint: str = "cluster-fp") -> Recommendation:
 
 
 def test_estimate_needs_an_organization_model(cleanup_client, cleanup_world, monkeypatch) -> None:
-    def unavailable(_session, _org):
+    def unavailable(_session, _org, **_kw):
         raise ReviewModelUnavailableError("No AI credentials are set up for this organization.")
 
     monkeypatch.setattr(f"{REVIEW_MODULE}.resolve_review_model", unavailable)
@@ -135,6 +147,59 @@ def test_estimate_needs_an_organization_model(cleanup_client, cleanup_world, mon
 
     assert response.status_code == 422
     assert "credentials" in response.json()["error"]["message"]
+
+
+def _generative_model(session, world, name: str, *, status: str = "active") -> str:
+    cfg = BackfieldAiModelConfig(
+        organization_id=world.organization_id,
+        name=name,
+        provider="openai",
+        provider_model_id=f"{name}-id",
+        status=status,
+    )
+    session.add(cfg)
+    session.commit()
+    return str(cfg.id)
+
+
+def _chosen_model_id(session, world, **kwargs) -> str:
+    return resolve_review_model(session, world.organization_id, **kwargs).model_config_id
+
+
+def test_review_model_prefers_the_choice_then_the_previous_review(
+    cleanup_session, cleanup_world, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "backfield_ai.review_model.organization_llm_api_keys", lambda *_a: {"openai": "sk-test"}
+    )
+    first = _generative_model(cleanup_session, cleanup_world, "beta")
+    second = _generative_model(cleanup_session, cleanup_world, "alpha")
+    retired = _generative_model(cleanup_session, cleanup_world, "gamma", status="inactive")
+    world = cleanup_world
+
+    with pytest.raises(ReviewModelUnavailableError, match="Choose a model"):
+        resolve_review_model(cleanup_session, world.organization_id)
+    with pytest.raises(ReviewModelUnavailableError, match="not available"):
+        resolve_review_model(cleanup_session, world.organization_id, model_config_id=retired)
+
+    assert _chosen_model_id(cleanup_session, world, model_config_id=first) == first
+    assert _chosen_model_id(cleanup_session, world, previous_model_config_id=second) == second
+    assert (
+        _chosen_model_id(
+            cleanup_session, world, model_config_id=first, previous_model_config_id=second
+        )
+        == first
+    )
+    with pytest.raises(ReviewModelUnavailableError, match="Choose a model"):
+        resolve_review_model(
+            cleanup_session, world.organization_id, previous_model_config_id=retired
+        )
+    assert [
+        choice.name for choice in list_review_models(cleanup_session, world.organization_id)
+    ] == [
+        "alpha",
+        "beta",
+    ]
 
 
 def test_start_asks_for_confirmation_then_queues_one_review(

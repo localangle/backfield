@@ -7,7 +7,9 @@ from typing import Any
 
 from backfield_ai.review_model import (
     ReviewModel,
+    ReviewModelChoice,
     ReviewModelUnavailableError,
+    list_review_models,
     resolve_review_model,
 )
 from backfield_db import StylebookReviewRun
@@ -34,6 +36,7 @@ from backfield_entities.review.start import (
 from backfield_observability.celery_publish import register_publish_timestamp_hook
 from celery import Celery
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from stylebook_api.deps import get_auth, get_session
@@ -52,6 +55,21 @@ celery_app = Celery(
     backend=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
 )
 register_publish_timestamp_hook()
+
+
+class StylebookReviewRunStartRequest(ReviewRunStartRequest):
+    model_config_id: str | None = Field(
+        default=None,
+        description="Model to review with; defaults to the previous review's model.",
+    )
+
+
+class ReviewModelsOut(BaseModel):
+    models: list[ReviewModelChoice]
+    selected_model_config_id: str | None = Field(
+        default=None,
+        description="The model a review uses when none is chosen; null when one must be chosen.",
+    )
 
 
 def _celery_queue() -> str:
@@ -83,21 +101,66 @@ def _stylebook_ids(session: Session, auth: dict[str, Any], stylebook_slug: str) 
     return int(stylebook.id), int(stylebook.organization_id)
 
 
-def _review_model(session: Session, organization_id: int) -> ReviewModel:
+def _previous_model_config_id(session: Session, stylebook_id: int) -> str | None:
+    previous = get_latest_review_run(session, stylebook_id=stylebook_id)
+    return str(previous.model_config_id) if previous and previous.model_config_id else None
+
+
+def _review_model(
+    session: Session,
+    *,
+    stylebook_id: int,
+    organization_id: int,
+    model_config_id: str | None,
+) -> ReviewModel:
     try:
-        return resolve_review_model(session, organization_id)
+        return resolve_review_model(
+            session,
+            organization_id,
+            model_config_id=model_config_id,
+            previous_model_config_id=_previous_model_config_id(session, stylebook_id),
+        )
     except ReviewModelUnavailableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/{stylebook_slug}/review/models", response_model=ReviewModelsOut)
+def get_review_models(
+    stylebook_slug: str,
+    auth: dict[str, Any] = Depends(get_auth),
+    session: Session = Depends(get_session),
+) -> ReviewModelsOut:
+    stylebook_id, organization_id = _stylebook_ids(session, auth, stylebook_slug)
+    try:
+        selected: str | None = resolve_review_model(
+            session,
+            organization_id,
+            previous_model_config_id=_previous_model_config_id(session, stylebook_id),
+        ).model_config_id
+    except ReviewModelUnavailableError:
+        selected = None
+    return ReviewModelsOut(
+        models=list_review_models(session, organization_id),
+        selected_model_config_id=selected,
+    )
 
 
 @router.get("/{stylebook_slug}/review/estimate", response_model=ReviewEstimate)
 def get_review_estimate(
     stylebook_slug: str,
+    model_config_id: str | None = Query(
+        None, description="Model to estimate with; defaults to the previous review's model."
+    ),
     auth: dict[str, Any] = Depends(get_auth),
     session: Session = Depends(get_session),
 ) -> ReviewEstimate:
     stylebook_id, organization_id = _stylebook_ids(session, auth, stylebook_slug)
-    model = _review_model(session, organization_id)
+    model = _review_model(
+        session,
+        stylebook_id=stylebook_id,
+        organization_id=organization_id,
+        model_config_id=model_config_id,
+    )
     return estimate_review_run(
         session,
         stylebook_id=stylebook_id,
@@ -111,13 +174,18 @@ def get_review_estimate(
 @router.post("/{stylebook_slug}/review/runs", response_model=ReviewRunOut)
 def post_review_run(
     stylebook_slug: str,
-    body: ReviewRunStartRequest,
+    body: StylebookReviewRunStartRequest,
     auth: dict[str, Any] = Depends(get_auth),
     session: Session = Depends(get_session),
 ) -> ReviewRunOut:
     require_stylebook_edit_access(session, auth=auth, stylebook_slug=stylebook_slug)
     stylebook_id, organization_id = _stylebook_ids(session, auth, stylebook_slug)
-    model = _review_model(session, organization_id)
+    model = _review_model(
+        session,
+        stylebook_id=stylebook_id,
+        organization_id=organization_id,
+        model_config_id=body.model_config_id,
+    )
     try:
         run = start_review_run(
             session,

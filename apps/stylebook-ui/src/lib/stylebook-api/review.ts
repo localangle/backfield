@@ -73,6 +73,18 @@ export interface ReviewQueue {
   error_message?: string | null
 }
 
+export interface ReviewModelChoice {
+  id: string
+  name: string
+  provider_model_id: string
+}
+
+export interface ReviewModels {
+  models: ReviewModelChoice[]
+  /** The previous review's model (or the only one); null when the editor must choose. */
+  selected_model_config_id: string | null
+}
+
 export interface ReviewEstimatePhase {
   phase: ReviewPhase
   questions: number
@@ -144,16 +156,29 @@ function reviewPath(stylebookSlug: string, suffix: string): string {
   return `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/review/${suffix}`
 }
 
-export async function getReviewEstimate(stylebookSlug: string): Promise<ReviewEstimate> {
-  return stylebookJsonFetch<ReviewEstimate>(reviewPath(stylebookSlug, "estimate"), {
+export async function getReviewModels(stylebookSlug: string): Promise<ReviewModels> {
+  return stylebookJsonFetch<ReviewModels>(reviewPath(stylebookSlug, "models"), {
     cache: "no-store",
   })
 }
 
-export async function startReviewRun(stylebookSlug: string): Promise<ReviewRun> {
+export async function getReviewEstimate(
+  stylebookSlug: string,
+  modelConfigId: string,
+): Promise<ReviewEstimate> {
+  const query = new URLSearchParams({ model_config_id: modelConfigId })
+  return stylebookJsonFetch<ReviewEstimate>(reviewPath(stylebookSlug, `estimate?${query}`), {
+    cache: "no-store",
+  })
+}
+
+export async function startReviewRun(
+  stylebookSlug: string,
+  modelConfigId: string,
+): Promise<ReviewRun> {
   return stylebookJsonFetch<ReviewRun>(reviewPath(stylebookSlug, "runs"), {
     method: "POST",
-    body: JSON.stringify({ confirm: true }),
+    body: JSON.stringify({ confirm: true, model_config_id: modelConfigId }),
   })
 }
 

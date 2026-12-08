@@ -37,8 +37,16 @@ from core_api.run_enqueue import enqueue_worker_task
 
 
 def _review_model(session: Session, context: CleanupContext) -> ReviewModel:
+    """The previous review's model, else the organization default."""
+    previous = get_latest_review_run(session, stylebook_id=context.stylebook_id)
     try:
-        return resolve_review_model(session, int(context.project.organization_id))
+        return resolve_review_model(
+            session,
+            int(context.project.organization_id),
+            previous_model_config_id=(
+                str(previous.model_config_id) if previous and previous.model_config_id else None
+            ),
+        )
     except ReviewModelUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
@@ -58,7 +66,11 @@ def get_cleanup_review_estimate(
     context: CleanupContext = Depends(get_cleanup_context),
     session: Session = Depends(get_session),
 ) -> ReviewEstimate:
-    """Model calls and approximate cost of a review run now, with the organization's model."""
+    """Model calls and approximate cost of a review run now.
+
+    Uses the model of the Stylebook's previous review, else the organization's default. Before
+    the first review, choose a model by running one from the Stylebook's Review page.
+    """
     model = _review_model(session, context)
     return estimate_review_run(
         session,

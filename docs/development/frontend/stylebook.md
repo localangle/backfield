@@ -163,8 +163,9 @@ the shared delete prompt is used. Do not show canonical status in the detail car
 ## Stylebook Review
 
 The Stylebook home and `/cleanup` routes share **Entities** and **Review** tabs.
-Reviews are explicit: opening the page does not start work. **Run review** opens an estimate
-(review model, AI requests, "About $X", and a per-phase breakdown, with a warning for large reviews)
+Reviews are explicit: opening the page does not start work. **Run review** opens an estimate with
+an AI model picker (preselected with the previous review's model; the editor chooses when there is
+none) and, for the chosen model, AI requests, "About $X", and a per-phase breakdown, with a warning for large reviews)
 before starting one review over the whole Stylebook. While it runs, the hub polls the latest review
 and shows phase progress with a **Stop review** button; afterward it shows when the review finished, how fresh
 it is, and the actual cost. Queues are listed in run order (candidate queues, then each check) with

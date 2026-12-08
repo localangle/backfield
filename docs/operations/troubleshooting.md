@@ -187,9 +187,11 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## A Stylebook review will not start or stays queued
 
-- "No organization default generative model" or "No AI credentials" (`422`): the review uses the
-  organization's default generative model and organization AI credentials. Set both in
-  organization AI settings.
+- "Choose a model for this review" (`422`): no model was chosen and none could be inferred. Run the
+  review from the Stylebook's Review page and pick a model; later reviews of that Stylebook,
+  including ones started through the cleanup API, reuse it.
+- "No AI models are set up" or "No AI credentials" (`422`): add a generative model and its
+  credentials in Settings → AI models.
 - "A review is already running" (`409`, `review_running`): each Stylebook runs one review at a time.
   Wait for it or use **Stop review**.
 - The review stays queued: check that the worker is up and consumes the same `CELERY_QUEUE` as the

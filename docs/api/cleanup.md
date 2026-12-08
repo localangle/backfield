@@ -47,7 +47,7 @@ committed as
 | `GET /{entity}/integrity` | Counts and a list of inconsistencies (see below). |
 | `GET /checks` | Every check with its algorithm version, latest status, open count, `changed_count`, and open results by recommendation tier (`tiers`). |
 | `GET /checks/{check_id}/results` | Open results from the last finished review of this check, each with `result_id`, `recommendation`, and `changed_since_review`, plus the run id, algorithm version, and finish time. |
-| `GET /review-runs/estimate` | What a review would cost right now: the organization's review model, questions and AI calls per phase, and the estimated dollar cost. |
+| `GET /review-runs/estimate` | What a review would cost right now: the review model, questions and AI calls per phase, and the estimated dollar cost. |
 | `GET /review-runs/latest` | The newest review with phase progress, AI calls made, and actual cost. `404` before the first one. |
 | `POST /review-runs` | Start a review of the whole Stylebook. Needs `cleanup:apply`. See [Reviews and recommendations](#reviews-and-recommendations). |
 | `POST /recommendations` | Write your own recommendations onto candidates and check results. Needs `cleanup:apply`. |
@@ -67,7 +67,7 @@ only as part of a review.
 
 A **review** works through one Stylebook in a fixed order: candidates, then questionable records,
 possible duplicates, mismatched links, and geography. Rules decide what they can; the
-organization's review model answers the rest, and an answer is reused until the question changes.
+review model answers the rest, and an answer is reused until the question changes.
 It is the same review the Stylebook app's Review page runs, and only one runs per Stylebook at a
 time.
 
@@ -75,7 +75,9 @@ time.
 `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS` AI calls (default 5,000), the answer is `409` with
 `error.details.reason` `confirmation_required` and the estimate in `error.details.estimate`; send
 `confirm: true` to start anyway. A review already in flight is `409` with reason `review_running`.
-`422` means the organization has no review model set; `503` means the review could not be queued
+The review uses the model of the Stylebook's previous review, else the organization's default
+or only generative model. Before the first review, pick a model by running one from the Stylebook's
+Review page; otherwise `422` asks you to. A `503` means the review could not be queued
 (it is marked failed). Follow progress with `GET /review-runs/latest`.
 
 **A recommendation** is what the review (or a tool) suggests for one candidate or check result:

@@ -12,6 +12,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Building2, Loader2, MapPin, Play, Square, Users } from "lucide-react"
 import { useProjectCatalogScope } from "@/lib/catalogNavigation"
 import { useScopeBreadcrumbRoot } from "@/lib/breadcrumbs"
@@ -30,10 +38,12 @@ import {
   cancelReviewRun,
   getLatestReviewRun,
   getReviewEstimate,
+  getReviewModels,
   getReviewQueues,
   startReviewRun,
   type ReviewEntity,
   type ReviewEstimate,
+  type ReviewModelChoice,
   type ReviewPhase,
   type ReviewQueue,
   type ReviewRun,
@@ -114,6 +124,9 @@ export default function Cleanup() {
   const [estimate, setEstimate] = useState<ReviewEstimate | null>(null)
   const [estimateOpen, setEstimateOpen] = useState(false)
   const [estimateLoading, setEstimateLoading] = useState(false)
+  const [models, setModels] = useState<ReviewModelChoice[] | null>(null)
+  const [modelId, setModelId] = useState<string | null>(null)
+  const estimateSeqRef = useRef(0)
   const [starting, setStarting] = useState(false)
   const [stopping, setStopping] = useState(false)
   const loadSeqRef = useRef(0)
@@ -169,26 +182,55 @@ export default function Cleanup() {
     void loadQueues()
   }, [progressKey, loadQueues])
 
+  const loadEstimate = useCallback(
+    async (nextModelId: string) => {
+      if (!stylebookSlug) return
+      const seq = ++estimateSeqRef.current
+      setModelId(nextModelId)
+      setEstimate(null)
+      setEstimateLoading(true)
+      try {
+        const next = await getReviewEstimate(stylebookSlug, nextModelId)
+        if (seq === estimateSeqRef.current) setEstimate(next)
+      } catch (error) {
+        if (seq === estimateSeqRef.current) {
+          showError(error instanceof Error ? error.message : "Failed to estimate the review")
+        }
+      } finally {
+        if (seq === estimateSeqRef.current) setEstimateLoading(false)
+      }
+    },
+    [stylebookSlug, showError],
+  )
+
   const openEstimate = useCallback(async () => {
     if (!stylebookSlug) return
+    estimateSeqRef.current += 1
     setEstimate(null)
+    setModels(null)
+    setModelId(null)
     setEstimateOpen(true)
     setEstimateLoading(true)
     try {
-      setEstimate(await getReviewEstimate(stylebookSlug))
+      const choices = await getReviewModels(stylebookSlug)
+      setModels(choices.models)
+      if (choices.selected_model_config_id) {
+        await loadEstimate(choices.selected_model_config_id)
+      } else {
+        setEstimateLoading(false)
+      }
     } catch (error) {
       setEstimateOpen(false)
-      showError(error instanceof Error ? error.message : "Failed to estimate the review")
-    } finally {
       setEstimateLoading(false)
+      showError(error instanceof Error ? error.message : "Failed to load AI models")
     }
-  }, [stylebookSlug, showError])
+  }, [stylebookSlug, showError, loadEstimate])
 
   const startReview = useCallback(async () => {
-    if (!stylebookSlug) return
+    if (!stylebookSlug || !modelId) return
     setStarting(true)
     try {
-      setLatestRun(await startReviewRun(stylebookSlug))
+      setLatestRun(await startReviewRun(stylebookSlug, modelId))
       setEstimateOpen(false)
     } catch (error) {
       if (error instanceof StylebookApiError && error.status === 409) {
@@ -201,7 +243,7 @@ export default function Cleanup() {
     } finally {
       setStarting(false)
     }
-  }, [stylebookSlug, showError])
+  }, [stylebookSlug, modelId, showError])
 
   const stopReview = useCallback(async () => {
     if (!stylebookSlug || !latestRun) return
@@ -301,13 +343,37 @@ export default function Cleanup() {
               The review asks an AI model only about questions it hasn't answered before.
             </DialogDescription>
           </DialogHeader>
-          {estimateLoading || !estimate ? (
+          {models === null ? (
             <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              Estimating…
+              Loading AI models…
             </div>
+          ) : models.length === 0 ? (
+            <p className="py-2 text-sm text-muted-foreground">
+              No AI models are set up for this organization. Add one in Settings → AI models,
+              then run the review again.
+            </p>
           ) : (
-            <ReviewEstimateDetails estimate={estimate} />
+            <div className="space-y-4">
+              <ReviewModelPicker
+                models={models}
+                value={modelId}
+                disabled={starting}
+                onChange={(next) => void loadEstimate(next)}
+              />
+              {modelId === null ? (
+                <p className="text-sm text-muted-foreground">
+                  Choose a model to see what the review will cost.
+                </p>
+              ) : estimateLoading || !estimate ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  Estimating…
+                </div>
+              ) : (
+                <ReviewEstimateDetails estimate={estimate} />
+              )}
+            </div>
           )}
           <DialogFooter>
             <Button
@@ -320,7 +386,7 @@ export default function Cleanup() {
             </Button>
             <Button
               type="button"
-              disabled={starting || estimateLoading || !estimate}
+              disabled={starting || estimateLoading || !estimate || !modelId}
               onClick={() => void startReview()}
             >
               {starting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
@@ -333,12 +399,45 @@ export default function Cleanup() {
   )
 }
 
+function ReviewModelPicker({
+  models,
+  value,
+  disabled,
+  onChange,
+}: {
+  models: ReviewModelChoice[]
+  value: string | null
+  disabled: boolean
+  onChange: (modelId: string) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor="review-model">AI model</Label>
+      <Select value={value ?? undefined} onValueChange={onChange} disabled={disabled}>
+        <SelectTrigger id="review-model">
+          <SelectValue placeholder="Choose a model…" />
+        </SelectTrigger>
+        <SelectContent>
+          {models.map((model) => (
+            <SelectItem key={model.id} value={model.id}>
+              {model.name === model.provider_model_id
+                ? model.name
+                : `${model.name} (${model.provider_model_id})`}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">
+        Later reviews of this Stylebook start with the model you choose.
+      </p>
+    </div>
+  )
+}
+
 function ReviewEstimateDetails({ estimate }: { estimate: ReviewEstimate }) {
   return (
     <div className="space-y-3 text-sm">
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-        <dt className="text-muted-foreground">AI model</dt>
-        <dd>{estimate.provider_model_id}</dd>
         <dt className="text-muted-foreground">AI requests</dt>
         <dd>About {estimate.model_calls.toLocaleString()}</dd>
         <dt className="text-muted-foreground">Estimated cost</dt>

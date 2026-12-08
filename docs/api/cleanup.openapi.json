@@ -8101,7 +8101,7 @@
     },
     "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/review-runs/estimate": {
       "get": {
-        "description": "Model calls and approximate cost of a review run now, with the organization's model.",
+        "description": "Model calls and approximate cost of a review run now.\n\nUses the model of the Stylebook's previous review, else the organization's default. Before\nthe first review, choose a model by running one from the Stylebook's Review page.",
         "operationId": "get_cleanup_review_estimate_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_review_runs_estimate_get",
         "parameters": [
           {
