@@ -74,7 +74,7 @@ from worker.substrate.review.batched_adjudication import AdjudicationPrepared
 CandidateEntityType = Literal["person", "organization", "location"]
 CandidateRow = SubstratePerson | SubstrateOrganization | SubstrateLocation
 
-CANDIDATE_QUESTION_VERSION = "candidate-question-v1"
+CANDIDATE_QUESTION_VERSION = "candidate-question-v2"
 
 _ROW_MODELS: dict[CandidateEntityType, type[CandidateRow]] = {
     "person": SubstratePerson,
@@ -418,6 +418,20 @@ def _model_confidence(llm_data: dict[str, Any] | None) -> float | None:
     return float(value)
 
 
+def _plan_follows_model_answer(plan: CanonicalPersistPlan, llm_data: dict[str, Any] | None) -> bool:
+    """True when the final plan is what the model answered, so its confidence describes it."""
+    if not isinstance(llm_data, dict):
+        return False
+    decision = str(llm_data.get("decision") or "")
+    if decision == "link_existing":
+        return plan.decision == CanonicalPersistDecision.LINK_EXISTING and str(
+            plan.existing_canonical_id or ""
+        ) == str(llm_data.get("canonical_id") or "")
+    if decision == "no_match":
+        return plan.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+    return False
+
+
 def review_recommendation_fields(
     *,
     prepared: CandidateReviewPrepared,
@@ -429,7 +443,8 @@ def review_recommendation_fields(
     """Tier, fingerprint, and provenance stamped onto the candidate's suggestion."""
     asked_model = prepared.adjudication is not None
     confidence = _model_confidence(llm_data) if asked_model else None
-    if resolved_plan.decision == CanonicalPersistDecision.DEFER:
+    overridden = asked_model and not _plan_follows_model_answer(resolved_plan, llm_data)
+    if resolved_plan.decision == CanonicalPersistDecision.DEFER or overridden:
         tier: RecommendationTier = "needs_review"
     else:
         tier = assign_tier(

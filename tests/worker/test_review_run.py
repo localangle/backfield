@@ -45,6 +45,7 @@ from worker.substrate.review.candidate_phase import candidate_unchanged
 from worker.substrate.review.candidate_recommendations import (
     CandidateReviewPrepared,
     adjudication_answer_from_prior,
+    review_recommendation_fields,
 )
 from worker.substrate.review.llm_auth import ReviewLlmContext
 from worker.substrate.review.run import execute_review_run
@@ -150,6 +151,43 @@ def test_assign_tier_rules_and_proximity() -> None:
         assign_tier(rules_decisive=False, model_confidence=0.99, proximity_only=True)
         == "needs_review"
     )
+
+
+def _prepared_with_model_question() -> CandidateReviewPrepared:
+    return CandidateReviewPrepared(
+        entity_type="location",
+        candidate_id=1,
+        plan=CanonicalPersistPlan(decision=CanonicalPersistDecision.DEFER),
+        adjudication=_adjudication_prepared("prompt", ["canon-a"]),
+        fingerprint="fp",
+        question_canonical_ids=("canon-a",),
+        prior=None,
+    )
+
+
+def _tier_for(plan: CanonicalPersistPlan, answer: dict[str, Any]) -> str:
+    fields = review_recommendation_fields(
+        prepared=_prepared_with_model_question(),
+        resolved_plan=plan,
+        llm_data=answer,
+        review_run_id="run",
+        model="gpt-test",
+    )
+    return str(fields["tier"])
+
+
+def test_model_confidence_backs_the_tier_only_when_the_plan_follows_the_model() -> None:
+    linked = CanonicalPersistPlan(
+        decision=CanonicalPersistDecision.LINK_EXISTING, existing_canonical_id="canon-a"
+    )
+    created = CanonicalPersistPlan(decision=CanonicalPersistDecision.MATERIALIZE_NEW)
+    no_match = {**_link_answer("canon-a", 0.99), "decision": "no_match", "canonical_id": None}
+
+    assert _tier_for(linked, _link_answer("canon-a", 0.99)) == "confident"
+    assert _tier_for(created, no_match) == "confident"
+    # A check refused the model's link, so 0.99 says nothing about creating a new entry.
+    assert _tier_for(created, _link_answer("canon-a", 0.99)) == "needs_review"
+    assert _tier_for(linked, _link_answer("canon-b", 0.99)) == "needs_review"
 
 
 def test_old_suggestions_without_fingerprint_need_review() -> None:

@@ -9,7 +9,7 @@ from backfield_entities.canonical.jurisdiction import district_kind_keywords_con
 from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 from backfield_entities.ingest.geocode_cache.sanity import cache_hit_sane_for_substrate
-from backfield_entities.text.match_normalize import match_fold_key
+from backfield_entities.text.match_normalize import leading_label_segment, match_fold_key
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
@@ -109,7 +109,7 @@ def _compare_key(text: str) -> str:
 
 
 def _first_segment_key(text: str) -> str:
-    first = str(text or "").split(",")[0]
+    first = leading_label_segment(text)
     return _compare_key(normalize_substrate_cache_query(first))
 
 
@@ -196,8 +196,8 @@ def location_names_share_obvious_identity(
     canon_seg = _strip_leading_the(_first_segment_key(canonical_label))
     if sub_seg and sub_seg == canon_seg and len(sub_seg) >= 4:
         return True
-    sub_head_blob = _compare_key(str(substrate_name or "").split(",")[0])
-    canon_head_blob = _compare_key(str(canonical_label or "").split(",")[0])
+    sub_head_blob = _compare_key(leading_label_segment(substrate_name))
+    canon_head_blob = _compare_key(leading_label_segment(canonical_label))
     if sub_head_blob and canon_head_blob:
         if len(sub_seg) >= 8 and len(canon_seg) >= 8:
             if sub_seg in canon_head_blob and len(sub_seg) >= 0.55 * len(sub_head_blob):
@@ -205,8 +205,8 @@ def location_names_share_obvious_identity(
             if canon_seg in sub_head_blob and len(canon_seg) >= 0.55 * len(canon_head_blob):
                 return True
     head_shared = _meaningful_location_tokens(
-        str(substrate_name or "").split(",")[0]
-    ) & _meaningful_location_tokens(str(canonical_label or "").split(",")[0])
+        leading_label_segment(substrate_name)
+    ) & _meaningful_location_tokens(leading_label_segment(canonical_label))
     return len(head_shared) >= 2
 
 

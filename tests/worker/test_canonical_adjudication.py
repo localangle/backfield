@@ -9,6 +9,7 @@ from backfield_db import (
     SubstrateLocation,
     SubstratePerson,
 )
+from backfield_entities.canonical.plan_types import unconfirmed_link_canonical_id
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from backfield_entities.entities.location.policy import (
     CanonicalPersistDecision,
@@ -714,6 +715,77 @@ def test_adjudicate_rejects_llm_choice_when_content_sanity_blocks(monkeypatch) -
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "content_sanity_coerced"
         assert adj.get("canonical_id") == park_id
+
+
+def test_adjudicate_defers_same_name_link_the_content_check_cannot_confirm(monkeypatch) -> None:
+    """A same-name pick the street-number check refuses waits for review instead of creating."""
+    engine = create_engine("sqlite://", echo=False)
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        pid, sb_id = _bootstrap(session)
+        venue = StylebookLocationCanonical(
+            stylebook_id=sb_id,
+            label="Bottom Lounge, Chicago, IL",
+            slug="bottom-lounge-chicago-il",
+            location_type="place",
+            primary_substrate_location_id=None,
+            status="active",
+        )
+        session.add(venue)
+        session.commit()
+        session.refresh(venue)
+        venue_id = str(venue.id)
+
+        loc = SubstrateLocation(
+            project_id=pid,
+            name="Bottom Lounge, Chicago, IL",
+            normalized_name="bottom lounge, chicago, il",
+            location_type="place",
+            identity_fingerprint="fp-adj-bottom-lounge",
+            source_details_json={
+                "place_extract_components": {
+                    "place": {"name": "Bottom Lounge", "addressable": True},
+                    "address": "1375 W. Lake St.",
+                    "city": "Chicago",
+                    "state": {"abbr": "IL"},
+                    "country": {"abbr": "US"},
+                }
+            },
+        )
+        session.add(loc)
+        session.commit()
+        session.refresh(loc)
+
+        plan = CanonicalPersistPlan(
+            decision=CanonicalPersistDecision.DEFER,
+            resolution_reasons=(
+                {
+                    "code": "ambiguous_canonical_match",
+                    "best_canonical_id": venue_id,
+                    "best_score": 0.9,
+                    "recall_canonical_ids": [venue_id],
+                },
+            ),
+        )
+
+        def _fake_llm(*_a, **_k) -> str:
+            return _adj_json_link(venue_id, 0.99, "Same venue.")
+
+        monkeypatch.setattr("worker.substrate.canonical.adjudication.call_llm", _fake_llm)
+
+        out = adjudicate_ambiguous_plan_with_llm(
+            session,
+            plan=plan,
+            location=loc,
+            stylebook_id=sb_id,
+            model="gpt-5-nano",
+        )
+
+        assert out.decision == CanonicalPersistDecision.DEFER
+        adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
+        assert adj.get("outcome") == "content_unconfirmed_coerced"
+        assert unconfirmed_link_canonical_id(out) == venue_id
 
 
 def test_adjudicate_same_venue_with_neighborhood_tail_and_postal_links(

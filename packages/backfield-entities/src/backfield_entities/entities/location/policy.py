@@ -78,7 +78,7 @@ from backfield_entities.matching.spatial import (
     PROXIMITY_RADIUS_METERS,
     nearby_point_location_canonical_ids,
 )
-from backfield_entities.text.match_normalize import match_fold_key
+from backfield_entities.text.match_normalize import leading_label_segment, match_fold_key
 
 # Scores at or below this value are treated as gate-demoted (just under recall floor).
 _RECALL_SCORE_DEMOTED: float = RECALL_MIN_SCORE - 0.001
@@ -310,7 +310,7 @@ def _should_apply_head_anchor_gate(location_type: str | None) -> bool:
 
 
 def _head_anchor_tokens(display_name: str) -> list[str]:
-    first = display_name.split(",")[0].strip()
+    first = leading_label_segment(display_name).strip()
     if not first:
         return []
     return [t for t in _loose_key(first).split() if len(t) >= 3]
@@ -344,7 +344,7 @@ _COMPOUND_COMPASS_AXES: dict[str, frozenset[str]] = {
 
 def _compass_axes_from_head(display_name: str) -> frozenset[str]:
     """Compass axes named on the comma head (e.g. ``East Coast, US`` → ``{east}``)."""
-    head = display_name.split(",")[0]
+    head = leading_label_segment(display_name)
     loose = _loose_key(head)
     if not loose:
         return frozenset()

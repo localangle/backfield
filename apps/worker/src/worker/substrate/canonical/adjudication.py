@@ -23,6 +23,7 @@ from backfield_entities.canonical.link_matrix import (
 )
 from backfield_entities.canonical.plan_types import (
     ADJUDICATION_LINK_MIN_CONFIDENCE,
+    UNCONFIRMED_ADJUDICATION_OUTCOMES,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
@@ -31,6 +32,7 @@ from backfield_entities.entities.location.policy import (
 )
 from backfield_entities.ingest.geocode_cache.sanity import (
     named_location_identity_corroborated,
+    named_poi_names_match,
     substrate_canonical_link_blocked_by_content_sanity,
 )
 from sqlmodel import Session, select
@@ -296,7 +298,9 @@ def resolve_location_adjudication_plan(
         if district_detail:
             extra["district_gate"] = district_detail
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if substrate_may_materialize_canonical_after_recall(location):
+        if outcome not in UNCONFIRMED_ADJUDICATION_OUTCOMES and (
+            substrate_may_materialize_canonical_after_recall(location)
+        ):
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
@@ -365,7 +369,15 @@ def resolve_location_adjudication_plan(
         trusted_alias_match=trusted_alias_match,
         corroborated_identity_match=corroborated_identity_match,
     ):
-        return _reject_link_extra(outcome="content_sanity_coerced")
+        names_match = named_poi_names_match(
+            substrate_location_type=location.location_type,
+            canonical_location_type=canon_location_type,
+            substrate_name=str(location.name or ""),
+            canonical_label=str(canon_label),
+        )
+        return _reject_link_extra(
+            outcome="content_unconfirmed_coerced" if names_match else "content_sanity_coerced"
+        )
 
     s_lt = (location.location_type or "").strip().lower()
     c_lt = (canon_location_type or "").strip().lower()

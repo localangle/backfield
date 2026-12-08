@@ -31,6 +31,8 @@ from backfield_entities.canonical.link_matrix import (
     link_pair_allowed,
 )
 from backfield_entities.canonical.plan_types import (
+    SYNC_LINK_COMMIT_VETO_CODE,
+    UNCONFIRMED_SYNC_VETO_CODES,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
@@ -49,6 +51,8 @@ EntityType = Literal["person", "organization", "location"]
 
 VETO_OBVIOUS_NAME_MISMATCH = "obvious_name_mismatch"
 VETO_CONTENT_SANITY_BLOCKED = "content_sanity_blocked"
+# Names agree, but the content check could not confirm the match (e.g. a missing street number).
+VETO_CONTENT_UNCONFIRMED = "content_unconfirmed"
 VETO_LINK_PAIR_DENIED = "link_pair_denied"
 VETO_CANONICAL_MISSING = "canonical_missing"
 VETO_CANONICAL_INACTIVE = "canonical_inactive"
@@ -174,12 +178,13 @@ def _location_link_blocked(
         canonical_geometry_json=geometry_json,
     )
     sanity_components = comps
-    if existing_link and named_poi_names_match(
+    names_match = named_poi_names_match(
         substrate_location_type=location.location_type,
         canonical_location_type=canon.location_type,
         substrate_name=str(location.name or ""),
         canonical_label=str(canon.label or ""),
-    ):
+    )
+    if existing_link and names_match:
         # The venue name already agrees. The article's street number is not expected to appear
         # on a venue canonical whose address came from the geocoder, so do not require it.
         sanity_components = _without_street_address(comps)
@@ -194,7 +199,7 @@ def _location_link_blocked(
         trusted_alias_match=trusted_alias_match,
         corroborated_identity_match=corroborated_identity_match,
     ):
-        return VETO_CONTENT_SANITY_BLOCKED
+        return VETO_CONTENT_UNCONFIRMED if names_match else VETO_CONTENT_SANITY_BLOCKED
 
     editorial = load_location_editorial_alias_keys(session, canonical_ids=[canonical_id])
     alias_keys = editorial.get(canonical_id, frozenset())
@@ -331,14 +336,23 @@ def coerce_blocked_link_plan(
     substrate_row: SubstratePerson | SubstrateOrganization | SubstrateLocation,
     veto_code: str,
 ) -> CanonicalPersistPlan:
-    """Coerce a blocked ``LINK_EXISTING`` plan to ``materialize_new`` or ``defer``."""
+    """Coerce a blocked ``LINK_EXISTING`` plan to ``materialize_new`` or ``defer``.
+
+    A check that could not confirm the match always defers: a plausible match exists, so
+    creating would add a duplicate. Contradicting evidence may create when policy allows.
+    """
     extra: dict[str, Any] = {
-        "code": "sync_link_commit_veto",
+        "code": SYNC_LINK_COMMIT_VETO_CODE,
         "veto_code": veto_code,
         "outcome": "coerced",
         "blocked_canonical_id": plan.existing_canonical_id,
     }
     merged = tuple(list(plan.resolution_reasons) + [extra])
+    if veto_code in UNCONFIRMED_SYNC_VETO_CODES:
+        return CanonicalPersistPlan(
+            decision=CanonicalPersistDecision.DEFER,
+            resolution_reasons=merged,
+        )
     # Lazy imports avoid circular deps with entity policy modules that call this gate.
     may_materialize = False
     if entity_type == "person":

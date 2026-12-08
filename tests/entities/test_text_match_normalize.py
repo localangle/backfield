@@ -5,6 +5,7 @@ from __future__ import annotations
 from backfield_entities.entities.location.recall import location_alias_lookup_keys
 from backfield_entities.text.match_normalize import (
     alias_lookup_keys,
+    leading_label_segment,
     match_fold_key,
     normalize_match_text,
 )
@@ -30,3 +31,19 @@ def test_location_alias_lookup_keys_include_loose_form() -> None:
     keys = location_alias_lookup_keys("Cook County State\u2019s Attorney\u2019s Office, IL")
     assert "cook county state's attorney's office, il" in keys
     assert "cook county state s attorney s office il" in keys
+
+
+def test_leading_label_segment_keeps_a_generational_suffix_in_the_name() -> None:
+    assert leading_label_segment("Edward Hines, Jr. VA Hospital, Hines, IL") == (
+        "Edward Hines Jr. VA Hospital"
+    )
+    assert leading_label_segment("Martin Luther King, Jr. Drive, Chicago") == (
+        "Martin Luther King Jr. Drive"
+    )
+    assert leading_label_segment("John Smith, III, Chicago") == "John Smith III"
+
+
+def test_leading_label_segment_splits_ordinary_commas() -> None:
+    assert leading_label_segment("Main St, SR 53, IL") == "Main St"
+    assert leading_label_segment("Ivy Hall, Ivy, VA") == "Ivy Hall"
+    assert leading_label_segment(None) == ""

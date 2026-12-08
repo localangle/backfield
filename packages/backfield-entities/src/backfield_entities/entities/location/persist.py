@@ -35,7 +35,11 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_WAIVED,
 )
 from backfield_entities.canonical.link_commit_gate import log_plan_skipped_for_linked_row
-from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
+from backfield_entities.canonical.plan_types import (
+    CanonicalPersistDecision,
+    CanonicalPersistPlan,
+    unconfirmed_link_canonical_id,
+)
 from backfield_entities.canonical.slug import (
     allocate_unique_canonical_slug,
     flush_new_canonical_with_slug_retry,
@@ -445,10 +449,22 @@ def _canonical_suggestion_from_adjudication(
 
 def _canonical_suggestion_from_rules_plan(plan: CanonicalPersistPlan) -> dict[str, Any] | None:
     """Structured hint for Stylebook review UI when auto-apply is off."""
+    unconfirmed_id = unconfirmed_link_canonical_id(plan)
+    if unconfirmed_id is not None:
+        return {
+            "code": "canonical_suggestion",
+            "source": "rules_plan",
+            "suggested_action": "link_existing",
+            "stylebook_location_canonical_id": unconfirmed_id,
+        }
     adj = _adjudication_item_from_plan(plan)
     if adj is not None:
         from_adj = _canonical_suggestion_from_adjudication(adj)
-        if from_adj is not None:
+        # A link the model chose but a later check refused must not read as a link.
+        if from_adj is not None and (
+            from_adj["suggested_action"] != "link_existing"
+            or plan.decision == CanonicalPersistDecision.LINK_EXISTING
+        ):
             return from_adj
     if plan.decision == CanonicalPersistDecision.DEFER and (
         plan_has_ambiguous_canonical_match(plan) and adj is None

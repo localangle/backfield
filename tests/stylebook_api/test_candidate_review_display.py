@@ -18,8 +18,15 @@ def test_content_sanity_coerced_prefers_outcome_copy_over_link_rationale() -> No
         }
     ]
     assert format_candidate_review_lines(raw) == [
-        "A possible Stylebook match was blocked by a content check — "
-        "confirm before linking or creating a new entry.",
+        "The suggested Stylebook entry does not match this mention's details.",
+    ]
+
+
+def test_unconfirmed_match_asks_the_editor_to_check_before_linking() -> None:
+    raw = [{"code": "canonical_adjudication", "outcome": "content_unconfirmed_coerced"}]
+    assert format_candidate_review_lines(raw) == [
+        "The name matches an existing Stylebook entry, but its details could not be "
+        "confirmed — check before linking.",
     ]
 
 

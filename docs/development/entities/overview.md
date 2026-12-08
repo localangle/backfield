@@ -82,10 +82,16 @@ co-located addresses and named places as distinct extraction identities.
 Before auto-ingest commits a `LINK_EXISTING` plan, a deterministic sync gate
 (`backfield_entities.canonical.link_commit_gate`) vetoes obviously wrong pairs
 using the same high-precision mismatch helpers as Stylebook cleanup, plus
-location type/content sanity. A veto coerces the plan to `MATERIALIZE_NEW` when
-policy allows, otherwise `DEFER`, and records
-`sync_link_commit_veto` in `canonical_review_reasons_json`. Manual Stylebook UI
-accepts and links are not gated—editors remain the escape hatch.
+location type/content sanity. A veto that contradicts the match (different names, types, or
+jurisdictions) coerces the plan to `MATERIALIZE_NEW` when policy allows, otherwise `DEFER`.
+A veto that only fails to confirm it (`content_unconfirmed`: a named place whose name agrees
+but whose street number or postal code is missing from the canonical label) always defers, and
+the queue suggests linking to the refused canonical for an editor to confirm; creating would
+add a duplicate. Model adjudication splits the same way (`content_unconfirmed_coerced` versus
+`content_sanity_coerced`). Both record `sync_link_commit_veto` in
+`canonical_review_reasons_json`. Manual Stylebook UI accepts and links are not gated—editors
+remain the escape hatch. Name heads keep a comma before a generational suffix, so
+`Edward Hines, Jr. VA Hospital` and `Edward Hines Jr. VA Hospital` compare as one name.
 
 Ingest also re-checks rows that are already linked. A broken link (missing or inactive
 canonical) is cleared and re-planned. For a link whose substrate name and canonical label

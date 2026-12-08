@@ -71,11 +71,13 @@ def _line_for_reason(item: dict[str, Any]) -> str | None:
         outcome = str(item.get("outcome") or "").strip()
         # Gate coerces keep the LLM rationale for audit, but editors should see the
         # structured outcome — otherwise a vetoed link reads like a create recommendation.
-        if outcome == "content_sanity_coerced":
+        if outcome == "content_unconfirmed_coerced":
             return (
-                "A possible Stylebook match was blocked by a content check — "
-                "confirm before linking or creating a new entry."
+                "The name matches an existing Stylebook entry, but its details could not be "
+                "confirmed — check before linking."
             )
+        if outcome == "content_sanity_coerced":
+            return "The suggested Stylebook entry does not match this mention's details."
         if outcome == "district_kind_mismatch_coerced":
             return "District kind does not match the recalled Stylebook entry."
         if outcome == "district_key_mismatch_coerced":

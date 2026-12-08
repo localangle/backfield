@@ -7,6 +7,9 @@ import unicodedata
 
 _UNICODE_APOSTROPHE_CHARS = "\u2018\u2019\u02bc\u0060"
 _WS_RE = re.compile(r"\s+")
+_GENERATIONAL_SUFFIX_COMMA_RE = re.compile(
+    r",\s*(?=(?:jr|sr|ii|iii|iv)\b\.?(?:\s*(?:,|$)|\s+[a-z]))", re.IGNORECASE
+)
 
 
 def normalize_unicode_apostrophes(value: str) -> str:
@@ -26,6 +29,15 @@ def normalize_match_text(value: str | None) -> str:
         return ""
     cleaned = normalize_unicode_apostrophes(str(value).strip())
     return _WS_RE.sub(" ", cleaned).lower()
+
+
+def leading_label_segment(value: str | None) -> str:
+    """Text before the first comma, keeping a generational suffix in the name.
+
+    ``Edward Hines, Jr. VA Hospital, Hines, IL`` → ``Edward Hines Jr. VA Hospital``.
+    """
+    joined = _GENERATIONAL_SUFFIX_COMMA_RE.sub(" ", str(value or ""))
+    return joined.split(",")[0]
 
 
 def match_fold_key(value: str | None) -> str:

@@ -15,6 +15,7 @@ from backfield_entities.canonical.link_matrix import (
     link_pair_allowed,
 )
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
+from backfield_entities.text.match_normalize import leading_label_segment
 
 # Fine-grained PlaceExtract rows must not autolink to container admin canonicals via cache.
 _FINE_SUBSTRATE_TYPES: frozenset[str] = frozenset(
@@ -115,7 +116,7 @@ def _place_name_token(
     raw = str(place or "").strip().lower()
     if raw:
         return raw
-    first = str(location_text or "").split(",")[0]
+    first = leading_label_segment(location_text)
     key = _compare_key(normalize_substrate_cache_query(first))
     tokens = [t for t in key.split() if t]
     if tokens and tokens[0] in _DIRECTION_PREFIX:
@@ -166,7 +167,7 @@ def _compare_key(text: str) -> str:
 
 def _identity_head_key(text: str) -> str:
     """Comparable first-segment key retaining every identity-bearing token."""
-    head = _compare_key(normalize_substrate_cache_query(str(text or "").split(",")[0]))
+    head = _compare_key(normalize_substrate_cache_query(leading_label_segment(text)))
     tokens = head.split()
     if len(tokens) > 1 and tokens[0] == "the":
         tokens = tokens[1:]
@@ -391,7 +392,7 @@ def _street_name_head_tokens(text: str) -> list[str]:
     distinguishes one street from another; the trailing ``…, Chicago, IL`` tail and any
     neighborhood annotation are dropped so they cannot mask a mismatch.
     """
-    first = str(text or "").split(",")[0]
+    first = leading_label_segment(text)
     key = _compare_key(normalize_substrate_cache_query(first))
     return [t for t in key.split() if t]
 
@@ -411,7 +412,7 @@ def _street_heads_compatible(substrate_head: list[str], candidate_head: list[str
 
 def _intersection_arm_heads(text: str) -> list[list[str]]:
     """Token heads for each street arm of an intersection (text before the first comma)."""
-    first = str(text or "").split(",")[0]
+    first = leading_label_segment(text)
     key = _compare_key(normalize_substrate_cache_query(first))
     if not key:
         return []

@@ -23,6 +23,7 @@ from backfield_entities.canonical.link_commit_gate import (
     VETO_CANONICAL_MISSING,
     VETO_CANONICAL_SELF_INCONSISTENT,
     VETO_CONTENT_SANITY_BLOCKED,
+    VETO_CONTENT_UNCONFIRMED,
     VETO_OBVIOUS_NAME_MISMATCH,
     coerce_blocked_link_plan,
     retain_link_after_veto,
@@ -31,6 +32,7 @@ from backfield_entities.canonical.link_commit_gate import (
 from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
     CanonicalPersistPlan,
+    unconfirmed_link_canonical_id,
 )
 from backfield_entities.entities.location.persist import (
     apply_canonical_persist_plan as apply_location_plan,
@@ -47,6 +49,9 @@ from backfield_entities.entities.organization.recall import (
 )
 from backfield_entities.entities.person.persist import (
     apply_canonical_persist_plan as apply_person_plan,
+)
+from backfield_entities.entities.person.persist import (
+    apply_canonical_persist_plan_review_only as apply_person_plan_review_only,
 )
 from backfield_entities.entities.person.recall import canonical_ids_from_person_name_keys
 from backfield_entities.entities.person.types import normalize_person_text
@@ -594,7 +599,7 @@ def test_existing_venue_link_does_not_require_the_article_street_number() -> Non
         }
 
         # A new link still needs the street number, so same-name branches stay apart.
-        assert sync_link_commit_blocked(session, **common) == VETO_CONTENT_SANITY_BLOCKED
+        assert sync_link_commit_blocked(session, **common) == VETO_CONTENT_UNCONFIRMED
         # A link ingest already made is only re-checked for the venue name.
         assert sync_link_commit_blocked(session, **common, existing_link=True) is None
 
@@ -738,3 +743,119 @@ def test_persist_plans_never_overwrite_an_existing_link() -> None:
         assert len(session.exec(select(StylebookLocationCanonical)).all()) == 1
         assert len(session.exec(select(StylebookPersonCanonical)).all()) == 1
         assert len(session.exec(select(StylebookOrganizationCanonical)).all()) == 1
+
+
+def test_unconfirmed_link_defers_and_keeps_the_match_as_a_suggestion() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        location.canonical_link_status = "pending"
+        location.stylebook_location_canonical_id = None
+        session.add(location)
+        session.commit()
+
+        coerced = coerce_blocked_link_plan(
+            CanonicalPersistPlan(
+                decision=CanonicalPersistDecision.LINK_EXISTING,
+                existing_canonical_id=str(canonical.id),
+            ),
+            entity_type="location",
+            substrate_row=location,
+            veto_code=VETO_CONTENT_UNCONFIRMED,
+        )
+
+        assert coerced.decision == CanonicalPersistDecision.DEFER
+        assert unconfirmed_link_canonical_id(coerced) == str(canonical.id)
+        apply_location_plan_review_only(
+            session,
+            stylebook_id=sb_id,
+            location=location,
+            plan=coerced,
+            places_bucket="resolved",
+        )
+        suggestion = next(
+            r
+            for r in location.canonical_review_reasons_json or []
+            if r.get("code") == "canonical_suggestion"
+        )
+        assert suggestion["suggested_action"] == "link_existing"
+        assert suggestion["stylebook_location_canonical_id"] == str(canonical.id)
+
+
+def test_contradicting_content_veto_does_not_suggest_the_blocked_canonical() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canonical, location = _venue_with_street_number_in_article(
+            session, stylebook_id=sb_id, project_id=project_id
+        )
+        location.name = "Empty Bottle, Chicago, IL"
+        location.normalized_name = "empty bottle, chicago, il"
+        session.add(location)
+        session.commit()
+
+        coerced = coerce_blocked_link_plan(
+            CanonicalPersistPlan(
+                decision=CanonicalPersistDecision.LINK_EXISTING,
+                existing_canonical_id=str(canonical.id),
+            ),
+            entity_type="location",
+            substrate_row=location,
+            veto_code=VETO_CONTENT_SANITY_BLOCKED,
+        )
+
+        assert unconfirmed_link_canonical_id(coerced) is None
+
+
+def test_model_link_refused_by_the_gate_is_not_suggested_as_a_link() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        sb_id, project_id = _seed_stylebook(session)
+        canon = StylebookPersonCanonical(stylebook_id=sb_id, label="Tre Jones", slug="tre-jones")
+        session.add(canon)
+        session.flush()
+        person = SubstratePerson(
+            project_id=project_id,
+            name="Kam Jones",
+            normalized_name=normalize_person_text("Kam Jones"),
+            canonical_link_status="pending",
+        )
+        session.add(person)
+        session.commit()
+        model_link = CanonicalPersistPlan(
+            decision=CanonicalPersistDecision.LINK_EXISTING,
+            existing_canonical_id=str(canon.id),
+            resolution_reasons=(
+                {
+                    "code": "canonical_adjudication",
+                    "outcome": "link_existing",
+                    "canonical_id": str(canon.id),
+                    "confidence": 0.99,
+                },
+            ),
+        )
+
+        coerced = coerce_blocked_link_plan(
+            model_link,
+            entity_type="person",
+            substrate_row=person,
+            veto_code=VETO_OBVIOUS_NAME_MISMATCH,
+        )
+        apply_person_plan_review_only(
+            session,
+            stylebook_id=sb_id,
+            person=person,
+            plan=coerced,
+            people_bucket="resolved",
+        )
+
+        suggestions = [
+            r
+            for r in person.canonical_review_reasons_json or []
+            if r.get("code") == "canonical_suggestion"
+        ]
+        assert all(r.get("suggested_action") != "link_existing" for r in suggestions)
+
