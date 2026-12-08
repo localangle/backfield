@@ -82,13 +82,15 @@ co-located addresses and named places as distinct extraction identities.
 Before auto-ingest commits a `LINK_EXISTING` plan, a deterministic sync gate
 (`backfield_entities.canonical.link_commit_gate`) vetoes obviously wrong pairs
 using the same high-precision mismatch helpers as Stylebook cleanup, plus
-location type/content sanity. A veto that contradicts the match (different names, types, or
-jurisdictions) coerces the plan to `MATERIALIZE_NEW` when policy allows, otherwise `DEFER`.
-A veto that only fails to confirm it (`content_unconfirmed`: a named place whose name agrees
-but whose street number or postal code is missing from the canonical label) always defers, and
-the queue suggests linking to the refused canonical for an editor to confirm; creating would
-add a duplicate. Model adjudication splits the same way (`content_unconfirmed_coerced` versus
-`content_sanity_coerced`). Both record `sync_link_commit_veto` in
+location type/content sanity. A structural veto (type pair, jurisdiction, district, missing or
+inactive canonical, obvious person/organization name mismatch) coerces the plan to
+`MATERIALIZE_NEW` when policy allows, otherwise `DEFER`. A location name or content veto
+(`content_unconfirmed` when the names agree but a street number or postal code is missing from
+the canonical label, `content_sanity_blocked` when the names differ) always defers, and the queue
+suggests linking to the refused canonical for an editor to confirm: string checks can block an
+automatic link but cannot prove a translation or spelling variant is a different place.
+Model adjudication splits the same way (`content_unconfirmed_coerced` and
+`content_sanity_coerced`). Vetoes record `sync_link_commit_veto` in
 `canonical_review_reasons_json`. Manual Stylebook UI accepts and links are not gated—editors
 remain the escape hatch. Name heads keep a comma before a generational suffix, so
 `Edward Hines, Jr. VA Hospital` and `Edward Hines Jr. VA Hospital` compare as one name.

@@ -827,7 +827,8 @@ def _should_materialize_when_no_canonical_match(location: SubstrateLocation) -> 
     separately prevents review-required geography from auto-materializing.
     """
     lt = (location.location_type or "").strip().lower()
-    if lt in _NEVER_AUTO_MATERIALIZE_TYPES:
+    # An untyped row is an extraction that never identified a place ("home", "homicides").
+    if not lt or lt in _NEVER_AUTO_MATERIALIZE_TYPES:
         return False
     return bool(str(location.normalized_name or "").strip())
 

@@ -30,11 +30,17 @@ class CanonicalPersistPlan:
     resolution_reasons: tuple[dict[str, Any], ...] = ()
 
 
-# Refusals that mean "a check could not confirm this match", not "this is a different entity".
-# The plan defers instead of creating, and the queue suggests the refused canonical to an editor.
+# Name and content checks can block an automatic link, but string evidence cannot prove two
+# names are different entities (translations, spelling variants, missing street numbers). These
+# refusals defer and the queue suggests the refused canonical to an editor. Structural refusals
+# (type, jurisdiction, district) are contradictions and are not listed here.
 SYNC_LINK_COMMIT_VETO_CODE = "sync_link_commit_veto"
-UNCONFIRMED_SYNC_VETO_CODES: frozenset[str] = frozenset({"content_unconfirmed"})
-UNCONFIRMED_ADJUDICATION_OUTCOMES: frozenset[str] = frozenset({"content_unconfirmed_coerced"})
+UNCONFIRMED_SYNC_VETO_CODES: frozenset[str] = frozenset(
+    {"content_unconfirmed", "content_sanity_blocked"}
+)
+UNCONFIRMED_ADJUDICATION_OUTCOMES: frozenset[str] = frozenset(
+    {"content_unconfirmed_coerced", "content_sanity_coerced"}
+)
 
 
 def unconfirmed_link_canonical_id(plan: CanonicalPersistPlan) -> str | None:

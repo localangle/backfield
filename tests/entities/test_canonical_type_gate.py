@@ -865,3 +865,15 @@ def test_substrate_may_materialize_canonical_after_recall_false_for_span() -> No
         identity_fingerprint="fp-span-mat-1",
     )
     assert substrate_may_materialize_canonical_after_recall(loc) is False
+
+
+def test_substrate_may_materialize_canonical_after_recall_false_for_untyped_row() -> None:
+    loc = SubstrateLocation(
+        project_id=1,
+        name="homicides",
+        normalized_name="homicides",
+        location_type=None,
+        status="needs_review",
+        identity_fingerprint="fp-untyped-mat-1",
+    )
+    assert substrate_may_materialize_canonical_after_recall(loc) is False

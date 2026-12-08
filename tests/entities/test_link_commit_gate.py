@@ -24,6 +24,7 @@ from backfield_entities.canonical.link_commit_gate import (
     VETO_CANONICAL_SELF_INCONSISTENT,
     VETO_CONTENT_SANITY_BLOCKED,
     VETO_CONTENT_UNCONFIRMED,
+    VETO_JURISDICTION_MISMATCH,
     VETO_OBVIOUS_NAME_MISMATCH,
     coerce_blocked_link_plan,
     retain_link_after_veto,
@@ -785,7 +786,7 @@ def test_unconfirmed_link_defers_and_keeps_the_match_as_a_suggestion() -> None:
         assert suggestion["stylebook_location_canonical_id"] == str(canonical.id)
 
 
-def test_contradicting_content_veto_does_not_suggest_the_blocked_canonical() -> None:
+def test_structural_veto_does_not_suggest_the_blocked_canonical() -> None:
     engine = _engine()
     with Session(engine) as session:
         sb_id, project_id = _seed_stylebook(session)
@@ -804,7 +805,7 @@ def test_contradicting_content_veto_does_not_suggest_the_blocked_canonical() -> 
             ),
             entity_type="location",
             substrate_row=location,
-            veto_code=VETO_CONTENT_SANITY_BLOCKED,
+            veto_code=VETO_JURISDICTION_MISMATCH,
         )
 
         assert unconfirmed_link_canonical_id(coerced) is None

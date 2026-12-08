@@ -648,8 +648,8 @@ def test_adjudicate_rejects_llm_choice_when_link_pair_denied(monkeypatch) -> Non
         assert adj.get("outcome") == "no_high_confidence_link"
 
 
-def test_adjudicate_rejects_llm_choice_when_content_sanity_blocks(monkeypatch) -> None:
-    """High-confidence LLM pick is coerced when POI identity is absent from the canonical label."""
+def test_adjudicate_defers_llm_choice_when_names_differ(monkeypatch) -> None:
+    """A name check blocks the link but cannot prove a different place: defer and suggest it."""
     engine = create_engine("sqlite://", echo=False)
     SQLModel.metadata.create_all(engine)
 
@@ -711,10 +711,10 @@ def test_adjudicate_rejects_llm_choice_when_content_sanity_blocks(monkeypatch) -
             model="gpt-5-nano",
         )
 
-        assert out.decision == CanonicalPersistDecision.MATERIALIZE_NEW
+        assert out.decision == CanonicalPersistDecision.DEFER
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "content_sanity_coerced"
-        assert adj.get("canonical_id") == park_id
+        assert unconfirmed_link_canonical_id(out) == park_id
 
 
 def test_adjudicate_defers_same_name_link_the_content_check_cannot_confirm(monkeypatch) -> None:
@@ -1078,3 +1078,65 @@ def test_adjudicate_political_district_coerces_when_district_kind_conflicts(monk
         assert out.decision != CanonicalPersistDecision.LINK_EXISTING
         adj = next(r for r in out.resolution_reasons if r.get("code") == "canonical_adjudication")
         assert adj.get("outcome") == "district_kind_mismatch_coerced"
+
+
+def test_adjudicate_defers_a_generic_mention_instead_of_creating(monkeypatch) -> None:
+    """"No match" for a description of a kind of place is not a reason to create one."""
+    engine = create_engine("sqlite://", echo=False)
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        pid, sb_id = _bootstrap(session)
+        store = StylebookLocationCanonical(
+            stylebook_id=sb_id,
+            label="Hyper Cacher, Paris, France",
+            slug="hyper-cacher-paris",
+            location_type="place",
+            primary_substrate_location_id=None,
+            status="active",
+        )
+        session.add(store)
+        session.commit()
+        session.refresh(store)
+        store_id = str(store.id)
+        loc = SubstrateLocation(
+            project_id=pid,
+            name="Kosher supermarket, Paris, France",
+            normalized_name="kosher supermarket, paris, france",
+            location_type="place",
+            identity_fingerprint="fp-adj-generic",
+        )
+        session.add(loc)
+        session.commit()
+        session.refresh(loc)
+        plan = CanonicalPersistPlan(
+            decision=CanonicalPersistDecision.DEFER,
+            resolution_reasons=(
+                {
+                    "code": "ambiguous_canonical_match",
+                    "best_canonical_id": store_id,
+                    "best_score": 0.3,
+                    "recall_canonical_ids": [store_id],
+                },
+            ),
+        )
+
+        def _fake_llm(*_a, **_k) -> str:
+            return (
+                '{"decision": "no_match", "canonical_id": null, "confidence": 0.99, '
+                '"same_identity": false, "conflicting_identity_evidence": true, '
+                '"specific_entity": false, "rationale": "A generic kosher supermarket."}'
+            )
+
+        monkeypatch.setattr("worker.substrate.canonical.adjudication.call_llm", _fake_llm)
+
+        out = adjudicate_ambiguous_plan_with_llm(
+            session,
+            plan=plan,
+            location=loc,
+            stylebook_id=sb_id,
+            model="gpt-5-nano",
+        )
+
+        assert out.decision == CanonicalPersistDecision.DEFER
+        assert unconfirmed_link_canonical_id(out) is None

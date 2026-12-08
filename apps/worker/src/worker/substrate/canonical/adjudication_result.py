@@ -26,6 +26,8 @@ class CanonicalAdjudicationResult(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     same_identity: bool
     conflicting_identity_evidence: bool
+    specific_entity: bool = True
+    """False when the mention describes a kind of thing rather than one specific entity."""
     rationale: str = ""
 
     @field_validator("confidence", mode="before")
@@ -53,7 +55,9 @@ class CanonicalAdjudicationResult(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
-    @field_validator("same_identity", "conflicting_identity_evidence", mode="before")
+    @field_validator(
+        "same_identity", "conflicting_identity_evidence", "specific_entity", mode="before"
+    )
     @classmethod
     def _require_bool(cls, value: Any) -> Any:
         if not isinstance(value, bool):
@@ -69,6 +73,8 @@ class CanonicalAdjudicationResult(BaseModel):
                 raise ValueError("link_existing requires same_identity=true")
             if self.conflicting_identity_evidence:
                 raise ValueError("link_existing forbids conflicting_identity_evidence=true")
+            if not self.specific_entity:
+                raise ValueError("link_existing requires specific_entity=true")
         else:
             if self.canonical_id is not None:
                 raise ValueError(f"{self.decision.value} requires canonical_id=null")
@@ -85,6 +91,9 @@ ADJUDICATION_JSON_CONTRACT = (
     "real-world entity as the substrate row\n"
     "- conflicting_identity_evidence: boolean; true when article/name/type evidence "
     "indicates a different entity or namesake\n"
+    "- specific_entity: boolean; false when the substrate row describes a kind of thing "
+    "rather than one specific named entity (e.g. \"kosher supermarket\", \"home\", "
+    "\"police officer\", \"the company\"); then decision must not be \"link_existing\"\n"
     "- rationale: short audit string\n"
     "If the entities are different people/places/organizations or namesakes, you MUST "
     "set decision=\"no_match\", canonical_id=null, same_identity=false, and "
@@ -147,6 +156,7 @@ def adjudication_audit_fields(
         "confidence": result.confidence,
         "same_identity": result.same_identity,
         "conflicting_identity_evidence": result.conflicting_identity_evidence,
+        "specific_entity": result.specific_entity,
         "rationale": result.rationale or None,
         "outcome": "link_existing" if linked else "no_high_confidence_link",
     }

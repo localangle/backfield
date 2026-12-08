@@ -147,7 +147,10 @@ Every recommendation carries an action, a tier, and a source (`review_run`, `ing
 `cleanup_tool`). Tiers are assigned on the server: `confident` at model confidence 0.9 or when rules
 decide, `likely` at 0.7, otherwise `needs_review`. Model confidence only backs the tier when the
 recommended action is the model's answer; when a check overrides it (for example, a refused link),
-the recommendation is `needs_review`. Proximity-only matches and recommendations without a
+the recommendation is `needs_review`. The model also reports `specific_entity`; a mention that
+describes a kind of thing ("kosher supermarket", "home") defers instead of creating, and so does a
+location row with no location type. A suggestion only repeats the model's answer when the final
+plan followed it. Proximity-only matches and recommendations without a
 fingerprint are always `needs_review`. Items whose records changed after the review are
 flagged `changed_since_review` when read, counted as needing review, and left out of bulk accepts.
 Nothing changes until an editor or an outside cleanup tool accepts a recommendation; accepts go

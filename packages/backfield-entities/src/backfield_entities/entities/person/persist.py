@@ -410,11 +410,8 @@ def _canonical_suggestion_from_plan(plan: CanonicalPersistPlan) -> dict[str, Any
     adj = _adjudication_item_from_plan(plan)
     if adj is not None:
         from_adj = _canonical_suggestion_from_adjudication(adj)
-        # A link the model chose but a later check refused must not read as a link.
-        if from_adj is not None and (
-            from_adj["suggested_action"] != "link_existing"
-            or plan.decision == CanonicalPersistDecision.LINK_EXISTING
-        ):
+        # The model's answer only becomes the suggestion when the final plan followed it.
+        if from_adj is not None and from_adj["suggested_action"] == str(plan.decision):
             return from_adj
 
     if plan.decision == CanonicalPersistDecision.DEFER:

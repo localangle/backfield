@@ -18,7 +18,22 @@ def test_content_sanity_coerced_prefers_outcome_copy_over_link_rationale() -> No
         }
     ]
     assert format_candidate_review_lines(raw) == [
-        "The suggested Stylebook entry does not match this mention's details.",
+        "The review matched this to an existing Stylebook entry, but the names differ "
+        "— check before linking.",
+    ]
+
+
+def test_generic_mention_line() -> None:
+    raw = [
+        {
+            "code": "canonical_adjudication",
+            "outcome": "no_high_confidence_link",
+            "specific_entity": False,
+            "rationale": "A generic kosher supermarket.",
+        }
+    ]
+    assert format_candidate_review_lines(raw) == [
+        "This mention is not a specific place, person, or organization.",
     ]
 
 

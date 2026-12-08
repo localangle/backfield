@@ -298,8 +298,10 @@ def resolve_location_adjudication_plan(
         if district_detail:
             extra["district_gate"] = district_detail
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if outcome not in UNCONFIRMED_ADJUDICATION_OUTCOMES and (
-            substrate_may_materialize_canonical_after_recall(location)
+        if (
+            outcome not in UNCONFIRMED_ADJUDICATION_OUTCOMES
+            and parsed.specific_entity
+            and substrate_may_materialize_canonical_after_recall(location)
         ):
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,

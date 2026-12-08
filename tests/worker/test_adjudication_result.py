@@ -85,3 +85,19 @@ def test_allows_link_requires_confidence_floor() -> None:
     )
     assert parsed is not None
     assert adjudication_allows_link(parsed, min_confidence=0.9) is False
+
+
+def test_parse_rejects_link_for_a_generic_mention() -> None:
+    parsed = parse_canonical_adjudication_result(
+        {
+            "decision": "link_existing",
+            "canonical_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "confidence": 0.99,
+            "same_identity": True,
+            "conflicting_identity_evidence": False,
+            "specific_entity": False,
+            "rationale": "A kind of store, not one store",
+        },
+        candidate_ids={"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"},
+    )
+    assert parsed is None

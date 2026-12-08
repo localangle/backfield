@@ -271,7 +271,7 @@ def resolve_person_adjudication_plan(
             "min_confidence_for_link": ADJUDICATION_LINK_MIN_CONFIDENCE,
         }
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if person_may_materialize_canonical_after_recall(person):
+        if parsed.specific_entity and person_may_materialize_canonical_after_recall(person):
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
