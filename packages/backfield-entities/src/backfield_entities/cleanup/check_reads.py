@@ -41,10 +41,18 @@ from backfield_entities.quality.finders.duplicate_locations import (
     DEFAULT_FULL_SIMILARITY_THRESHOLD,
     DEFAULT_HEAD_SIMILARITY_THRESHOLD,
 )
+from backfield_entities.review.recommendation import Recommendation
+from backfield_entities.review.staleness import (
+    ReviewedItemState,
+    active_canonical_ids,
+    canonicals_changed_since,
+    reviewed_item_state,
+)
 
 QueueScope = Literal["project", "stylebook"]
 RESULTS_DEFAULT_LIMIT = 100
 RESULTS_MAX_LIMIT = 500
+_ACTIVE_LOOKUP_CHUNK = 1000
 
 
 class CheckSummary(BaseModel):
@@ -93,14 +101,22 @@ class CheckRunOut(BaseModel):
 
 
 class CheckResultItem(BaseModel):
+    result_id: int = Field(description="Pass this to accept the result's recommendation.")
     ordinal: int
     item_kind: Literal["cluster", "list"]
     item_key: str
     label: str | None
-    canonical_ids: list[str]
+    canonical_ids: list[str] = Field(description="Members still active in the Stylebook.")
     pair_keys: list[str]
     payload: dict[str, JsonValue] | None = Field(
         description="Why the item was flagged. Shape depends on the check."
+    )
+    recommendation: Recommendation | None = Field(
+        default=None, description="What the review recommends, with its tier and source."
+    )
+    changed_since_review: bool = Field(
+        default=False,
+        description="A member changed after the review; excluded from bulk accept.",
     )
 
 
@@ -221,16 +237,104 @@ def list_checks(
     )
 
 
-def _result_item(row: StylebookCleanupCheckResult) -> CheckResultItem:
+def _member_ids(row: StylebookCleanupCheckResult) -> list[str]:
+    return [str(i) for i in row.canonical_ids_json or []]
+
+
+def _result_item(row: StylebookCleanupCheckResult, state: ReviewedItemState) -> CheckResultItem:
+    active = set(state.active_canonical_ids)
     return CheckResultItem(
+        result_id=int(row.id or 0),
         ordinal=int(row.ordinal),
         item_kind=row.item_kind,
         item_key=str(row.item_key),
         label=row.label,
-        canonical_ids=[str(i) for i in row.canonical_ids_json or []],
-        pair_keys=[str(k) for k in row.pair_keys_json or []],
+        canonical_ids=state.active_canonical_ids,
+        pair_keys=[
+            str(key)
+            for key in row.pair_keys_json or []
+            if row.item_kind != "cluster" or set(str(key).split("|")) <= active
+        ],
         payload=row.payload_json,
+        recommendation=state.recommendation,
+        changed_since_review=state.changed_since_review,
     )
+
+
+def _active_ids_for(
+    session: Session,
+    check: CleanupCheckDef,
+    *,
+    stylebook_id: int,
+    rows: list[StylebookCleanupCheckResult],
+) -> set[str]:
+    member_ids = sorted({cid for row in rows for cid in _member_ids(row)})
+    active: set[str] = set()
+    for start in range(0, len(member_ids), _ACTIVE_LOOKUP_CHUNK):
+        active |= active_canonical_ids(
+            session,
+            stylebook_id=stylebook_id,
+            entity_type=check.entity_type,
+            canonical_ids=member_ids[start : start + _ACTIVE_LOOKUP_CHUNK],
+        )
+    return active
+
+
+class ResultReview(BaseModel):
+    """Review fields for one result row, keyed by item key in Stylebook UI responses."""
+
+    result_id: int
+    recommendation: Recommendation | None = None
+    changed_since_review: bool = False
+
+
+def review_fields_by_item_key(
+    session: Session,
+    *,
+    check_id: str,
+    run: StylebookCleanupCheckRun,
+    rows: list[StylebookCleanupCheckResult],
+) -> dict[str, ResultReview]:
+    check = require_check(check_id)
+    active_ids = _active_ids_for(session, check, stylebook_id=int(run.stylebook_id), rows=rows)
+    states = reviewed_result_states(session, check, run=run, rows=rows, active_ids=active_ids)
+    return {
+        str(row.item_key): ResultReview(
+            result_id=int(row.id or 0),
+            recommendation=state.recommendation,
+            changed_since_review=state.changed_since_review,
+        )
+        for row, state in zip(rows, states, strict=True)
+    }
+
+
+def reviewed_result_states(
+    session: Session,
+    check: CleanupCheckDef,
+    *,
+    run: StylebookCleanupCheckRun,
+    rows: list[StylebookCleanupCheckResult],
+    active_ids: set[str],
+) -> list[ReviewedItemState]:
+    """Current state for each row: active members, recommendation, and later edits."""
+    page_ids = sorted({cid for row in rows for cid in _member_ids(row)})
+    changed = canonicals_changed_since(
+        session,
+        stylebook_id=int(run.stylebook_id),
+        entity_type=check.entity_type,
+        canonical_ids=page_ids,
+        since=run.started_at or run.created_at,
+    )
+    return [
+        reviewed_item_state(
+            item_kind=str(row.item_kind),
+            canonical_ids=_member_ids(row),
+            recommendation_json=row.recommendation_json,
+            active_ids=active_ids,
+            changed_ids=changed,
+        )
+        for row in rows
+    ]
 
 
 def get_check_results(
@@ -275,9 +379,18 @@ def get_check_results(
     )
     if filters.mentioned_from is not None or filters.mentioned_to is not None:
         visible = _within_mention_range(session, check, visible, filters)
+    active_ids = _active_ids_for(session, check, stylebook_id=scope.stylebook_id, rows=visible)
+    # Merges and retirements since the run shrink clusters; one member left is nothing to review.
+    visible = [
+        row
+        for row in visible
+        if row.item_kind != "cluster"
+        or sum(1 for cid in _member_ids(row) if cid in active_ids) >= 2
+    ]
     remaining = [row for row in visible if row.ordinal > after_ordinal]
     page = remaining[:limit]
     has_more = len(remaining) > limit
+    states = reviewed_result_states(session, check, run=run, rows=page, active_ids=active_ids)
     return CheckResultsPage(
         check_id=check.id,
         algorithm_version=str(run.algorithm_version),
@@ -285,7 +398,7 @@ def get_check_results(
         run_id=str(run.id),
         as_of=run.completed_at,
         total=len(visible),
-        items=[_result_item(row) for row in page],
+        items=[_result_item(row, state) for row, state in zip(page, states, strict=True)],
         next_cursor=(
             encode_cursor(ResultsCursor(after_ordinal=page[-1].ordinal)) if has_more else None
         ),

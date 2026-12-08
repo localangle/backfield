@@ -11,10 +11,19 @@ from sqlmodel import Session
 
 @dataclass(frozen=True)
 class ActionCaller:
-    """The key (or trusted service token) behind an apply, recorded on every ledger row."""
+    """The key (or trusted service token) behind an apply, recorded on every ledger row.
+
+    Stylebook editors accepting recommendations have no key; ``actor_user_id`` names them and
+    makes the activity feed show a person instead of an agent.
+    """
 
     credential_id: int | None
     credential_label: str | None
+    actor_user_id: int | None = None
+
+    @property
+    def actor_type(self) -> str:
+        return "user" if self.actor_user_id is not None else "agent"
 
 
 def record_action(

@@ -40,6 +40,7 @@ from stylebook_api.catalog_scope import StylebookSlugQuery
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.helpers.candidate_decision_errors import candidate_decision_http_error
 from stylebook_api.helpers.candidate_review_display import (
+    attach_candidate_reviews,
     first_candidate_review_line,
     format_candidate_review_lines,
 )
@@ -272,7 +273,13 @@ def _list_open_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="person",
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -304,7 +311,13 @@ def _list_deferred_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="person",
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,

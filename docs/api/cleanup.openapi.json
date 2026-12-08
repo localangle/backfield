@@ -1074,11 +1074,18 @@
       "CheckResultItem": {
         "properties": {
           "canonical_ids": {
+            "description": "Members still active in the Stylebook.",
             "items": {
               "type": "string"
             },
             "title": "Canonical Ids",
             "type": "array"
+          },
+          "changed_since_review": {
+            "default": false,
+            "description": "A member changed after the review; excluded from bulk accept.",
+            "title": "Changed Since Review",
+            "type": "boolean"
           },
           "item_key": {
             "title": "Item Key",
@@ -1128,9 +1135,26 @@
             ],
             "description": "Why the item was flagged. Shape depends on the check.",
             "title": "Payload"
+          },
+          "recommendation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the review recommends, with its tier and source."
+          },
+          "result_id": {
+            "description": "Pass this to accept the result's recommendation.",
+            "title": "Result Id",
+            "type": "integer"
           }
         },
         "required": [
+          "result_id",
           "ordinal",
           "item_kind",
           "item_key",
@@ -3631,6 +3655,165 @@
           "request_id"
         ],
         "title": "PublicErrorResponse",
+        "type": "object"
+      },
+      "Recommendation": {
+        "properties": {
+          "action": {
+            "enum": [
+              "link",
+              "create",
+              "defer",
+              "merge",
+              "keep_separate",
+              "split",
+              "flag",
+              "keep"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question this answers; a changed fingerprint means the item changed.",
+            "title": "Fingerprint"
+          },
+          "groups": {
+            "description": "Merge groups (duplicate clusters).",
+            "items": {
+              "$ref": "#/components/schemas/RecommendationGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Confidence"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "review_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Run Id"
+          },
+          "source": {
+            "enum": [
+              "review_run",
+              "ingest",
+              "cleanup_tool"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "target_canonical_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Canonical to link to (candidates).",
+            "title": "Target Canonical Id"
+          },
+          "tier": {
+            "enum": [
+              "confident",
+              "likely",
+              "needs_review"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "tier",
+          "source"
+        ],
+        "title": "Recommendation",
+        "type": "object"
+      },
+      "RecommendationGroup": {
+        "description": "Members that should end up as one canonical; ``keeper_id`` survives a merge.",
+        "properties": {
+          "keeper_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keeper Id"
+          },
+          "member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Member Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "member_ids"
+        ],
+        "title": "RecommendationGroup",
         "type": "object"
       },
       "RemovalApplyResult": {

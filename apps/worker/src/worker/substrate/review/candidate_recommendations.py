@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from backfield_db import (
@@ -440,6 +441,7 @@ def review_recommendation_fields(
         "tier": tier,
         "fingerprint": prepared.fingerprint,
         "review_run_id": review_run_id,
+        "reviewed_at": datetime.now(UTC).isoformat(),
     }
     if asked_model:
         fields["model"] = model

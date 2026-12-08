@@ -20,6 +20,7 @@ from backfield_entities.activity import (
     log_stylebook_activity_safe,
 )
 from backfield_entities.cleanup.apply_merge import MergeActivity, MergeRequest, apply_merge
+from backfield_entities.cleanup.check_reads import ResultReview, review_fields_by_item_key
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
 from backfield_entities.entities.location.merge import (
     canonical_has_linked_evidence as location_has_linked_evidence,
@@ -194,6 +195,7 @@ class PaginatedDuplicateClustersResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupLocationsResponse(BaseModel):
@@ -203,6 +205,7 @@ class PaginatedCleanupLocationsResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class CleanupPersonMismatchIssueOut(CanonicalPersonResponse):
@@ -249,6 +252,7 @@ class PaginatedCleanupPersonMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupOrganizationMismatchResponse(BaseModel):
@@ -258,6 +262,7 @@ class PaginatedCleanupOrganizationMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupQuestionableOrganizationsResponse(BaseModel):
@@ -267,6 +272,7 @@ class PaginatedCleanupQuestionableOrganizationsResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupQuestionablePeopleResponse(BaseModel):
@@ -276,6 +282,7 @@ class PaginatedCleanupQuestionablePeopleResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupLocationMismatchResponse(BaseModel):
@@ -285,6 +292,7 @@ class PaginatedCleanupLocationMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class MergeCleanupCanonicalBody(BaseModel):
@@ -1296,6 +1304,9 @@ def list_duplicate_location_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-locations", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1396,6 +1407,9 @@ def list_duplicate_person_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-people", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1496,6 +1510,9 @@ def list_duplicate_organization_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-organizations", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1605,6 +1622,9 @@ def list_missing_geometry_location_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupLocationsResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="missing-geometry-locations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1695,6 +1715,9 @@ def list_mismatched_people_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupPersonMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-people", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1785,6 +1808,9 @@ def list_mismatched_organizations_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupOrganizationMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-organizations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1881,6 +1907,9 @@ def list_questionable_person_canonicals_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupQuestionablePeopleResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="questionable-person-canonicals", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1977,6 +2006,9 @@ def list_questionable_organization_canonicals_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupQuestionableOrganizationsResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="questionable-organization-canonicals", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -2067,6 +2099,9 @@ def list_mismatched_locations_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupLocationMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-locations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,

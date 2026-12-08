@@ -10,6 +10,8 @@ from backfield_entities.entities.organization.review_display import (
     borderline_organization_boundary_display_message,
     organization_canonical_type_mismatch_display_message,
 )
+from backfield_entities.review.staleness import candidate_reviews
+from sqlmodel import Session
 
 _SKIP_LIST_DISPLAY_CODES: frozenset[str] = frozenset(
     {
@@ -118,3 +120,28 @@ def first_candidate_review_line(
 ) -> str | None:
     lines = format_candidate_review_lines(raw)
     return lines[0] if lines else None
+
+
+def attach_candidate_reviews(
+    session: Session,
+    *,
+    stylebook_id: int | None,
+    entity_type: str,
+    rows: list[Any],
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add ``recommendation`` and ``changed_since_review`` to serialized candidate rows."""
+    if stylebook_id is None:
+        return candidates
+    reviews = candidate_reviews(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type=entity_type,
+        reasons=[row.canonical_review_reasons_json for row in rows],
+    )
+    for candidate, (recommendation, changed) in zip(candidates, reviews, strict=True):
+        candidate["recommendation"] = (
+            recommendation.model_dump(mode="json") if recommendation is not None else None
+        )
+        candidate["changed_since_review"] = changed
+    return candidates

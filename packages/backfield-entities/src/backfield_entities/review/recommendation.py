@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -154,4 +154,15 @@ def candidate_recommendation_from_reasons(reasons: Any) -> Recommendation | None
         fingerprint=str(fingerprint) if fingerprint else None,
         rationale=suggestion.get("rationale") or adjudication.get("rationale"),
         review_run_id=suggestion.get("review_run_id"),
+        created_at=_parse_timestamp(suggestion.get("reviewed_at")),
     )
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
