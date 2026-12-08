@@ -45,6 +45,10 @@ UNCONFIRMED_ADJUDICATION_OUTCOMES: frozenset[str] = frozenset(
 )
 
 
+# A create deferred because matching never offered a same-name canonical (type or consistency).
+SAME_NAME_UNMATCHED_CODE = "same_name_unmatched"
+
+
 def unconfirmed_link_canonical_id(plan: CanonicalPersistPlan) -> str | None:
     """The canonical a deferred plan would have linked to had a content check confirmed it."""
     if plan.decision != CanonicalPersistDecision.DEFER:
@@ -53,6 +57,9 @@ def unconfirmed_link_canonical_id(plan: CanonicalPersistPlan) -> str | None:
         if not isinstance(reason, dict):
             continue
         code = str(reason.get("code") or "")
+        if code == SAME_NAME_UNMATCHED_CODE:
+            hidden = reason.get("canonical_ids") or []
+            return str(hidden[0]) if hidden else None
         if code == SYNC_LINK_COMMIT_VETO_CODE:
             if str(reason.get("veto_code") or "") not in UNCONFIRMED_SYNC_VETO_CODES:
                 return None

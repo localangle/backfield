@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from backfield_entities.ingest.geocode_cache.sanity import (
     cache_hit_sane_for_substrate,
+    canonical_location_self_consistency_blocked,
     explicit_location_components_match_labels,
     named_location_heads_compatible,
     named_location_identity_corroborated,
@@ -552,4 +553,30 @@ def test_named_heads_read_a_comma_before_jr_as_part_of_the_name() -> None:
     assert named_location_heads_compatible(
         "Edward Hines Jr. VA Hospital, Hines, IL",
         "Edward Hines, Jr. Va Hospital, Hines, IL",
+    )
+
+
+@pytest.mark.parametrize(
+    ("formatted_address", "blocked"),
+    [
+        ("Falkland Islands (LLM natural estimate)", False),
+        ("Falkland Islands", False),
+        ("East Falkland, Falkland Islands", True),
+    ],
+)
+def test_canonical_self_consistency_ignores_estimate_note_on_address(
+    formatted_address: str, blocked: bool
+) -> None:
+    assert (
+        canonical_location_self_consistency_blocked(
+            status="active",
+            location_type="natural",
+            label="Falkland Islands",
+            formatted_address=formatted_address,
+            country_code=None,
+            subdivision_code=None,
+            geometry_type=None,
+            geometry_json=None,
+        )
+        is blocked
     )

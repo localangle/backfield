@@ -74,7 +74,7 @@ from worker.substrate.review.batched_adjudication import AdjudicationPrepared
 CandidateEntityType = Literal["person", "organization", "location"]
 CandidateRow = SubstratePerson | SubstrateOrganization | SubstrateLocation
 
-CANDIDATE_QUESTION_VERSION = "candidate-question-v5"
+CANDIDATE_QUESTION_VERSION = "candidate-question-v6"
 
 _ROW_MODELS: dict[CandidateEntityType, type[CandidateRow]] = {
     "person": SubstratePerson,

@@ -28,6 +28,7 @@ from backfield_entities.canonical.plan_types import (
     CanonicalPersistPlan,
 )
 from backfield_entities.entities.location.policy import (
+    defer_create_when_same_name_exists,
     substrate_may_materialize_canonical_after_recall,
 )
 from backfield_entities.ingest.geocode_cache.sanity import (
@@ -313,9 +314,18 @@ def resolve_location_adjudication_plan(
             and adjudication_allows_create(parsed)
             and substrate_may_materialize_canonical_after_recall(location)
         ):
-            return CanonicalPersistPlan(
+            created = CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
+            )
+            if session is None or stylebook_id is None:
+                return created
+            return defer_create_when_same_name_exists(
+                session,
+                stylebook_id=stylebook_id,
+                location=location,
+                plan=created,
+                entry=entry,
             )
         if adjudication_allows_create(parsed) and not (location.location_type or "").strip():
             merged = (*merged, _UNTYPED_LOCATION_REASON)

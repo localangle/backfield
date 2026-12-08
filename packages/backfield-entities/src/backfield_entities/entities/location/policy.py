@@ -42,6 +42,7 @@ from backfield_entities.canonical.match_score import (
     policy_match_score,
 )
 from backfield_entities.canonical.plan_types import (
+    SAME_NAME_UNMATCHED_CODE,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
@@ -65,7 +66,9 @@ from backfield_entities.ingest.geocode_cache.resolve import (
     try_resolve_substrate_location_cache_geometry,
 )
 from backfield_entities.ingest.geocode_cache.sanity import (
+    canonical_location_self_consistency_blocked,
     named_location_identity_corroborated,
+    substrate_canonical_jurisdiction_compatible,
     substrate_canonical_link_blocked_by_content_sanity,
 )
 from backfield_entities.matching.contract import MatchEntry, MatchShortlist, merge_channel
@@ -1223,6 +1226,106 @@ def _proximity_defer_plan(
     )
 
 
+def same_name_canonicals_hidden_from_matching(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    entry: dict[str, Any] | None = None,
+) -> list[str]:
+    """Same-name canonicals in a compatible jurisdiction that matching never offers.
+
+    Type rules (``Broadway`` as a street versus a city region) and canonicals that fail their
+    own consistency check keep these out of recall and adjudication, so a create would
+    duplicate them.
+    """
+    head_key = match_fold_key(leading_label_segment(location.name)).strip()
+    if not head_key:
+        return []
+    hits = fuzzy_canonical_ids(
+        session,
+        entity_type="location",
+        stylebook_id=stylebook_id,
+        queries=(),
+        word_queries=[head_key],
+        limit=_EXACT_LABEL_PREFILTER_LIMIT,
+    )
+    if not hits:
+        return []
+    rows = session.exec(
+        select(
+            StylebookLocationCanonical.id,
+            StylebookLocationCanonical.label,
+            StylebookLocationCanonical.location_type,
+            StylebookLocationCanonical.country_code,
+            StylebookLocationCanonical.subdivision_code,
+            StylebookLocationCanonical.status,
+            StylebookLocationCanonical.formatted_address,
+            StylebookLocationCanonical.geometry_type,
+            StylebookLocationCanonical.geometry_json,
+        ).where(
+            StylebookLocationCanonical.stylebook_id == stylebook_id,
+            StylebookLocationCanonical.status == "active",
+            col(StylebookLocationCanonical.id).in_([cid for cid, _sim in hits]),
+        )
+    ).all()
+    comps = place_extract_components_from_entry(location, entry)
+    hidden: list[str] = []
+    for cid, label, canonical_type, country, subdivision, status, address, gtype, gjson in rows:
+        if cid is None or match_fold_key(leading_label_segment(label)).strip() != head_key:
+            continue
+        if not substrate_canonical_jurisdiction_compatible(
+            components=comps,
+            canonical_country_code=country,
+            canonical_subdivision_code=subdivision,
+        ):
+            continue
+        type_hidden = not link_pair_allowed(location.location_type, canonical_type)
+        inconsistent = canonical_location_self_consistency_blocked(
+            status=status,
+            location_type=canonical_type,
+            label=str(label or ""),
+            formatted_address=address,
+            country_code=country,
+            subdivision_code=subdivision,
+            geometry_type=gtype,
+            geometry_json=gjson if isinstance(gjson, dict) else None,
+        )
+        if type_hidden or inconsistent:
+            hidden.append(str(cid))
+    return sorted(hidden)
+
+
+def defer_create_when_same_name_exists(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    plan: CanonicalPersistPlan,
+    entry: dict[str, Any] | None = None,
+) -> CanonicalPersistPlan:
+    """Turn a create into a suggested link when matching hid a same-name canonical."""
+    if plan.decision != CanonicalPersistDecision.MATERIALIZE_NEW:
+        return plan
+    hidden = same_name_canonicals_hidden_from_matching(
+        session, stylebook_id=stylebook_id, location=location, entry=entry
+    )
+    if not hidden:
+        return plan
+    reason: dict[str, Any] = {
+        "code": SAME_NAME_UNMATCHED_CODE,
+        "canonical_ids": hidden,
+        "message": (
+            "A Stylebook entry with the same name already exists, but its type or details "
+            "differ. If it is the same place, link to it or correct that entry."
+        ),
+    }
+    return CanonicalPersistPlan(
+        decision=CanonicalPersistDecision.DEFER,
+        resolution_reasons=(*plan.resolution_reasons, reason),
+    )
+
+
 def location_match_shortlist(
     session: Session,
     *,
@@ -1356,6 +1459,9 @@ def decide_location_canonical_persist_plan(
         )
         if nearby:
             plan = _proximity_defer_plan(plan, nearby)
+    plan = defer_create_when_same_name_exists(
+        session, stylebook_id=stylebook_id, location=location, plan=plan, entry=entry
+    )
     warnings = _geocode_quality_warning_payload(
         places_bucket=places_bucket,
         location=location,

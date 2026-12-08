@@ -68,6 +68,7 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _INTERSECTION_AND_RE = re.compile(r"\s+(?:and|&)\s+", re.IGNORECASE)
 _DIRECTION_PREFIX = frozenset({"n", "north", "s", "south", "e", "east", "w", "west"})
 _NAMED_POI_TYPES: frozenset[str] = frozenset({"place", "point", "natural"})
+_TRAILING_PARENTHETICAL_RE = re.compile(r"\s*\([^()]*\)\s*$")
 _IDENTITY_HEAD_STOPWORDS: frozenset[str] = frozenset({"a", "an", "and", "at", "of", "the"})
 
 
@@ -284,13 +285,15 @@ def canonical_location_self_consistency_blocked(
         return True
 
     canonical_type = (location_type or "").strip().lower()
-    address_head = _identity_head_key(str(formatted_address or ""))
+    # Estimated geography carries a note such as ``Falkland Islands (LLM natural estimate)``.
+    address_name = _TRAILING_PARENTHETICAL_RE.sub("", str(formatted_address or ""))
+    address_head = _identity_head_key(address_name)
     # A digit-leading formatted address is a street address, not a competing POI name.
     if (
         canonical_type in _NAMED_POI_TYPES
         and address_head
         and not address_head[0].isdigit()
-        and not named_location_heads_compatible(label, str(formatted_address))
+        and not named_location_heads_compatible(label, address_name)
     ):
         return True
     return False
