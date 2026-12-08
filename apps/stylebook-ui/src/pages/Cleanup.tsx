@@ -443,15 +443,6 @@ function ReviewEstimateDetails({ estimate }: { estimate: ReviewEstimate }) {
         <dt className="text-muted-foreground">Estimated cost</dt>
         <dd>{estimatedCostLabel(estimate)}</dd>
       </dl>
-      <ul className="space-y-0.5 text-muted-foreground">
-        {estimate.phases.map((phase) => (
-          <li key={phase.phase}>
-            {PHASE_LABELS[phase.phase]}: {phase.questions.toLocaleString()} to check,{" "}
-            {phase.model_calls.toLocaleString()} AI{" "}
-            {phase.model_calls === 1 ? "request" : "requests"}
-          </li>
-        ))}
-      </ul>
       {estimate.requires_confirmation ? (
         <p className="rounded-md border border-amber-600/40 bg-amber-50 px-3 py-2 text-amber-800">
           This is a large review. Make sure the cost is expected before starting.
