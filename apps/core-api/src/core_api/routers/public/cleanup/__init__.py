@@ -13,11 +13,7 @@ from backfield_entities.cleanup.candidates import (
     CandidatePage,
     CandidateTypes,
 )
-from backfield_entities.cleanup.check_reads import (
-    CheckListOut,
-    CheckResultsPage,
-    CheckRunOut,
-)
+from backfield_entities.cleanup.check_reads import CheckListOut, CheckResultsPage
 from backfield_entities.cleanup.decision_items import DecisionResponse
 from backfield_entities.cleanup.dismissal_items import DismissalResponse
 from backfield_entities.cleanup.dismissals_read import DismissalPage
@@ -29,6 +25,9 @@ from backfield_entities.cleanup.merge_items import MergeResponse
 from backfield_entities.cleanup.redirects import CanonicalResolution
 from backfield_entities.cleanup.removal_items import RemovalResponse
 from backfield_entities.cleanup.runs import ActionOut, ActionPage, RunOut, RunPage
+from backfield_entities.review.estimate import ReviewEstimate
+from backfield_entities.review.runs import ReviewRunOut
+from backfield_entities.review.write_back import RecommendationWriteResponse
 from fastapi import APIRouter
 
 from core_api.routers.public.cleanup.aliases import post_cleanup_aliases
@@ -43,10 +42,9 @@ from core_api.routers.public.cleanup.capabilities import (
     get_cleanup_capabilities,
 )
 from core_api.routers.public.cleanup.checks import (
-    get_cleanup_check_latest_run,
+    check_runs_gone,
     get_cleanup_check_results,
     get_cleanup_checks,
-    post_cleanup_check_run,
 )
 from core_api.routers.public.cleanup.contract import get_cleanup_openapi
 from core_api.routers.public.cleanup.decisions import post_cleanup_decisions
@@ -66,6 +64,12 @@ from core_api.routers.public.cleanup.export import get_cleanup_export
 from core_api.routers.public.cleanup.merges import post_cleanup_merges
 from core_api.routers.public.cleanup.resolution import get_cleanup_resolution
 from core_api.routers.public.cleanup.retirements import post_cleanup_retirements
+from core_api.routers.public.cleanup.review import (
+    get_cleanup_latest_review_run,
+    get_cleanup_review_estimate,
+    post_cleanup_recommendations,
+    post_cleanup_review_run,
+)
 from core_api.routers.public.cleanup.runs import (
     get_cleanup_action,
     get_cleanup_run,
@@ -87,9 +91,15 @@ router.get("/openapi.json", include_in_schema=False)(get_cleanup_openapi)
 # Fixed-prefix routes come before the `/{entity}/...` routes so they are never read as an entity.
 router.get("/checks", response_model=CheckListOut)(get_cleanup_checks)
 router.get("/checks/{check_id}/results", response_model=CheckResultsPage)(get_cleanup_check_results)
-router.post("/checks/{check_id}/runs", response_model=CheckRunOut)(post_cleanup_check_run)
-router.get("/checks/{check_id}/runs/latest", response_model=CheckRunOut)(
-    get_cleanup_check_latest_run
+router.post("/checks/{check_id}/runs", include_in_schema=False, status_code=410)(check_runs_gone)
+router.get("/checks/{check_id}/runs/latest", include_in_schema=False, status_code=410)(
+    check_runs_gone
+)
+router.get("/review-runs/estimate", response_model=ReviewEstimate)(get_cleanup_review_estimate)
+router.get("/review-runs/latest", response_model=ReviewRunOut)(get_cleanup_latest_review_run)
+router.post("/review-runs", response_model=ReviewRunOut)(post_cleanup_review_run)
+router.post("/recommendations", response_model=RecommendationWriteResponse)(
+    post_cleanup_recommendations
 )
 router.get("/candidates/{entity}", response_model=CandidatePage)(get_cleanup_candidates)
 router.get("/candidates/{entity}/count", response_model=CandidateCounts)(

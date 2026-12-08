@@ -111,12 +111,7 @@ def review_check_scope(
 ) -> CleanupRunScope:
     """Whole-Stylebook scope with each check's fixed thresholds (shared with check reads)."""
     return build_run_scope(
-        check_id=check_id,
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        queue_scope="stylebook",
-        project_id=0,
-        project_slug="",
+        check_id=check_id, stylebook_id=stylebook_id, organization_id=organization_id
     )
 
 

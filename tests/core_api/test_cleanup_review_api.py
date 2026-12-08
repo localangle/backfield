@@ -1,0 +1,340 @@
+"""Review runs and recommendation write-back on the preview cleanup API, plus UI parity."""
+
+from __future__ import annotations
+
+import pytest
+from backfield_ai.review_model import ReviewModel, ReviewModelUnavailableError
+from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun
+from backfield_entities.cleanup.candidates import list_candidates
+from backfield_entities.cleanup.check_reads import (
+    build_run_scope,
+    get_check_results,
+    require_check,
+    review_fields_by_item_key,
+)
+from backfield_entities.cleanup.entity_models import cleanup_entity_models
+from backfield_entities.cleanup.export import ExportFilters
+from backfield_entities.quality.check_runs import cleanup_algorithm_version, cleanup_scope_hash
+from backfield_entities.review.recommendation import Recommendation, RecommendationGroup
+from backfield_entities.review.write_back import carry_forward_tool_recommendations
+from stylebook_api.helpers.candidate_review_display import attach_candidate_reviews
+
+from tests.core_api.cleanup_fixtures import (
+    CLEANUP_BASE,
+    create_cleanup_key,
+    seed_entity,
+    seed_substrate,
+)
+
+REVIEW_MODULE = "core_api.routers.public.cleanup.review"
+CHECK_ID = "duplicate-people"
+STUB_MODEL = ReviewModel(
+    model_config_id="model-1", provider_model_id="gpt-test", litellm_model="gpt-test"
+)
+
+
+@pytest.fixture
+def apply_headers(cleanup_client, cleanup_world) -> dict[str, str]:
+    return create_cleanup_key(cleanup_client, credential_type="service", scopes=["cleanup:apply"])
+
+
+@pytest.fixture
+def queued(monkeypatch) -> list[tuple[str, list]]:
+    calls: list[tuple[str, list]] = []
+    monkeypatch.setattr(f"{REVIEW_MODULE}.resolve_review_model", lambda _session, _org: STUB_MODEL)
+    monkeypatch.setattr(
+        f"{REVIEW_MODULE}.enqueue_worker_task", lambda task, args: calls.append((task, args))
+    )
+    return calls
+
+
+def _person(session, world, label: str, *, project_id: int | None = None) -> str:
+    return seed_entity(
+        session,
+        "people",
+        stylebook_id=world.stylebook_id,
+        project_id=project_id or world.project_id,
+        label=label,
+        kind="individual",
+    ).canonical_id
+
+
+def _pending(session, world, name: str, reasons: list[dict]) -> int:
+    return seed_substrate(
+        session,
+        "people",
+        canonical_id=None,
+        project_id=world.project_id,
+        name=name,
+        kind="individual",
+        link_status="pending",
+        review_reasons=reasons,
+    )
+
+
+def _suggestion(target: str, *, fingerprint: str = "fp-1") -> dict:
+    return {
+        "code": "canonical_suggestion",
+        "suggested_action": "link_existing",
+        "stylebook_person_canonical_id": target,
+        "source": "review_run",
+        "tier": "likely",
+        "fingerprint": fingerprint,
+        "model_confidence": 0.8,
+        "reviewed_at": "2026-01-01T00:00:00+00:00",
+    }
+
+
+def _cluster_run(session, world, members: list[str], recommendation: Recommendation) -> int:
+    scope = build_run_scope(
+        check_id=CHECK_ID, stylebook_id=world.stylebook_id, organization_id=world.organization_id
+    )
+    run = StylebookCleanupCheckRun(
+        stylebook_id=world.stylebook_id,
+        check_id=CHECK_ID,
+        status="succeeded",
+        scope_hash=cleanup_scope_hash(scope),
+        algorithm_version=cleanup_algorithm_version(CHECK_ID),
+    )
+    session.add(run)
+    session.commit()
+    result = StylebookCleanupCheckResult(
+        run_id=str(run.id),
+        stylebook_id=world.stylebook_id,
+        check_id=CHECK_ID,
+        ordinal=0,
+        item_kind="cluster",
+        item_key="cluster-0",
+        label="Cluster",
+        canonical_ids_json=members,
+        pair_keys_json=[],
+        recommendation_json=recommendation.model_dump(mode="json"),
+        searchable_text="cluster",
+    )
+    session.add(result)
+    session.commit()
+    return int(result.id)
+
+
+def _keep_separate(fingerprint: str = "cluster-fp") -> Recommendation:
+    return Recommendation(
+        action="keep_separate", tier="likely", source="review_run", fingerprint=fingerprint
+    )
+
+
+def test_estimate_needs_an_organization_model(cleanup_client, cleanup_world, monkeypatch) -> None:
+    def unavailable(_session, _org):
+        raise ReviewModelUnavailableError("No AI credentials are set up for this organization.")
+
+    monkeypatch.setattr(f"{REVIEW_MODULE}.resolve_review_model", unavailable)
+    headers = create_cleanup_key(cleanup_client)
+
+    response = cleanup_client.get(f"{CLEANUP_BASE}/review-runs/estimate", headers=headers)
+
+    assert response.status_code == 422
+    assert "credentials" in response.json()["error"]["message"]
+
+
+def test_start_asks_for_confirmation_then_queues_one_review(
+    cleanup_client, cleanup_world, cleanup_session, apply_headers, queued, monkeypatch
+) -> None:
+    monkeypatch.setenv("BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS", "0")
+    _pending(cleanup_session, cleanup_world, "Ada", [{"code": "ambiguous_canonical_match"}])
+    url = f"{CLEANUP_BASE}/review-runs"
+
+    estimate = cleanup_client.get(f"{url}/estimate", headers=apply_headers).json()
+    unconfirmed = cleanup_client.post(url, headers=apply_headers, json={})
+    started = cleanup_client.post(url, headers=apply_headers, json={"confirm": True})
+    again = cleanup_client.post(url, headers=apply_headers, json={"confirm": True})
+    latest = cleanup_client.get(f"{url}/latest", headers=apply_headers)
+
+    assert estimate["model_calls"] >= 1
+    assert estimate["provider_model_id"] == "gpt-test"
+    assert unconfirmed.status_code == 409
+    assert unconfirmed.json()["error"]["details"]["reason"] == "confirmation_required"
+    details = unconfirmed.json()["error"]["details"]
+    assert details["estimate"]["model_calls"] == estimate["model_calls"]
+    assert started.status_code == 200, started.text
+    assert started.json()["status"] == "queued"
+    assert queued == [("worker.tasks.execute_review_run", [started.json()["id"]])]
+    assert again.status_code == 409
+    assert again.json()["error"]["details"]["reason"] == "review_running"
+    assert latest.json()["id"] == started.json()["id"]
+
+
+def test_starting_a_review_needs_cleanup_apply(cleanup_client, cleanup_world, queued) -> None:
+    headers = create_cleanup_key(cleanup_client, scopes=["cleanup:read"])
+    response = cleanup_client.post(f"{CLEANUP_BASE}/review-runs", headers=headers, json={})
+    assert response.status_code == 403
+    assert queued == []
+
+
+def test_tool_write_back_lands_only_on_the_current_question(
+    cleanup_client, cleanup_world, cleanup_session, apply_headers
+) -> None:
+    first = _person(cleanup_session, cleanup_world, "Ada Lovelace")
+    second = _person(cleanup_session, cleanup_world, "Augusta Ada King")
+    candidate = _pending(cleanup_session, cleanup_world, "A. Lovelace", [_suggestion(first)])
+    url = f"{CLEANUP_BASE}/recommendations"
+    item = {
+        "item_id": "w1",
+        "kind": "candidate",
+        "entity": "people",
+        "candidate_id": candidate,
+        "action": "link",
+        "target_canonical_id": second,
+        "model": "tool-model",
+        "model_confidence": 0.95,
+        "rationale": "Same person, married name.",
+    }
+
+    stale = cleanup_client.post(
+        url, headers=apply_headers, json={"items": [{**item, "fingerprint": "old"}]}
+    ).json()
+    written = cleanup_client.post(
+        url, headers=apply_headers, json={"items": [{**item, "fingerprint": "fp-1"}]}
+    ).json()
+    [queued_item] = cleanup_client.get(
+        f"{CLEANUP_BASE}/candidates/people", headers=apply_headers
+    ).json()["items"]
+
+    assert stale["items"][0]["reason"] == "recommendation_changed"
+    assert written["items"][0]["status"] == "applied", written
+    recommendation = queued_item["recommendation"]
+    assert recommendation["source"] == "cleanup_tool"
+    assert recommendation["target_canonical_id"] == second
+    assert recommendation["tier"] == "confident"
+    assert recommendation["fingerprint"] == "fp-1"
+
+
+def test_tool_write_back_validates_cluster_groups(
+    cleanup_client, cleanup_world, cleanup_session, apply_headers
+) -> None:
+    left = _person(cleanup_session, cleanup_world, "Mary Jackson")
+    right = _person(cleanup_session, cleanup_world, "Mary W Jackson")
+    outsider = _person(cleanup_session, cleanup_world, "Someone Else")
+    result_id = _cluster_run(cleanup_session, cleanup_world, [left, right], _keep_separate())
+    url = f"{CLEANUP_BASE}/recommendations"
+    item = {
+        "item_id": "w1",
+        "kind": "check_result",
+        "result_id": result_id,
+        "fingerprint": "cluster-fp",
+        "action": "merge",
+        "model_confidence": 0.75,
+    }
+
+    invalid = cleanup_client.post(
+        url,
+        headers=apply_headers,
+        json={"items": [{**item, "groups": [{"member_ids": [left, outsider]}]}]},
+    ).json()
+    written = cleanup_client.post(
+        url,
+        headers=apply_headers,
+        json={"items": [{**item, "groups": [{"member_ids": [left, right], "keeper_id": left}]}]},
+    ).json()
+
+    assert invalid["items"][0]["reason"] == "invalid_item"
+    assert written["items"][0]["status"] == "applied", written
+    stored = cleanup_session.get(StylebookCleanupCheckResult, result_id)
+    cleanup_session.refresh(stored)
+    assert stored.recommendation_json["action"] == "merge"
+    assert stored.recommendation_json["source"] == "cleanup_tool"
+    assert stored.recommendation_json["tier"] == "likely"
+
+
+def test_review_runs_keep_a_tool_answer_while_the_question_is_unchanged(
+    cleanup_session, cleanup_world
+) -> None:
+    left = _person(cleanup_session, cleanup_world, "Dorothy Vaughan")
+    right = _person(cleanup_session, cleanup_world, "Dorothy J Vaughan")
+    tool_answer = Recommendation(
+        action="merge",
+        groups=[RecommendationGroup(member_ids=[left, right], keeper_id=left)],
+        tier="confident",
+        source="cleanup_tool",
+        fingerprint="cluster-fp",
+    )
+    _cluster_run(cleanup_session, cleanup_world, [left, right], tool_answer)
+    scope_hash = cleanup_scope_hash(
+        build_run_scope(
+            check_id=CHECK_ID,
+            stylebook_id=cleanup_world.stylebook_id,
+            organization_id=cleanup_world.organization_id,
+        )
+    )
+
+    def carried(fingerprint: str) -> dict:
+        return carry_forward_tool_recommendations(
+            cleanup_session,
+            stylebook_id=cleanup_world.stylebook_id,
+            check_id=CHECK_ID,
+            scope_hash=scope_hash,
+            recommendations={"cluster-0": _keep_separate(fingerprint).model_dump(mode="json")},
+        )["cluster-0"]
+
+    assert carried("cluster-fp")["source"] == "cleanup_tool"
+    assert carried("new-question")["source"] == "review_run"
+
+
+def test_stylebook_ui_and_public_api_serialize_the_same_review_fields(
+    cleanup_session, cleanup_world
+) -> None:
+    left = _person(cleanup_session, cleanup_world, "Katherine Johnson")
+    right = _person(cleanup_session, cleanup_world, "Katherine G Johnson")
+    result_id = _cluster_run(cleanup_session, cleanup_world, [left, right], _keep_separate())
+    check = require_check(CHECK_ID)
+    run = cleanup_session.get(StylebookCleanupCheckResult, result_id)
+    run_row = cleanup_session.get(StylebookCleanupCheckRun, run.run_id)
+
+    public = get_check_results(
+        cleanup_session,
+        check,
+        scope=build_run_scope(
+            check_id=CHECK_ID,
+            stylebook_id=cleanup_world.stylebook_id,
+            organization_id=cleanup_world.organization_id,
+        ),
+        queue_scope="stylebook",
+        project_id=None,
+        filters=ExportFilters(),
+        query=None,
+        cursor=None,
+        limit=10,
+    )
+    ui = review_fields_by_item_key(cleanup_session, check_id=CHECK_ID, run=run_row, rows=[run])
+
+    [public_item] = public.items
+    ui_item = ui[public_item.item_key]
+    assert ui_item.result_id == public_item.result_id
+    assert ui_item.recommendation == public_item.recommendation
+    assert ui_item.changed_since_review == public_item.changed_since_review
+
+    candidate = _pending(cleanup_session, cleanup_world, "K. Johnson", [_suggestion(left)])
+    models = cleanup_entity_models("people")
+    page = list_candidates(
+        cleanup_session,
+        models,
+        stylebook_id=cleanup_world.stylebook_id,
+        project_ids=[cleanup_world.project_id],
+        queue_scope="project",
+        status="open",
+        q=None,
+        kind=None,
+        needs_review=None,
+        date_filters=ExportFilters(),
+        cursor=None,
+        limit=10,
+    )
+    row = cleanup_session.get(models.substrate, candidate)
+    [ui_candidate] = attach_candidate_reviews(
+        cleanup_session,
+        stylebook_id=cleanup_world.stylebook_id,
+        entity_type="person",
+        rows=[row],
+        candidates=[{"id": candidate}],
+    )
+    [public_candidate] = page.items
+    assert ui_candidate["recommendation"] == public_candidate.recommendation.model_dump(mode="json")
+    assert ui_candidate["changed_since_review"] == public_candidate.changed_since_review

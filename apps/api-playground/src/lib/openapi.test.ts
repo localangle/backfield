@@ -141,8 +141,8 @@ describe("Playground operation presentation", () => {
         "/cleanup/{entity}/{canonical_id}/resolution",
         "/cleanup/checks",
         "/cleanup/checks/{check_id}/results",
-        "/cleanup/checks/{check_id}/runs",
-        "/cleanup/checks/{check_id}/runs/latest",
+        "/cleanup/review-runs/estimate",
+        "/cleanup/review-runs/latest",
         "/cleanup/candidates/{entity}",
         "/cleanup/candidates/{entity}/count",
         "/cleanup/candidates/{entity}/types",
@@ -158,6 +158,8 @@ describe("Playground operation presentation", () => {
           operation.method === "post" &&
           (operation.displayPath.endsWith("/merges") ||
             operation.displayPath === "/cleanup/runs" ||
+            operation.displayPath === "/cleanup/review-runs" ||
+            operation.displayPath === "/cleanup/recommendations" ||
             operation.displayPath.endsWith("/close")),
       )
       expect(changing).toEqual([])

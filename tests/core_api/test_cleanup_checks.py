@@ -10,7 +10,7 @@ from backfield_db import (
     StylebookCleanupCheckRun,
     StylebookCleanupDismissal,
 )
-from backfield_entities.cleanup.check_reads import QueueScope, build_run_scope
+from backfield_entities.cleanup.check_reads import build_run_scope
 from backfield_entities.quality.check_runs import cleanup_algorithm_version, cleanup_scope_hash
 from backfield_entities.quality.dismissals import pair_key_for_ids
 
@@ -30,7 +30,6 @@ def _seed_run(
     session,
     world: CleanupWorld,
     *,
-    queue_scope: QueueScope = "project",
     status: str = "succeeded",
     check_id: str = CHECK_ID,
 ) -> StylebookCleanupCheckRun:
@@ -38,9 +37,6 @@ def _seed_run(
         check_id=check_id,
         stylebook_id=world.stylebook_id,
         organization_id=world.organization_id,
-        queue_scope=queue_scope,
-        project_id=world.project_id,
-        project_slug="general",
     )
     run = StylebookCleanupCheckRun(
         stylebook_id=world.stylebook_id,
@@ -269,7 +265,7 @@ def test_stylebook_scope_needs_a_service_key(
     service_headers = create_cleanup_key(
         cleanup_client, credential_type="service", scopes=["cleanup:read"]
     )
-    run = _seed_run(cleanup_session, cleanup_world, queue_scope="stylebook")
+    run = _seed_run(cleanup_session, cleanup_world)
     left, right = _two_places(cleanup_session, cleanup_world, name="Everywhere")
     _seed_cluster(
         cleanup_session,
@@ -298,46 +294,65 @@ def test_unknown_check_and_bad_cursor(cleanup_client, cleanup_world) -> None:
     assert bad.status_code == 400
 
 
-def test_start_run_queues_once_and_reports_latest(
-    cleanup_client, cleanup_world, monkeypatch
+def test_per_check_runs_are_gone(cleanup_client, cleanup_world) -> None:
+    headers = create_cleanup_key(cleanup_client)
+    runs_url = f"{CLEANUP_BASE}/checks/{CHECK_ID}/runs"
+
+    started = cleanup_client.post(runs_url, headers=headers)
+    latest = cleanup_client.get(f"{runs_url}/latest", headers=headers)
+
+    assert started.status_code == 410
+    assert started.json()["error"]["code"] == "check_runs_replaced"
+    assert "review-runs" in started.json()["error"]["message"]
+    assert latest.status_code == 410
+
+
+def test_project_scope_only_filters_which_results_show(
+    cleanup_client, cleanup_world, cleanup_session
 ) -> None:
-    queued: list[tuple[str, list]] = []
-    monkeypatch.setattr(
-        "core_api.routers.public.cleanup.checks.enqueue_worker_task",
-        lambda task, args: queued.append((task, args)),
+    run = _seed_run(cleanup_session, cleanup_world)
+    mine = _two_places(cleanup_session, cleanup_world, name="Mine")
+    theirs = [
+        seed_entity(
+            cleanup_session,
+            "locations",
+            stylebook_id=cleanup_world.stylebook_id,
+            project_id=cleanup_world.second_project_id,
+            label=label,
+        )
+        for label in ("Theirs", "Theirs Town")
+    ]
+    _seed_cluster(
+        cleanup_session,
+        run,
+        ordinal=0,
+        label="Mine",
+        members=[mine[0].canonical_id, mine[1].canonical_id],
     )
-    headers = create_cleanup_key(cleanup_client)
-    runs_url = f"{CLEANUP_BASE}/checks/{CHECK_ID}/runs"
+    _seed_cluster(
+        cleanup_session,
+        run,
+        ordinal=1,
+        label="Theirs",
+        members=[theirs[0].canonical_id, theirs[1].canonical_id],
+    )
+    url = f"{CLEANUP_BASE}/checks/{CHECK_ID}/results"
 
-    assert cleanup_client.get(f"{runs_url}/latest", headers=headers).status_code == 404
+    project = cleanup_client.get(url, headers=create_cleanup_key(cleanup_client)).json()
+    service_headers = create_cleanup_key(
+        cleanup_client, credential_type="service", scopes=["cleanup:read"]
+    )
+    everything = cleanup_client.get(
+        url, headers=service_headers, params={"scope": "stylebook"}
+    ).json()
+    listed = cleanup_client.get(
+        f"{CLEANUP_BASE}/checks", headers=create_cleanup_key(cleanup_client)
+    )
 
-    first = cleanup_client.post(runs_url, headers=headers)
-    again = cleanup_client.post(runs_url, headers=headers)
-
-    assert first.status_code == 200, first.text
-    assert first.json()["status"] == "queued"
-    assert again.json()["id"] == first.json()["id"]
-    assert len(queued) == 1
-    assert queued[0][0] == "worker.tasks.execute_cleanup_check_run"
-    assert queued[0][1] == [first.json()["id"]]
-    latest = cleanup_client.get(f"{runs_url}/latest", headers=headers).json()
-    assert latest["id"] == first.json()["id"]
-
-
-def test_start_run_marks_the_run_failed_when_queueing_fails(
-    cleanup_client, cleanup_world, monkeypatch
-) -> None:
-    def broken(task: str, args: list) -> None:
-        raise ConnectionError("broker down")
-
-    monkeypatch.setattr("core_api.routers.public.cleanup.checks.enqueue_worker_task", broken)
-    headers = create_cleanup_key(cleanup_client)
-    runs_url = f"{CLEANUP_BASE}/checks/{CHECK_ID}/runs"
-
-    failed = cleanup_client.post(runs_url, headers=headers)
-
-    assert failed.status_code == 503
-    assert cleanup_client.get(f"{runs_url}/latest", headers=headers).json()["status"] == "failed"
+    assert [i["label"] for i in project["items"]] == ["Mine"]
+    assert project["total"] == 1
+    assert [i["label"] for i in everything["items"]] == ["Mine", "Theirs"]
+    assert next(c for c in listed.json()["checks"] if c["id"] == CHECK_ID)["open_count"] == 1
 
 
 @pytest.mark.parametrize("path", ["/checks", "/checks/duplicate-locations/results"])

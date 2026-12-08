@@ -129,7 +129,7 @@ def post_review_run(
         raise HTTPException(
             status_code=409,
             detail={
-                "code": "confirmation_required",
+                "reason": "confirmation_required",
                 "message": str(exc),
                 "estimate": exc.estimate.model_dump(mode="json"),
             },
@@ -138,7 +138,7 @@ def post_review_run(
         raise HTTPException(
             status_code=409,
             detail={
-                "code": "review_running",
+                "reason": "review_running",
                 "message": str(exc),
                 "run": ReviewRunOut.from_row(exc.run).model_dump(mode="json"),
             },

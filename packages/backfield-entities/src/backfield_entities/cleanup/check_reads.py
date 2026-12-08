@@ -1,19 +1,17 @@
-"""Cleanup check reads for keyed clients: the check list, cached results and run status.
+"""Cleanup check reads: the check list and cached results from the latest review run.
 
-These share the Stylebook UI's cached results, so a keyed client sees the same queue a person does
-for the same scope (project and similarity thresholds).
+Review runs write every check for the whole Stylebook, so keyed clients and the Stylebook UI read
+the same results; a project only filters which results are shown.
 """
 
 from __future__ import annotations
 
-import uuid
-from collections.abc import Callable
 from datetime import datetime
 from typing import Literal
 
 from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun
 from pydantic import BaseModel, Field, JsonValue
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.cursor import decode_cursor, encode_cursor
 from backfield_entities.cleanup.entity_models import (
@@ -26,11 +24,9 @@ from backfield_entities.quality.check_runs import (
     cleanup_algorithm_version,
     cleanup_scope_hash,
     count_visible_cached_results,
-    get_active_cleanup_check_run,
     get_latest_cleanup_check_run,
     get_latest_succeeded_cleanup_check_run,
     list_visible_cached_results,
-    scope_to_json,
 )
 from backfield_entities.quality.checks import (
     STYLEBOOK_CLEANUP_CHECKS,
@@ -74,32 +70,6 @@ class CheckListOut(BaseModel):
     checks: list[CheckSummary]
 
 
-class CheckRunOut(BaseModel):
-    id: str
-    check_id: str
-    status: str
-    algorithm_version: str
-    candidate_count: int
-    error_message: str | None = None
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    created_at: datetime
-
-    @classmethod
-    def from_row(cls, row: StylebookCleanupCheckRun) -> CheckRunOut:
-        return cls(
-            id=str(row.id),
-            check_id=str(row.check_id),
-            status=str(row.status),
-            algorithm_version=str(row.algorithm_version),
-            candidate_count=int(row.candidate_count),
-            error_message=row.error_message,
-            started_at=row.started_at,
-            completed_at=row.completed_at,
-            created_at=row.created_at,
-        )
-
-
 class CheckResultItem(BaseModel):
     result_id: int = Field(description="Pass this to accept the result's recommendation.")
     ordinal: int
@@ -141,10 +111,6 @@ class UnknownCheckError(LookupError):
     """Raised for a check id the registry does not know."""
 
 
-class CheckEnqueueError(RuntimeError):
-    """Raised when a run was recorded but could not be handed to the worker."""
-
-
 def require_check(check_id: str) -> CleanupCheckDef:
     check = cleanup_check_by_id(check_id.strip())
     if check is None:
@@ -156,28 +122,49 @@ def entity_name_for_check(check: CleanupCheckDef) -> EntityName:
     return cleanup_entity_models_for_singular(check.entity_type).name
 
 
-def build_run_scope(
-    *,
-    check_id: str,
-    stylebook_id: int,
-    organization_id: int,
-    queue_scope: QueueScope,
-    project_id: int,
-    project_slug: str,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    head_threshold: float = DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-) -> CleanupRunScope:
-    """Scope identical to the one the Stylebook UI builds, so cached runs are shared."""
-    is_project_scope = queue_scope == "project"
+def build_run_scope(*, check_id: str, stylebook_id: int, organization_id: int) -> CleanupRunScope:
+    """The one scope review runs write and every reader uses: whole Stylebook, fixed thresholds."""
     return CleanupRunScope(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        full_threshold=full_threshold,
-        head_threshold=head_threshold,
-        project_ids=(project_id,) if is_project_scope else None,
-        project_slug=project_slug if is_project_scope else None,
+        full_threshold=DEFAULT_FULL_SIMILARITY_THRESHOLD,
+        head_threshold=DEFAULT_HEAD_SIMILARITY_THRESHOLD,
+        project_ids=None,
+        project_slug=None,
     )
+
+
+def _linked_in_project(
+    session: Session, check: CleanupCheckDef, *, canonical_ids: set[str], project_id: int
+) -> set[str]:
+    """Which of ``canonical_ids`` have at least one record linked from the project."""
+    models = cleanup_entity_models_for_singular(check.entity_type)
+    link_column = getattr(models.substrate, models.substrate_canonical_column)
+    ordered = sorted(canonical_ids)
+    linked: set[str] = set()
+    for start in range(0, len(ordered), _ACTIVE_LOOKUP_CHUNK):
+        chunk = ordered[start : start + _ACTIVE_LOOKUP_CHUNK]
+        rows = session.exec(
+            select(link_column)
+            .where(models.substrate.project_id == project_id, col(link_column).in_(chunk))
+            .distinct()
+        ).all()
+        linked.update(str(row) for row in rows if row)
+    return linked
+
+
+def _in_project(
+    session: Session,
+    check: CleanupCheckDef,
+    rows: list[StylebookCleanupCheckResult],
+    *,
+    project_id: int,
+) -> list[StylebookCleanupCheckResult]:
+    """Results with at least one member linked from the project (a read filter, not a scope)."""
+    member_ids = {cid for row in rows for cid in _member_ids(row)}
+    linked = _linked_in_project(session, check, canonical_ids=member_ids, project_id=project_id)
+    return [row for row in rows if any(cid in linked for cid in _member_ids(row))]
 
 
 def _summary(
@@ -185,6 +172,7 @@ def _summary(
     check: CleanupCheckDef,
     *,
     scope: CleanupRunScope,
+    project_id: int | None,
 ) -> CheckSummary:
     scope_hash = cleanup_scope_hash(scope)
     latest = get_latest_cleanup_check_run(
@@ -210,13 +198,23 @@ def _summary(
             session, stylebook_id=scope.stylebook_id, check_id=check.id, scope_hash=scope_hash
         )
     )
-    if finished is not None:
+    if finished is not None and project_id is None:
         summary.open_count = count_visible_cached_results(
             session,
             run_id=str(finished.id),
             stylebook_id=scope.stylebook_id,
             check_id=check.id,
         )
+    elif finished is not None and project_id is not None:
+        visible = list_visible_cached_results(
+            session,
+            run_id=str(finished.id),
+            stylebook_id=scope.stylebook_id,
+            check_id=check.id,
+            query=None,
+        )
+        summary.open_count = len(_in_project(session, check, visible, project_id=project_id))
+    if finished is not None:
         summary.completed_at = finished.completed_at
     return summary
 
@@ -224,14 +222,23 @@ def _summary(
 def list_checks(
     session: Session,
     *,
+    stylebook_id: int,
+    organization_id: int,
     queue_scope: QueueScope,
-    scope_for_check: Callable[[str], CleanupRunScope],
+    project_id: int | None,
 ) -> CheckListOut:
-    """Every check with its latest status and open count for the requested scope."""
+    """Every check with its latest status and open count; ``project_id`` filters the counts."""
     return CheckListOut(
         queue_scope=queue_scope,
         checks=[
-            _summary(session, check, scope=scope_for_check(check.id))
+            _summary(
+                session,
+                check,
+                scope=build_run_scope(
+                    check_id=check.id, stylebook_id=stylebook_id, organization_id=organization_id
+                ),
+                project_id=project_id,
+            )
             for check in STYLEBOOK_CLEANUP_CHECKS
         ],
     )
@@ -343,6 +350,7 @@ def get_check_results(
     *,
     scope: CleanupRunScope,
     queue_scope: QueueScope,
+    project_id: int | None,
     filters: ExportFilters,
     query: str | None,
     cursor: str | None,
@@ -377,6 +385,8 @@ def get_check_results(
         check_id=check.id,
         query=query,
     )
+    if project_id is not None:
+        visible = _in_project(session, check, visible, project_id=project_id)
     if filters.mentioned_from is not None or filters.mentioned_to is not None:
         visible = _within_mention_range(session, check, visible, filters)
     active_ids = _active_ids_for(session, check, stylebook_id=scope.stylebook_id, rows=visible)
@@ -418,55 +428,3 @@ def _within_mention_range(
     return [
         row for row in results if any(str(cid) in in_range for cid in row.canonical_ids_json or [])
     ]
-
-
-def start_check_run(
-    session: Session,
-    check: CleanupCheckDef,
-    *,
-    scope: CleanupRunScope,
-    created_by_user_id: int | None,
-    enqueue: Callable[[str], None],
-) -> CheckRunOut:
-    """Queue a run for the scope, or return the one already in flight."""
-    scope_hash = cleanup_scope_hash(scope)
-    active = get_active_cleanup_check_run(
-        session, stylebook_id=scope.stylebook_id, check_id=check.id, scope_hash=scope_hash
-    )
-    if active is not None:
-        return CheckRunOut.from_row(active)
-    run = StylebookCleanupCheckRun(
-        id=str(uuid.uuid4()),
-        stylebook_id=scope.stylebook_id,
-        check_id=check.id,
-        status="queued",
-        scope_hash=scope_hash,
-        scope_json=scope_to_json(scope),
-        algorithm_version=cleanup_algorithm_version(check.id),
-        created_by_user_id=created_by_user_id,
-    )
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-    try:
-        enqueue(str(run.id))
-    except Exception as exc:  # broker errors vary; never leave a run stuck in `queued`
-        run.status = "failed"
-        run.error_message = "The run could not be queued."
-        session.add(run)
-        session.commit()
-        raise CheckEnqueueError(run.error_message) from exc
-    return CheckRunOut.from_row(run)
-
-
-def latest_check_run(
-    session: Session, check: CleanupCheckDef, *, scope: CleanupRunScope
-) -> CheckRunOut | None:
-    """The newest run for the scope, whatever its status."""
-    row = get_latest_cleanup_check_run(
-        session,
-        stylebook_id=scope.stylebook_id,
-        check_id=check.id,
-        scope_hash=cleanup_scope_hash(scope),
-    )
-    return None if row is None else CheckRunOut.from_row(row)

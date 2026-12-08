@@ -22,7 +22,7 @@ from core_api.routers.public.cleanup.deps import (
 )
 from core_api.routers.public.cleanup.settings import snippet_max_chars
 
-CLEANUP_CONTRACT_VERSION = "preview-1"
+CLEANUP_CONTRACT_VERSION = "preview-2"
 SUPPORTED_OPERATIONS = (
     "merges",
     "dismissals",
@@ -31,6 +31,8 @@ SUPPORTED_OPERATIONS = (
     "retirements",
     "deletions",
     "decisions",
+    "review-runs",
+    "recommendations",
 )
 
 

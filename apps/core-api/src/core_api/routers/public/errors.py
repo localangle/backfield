@@ -72,6 +72,13 @@ def _public_response(
     )
 
 
+def public_error_response(
+    request: Request, *, status_code: int, code: str, message: str
+) -> JSONResponse:
+    """The structured error body with a route-specific code (for statuses the map gets wrong)."""
+    return _public_response(request, status_code=status_code, code=code, message=message)
+
+
 async def public_http_exception_handler(
     request: Request,
     exc: HTTPException,

@@ -387,7 +387,7 @@ def main() -> int:
 
         with httpx.Client(base_url=CORE_API_BASE, timeout=60.0, headers=bearer) as api:
             capabilities = assert_object(api.get(f"{base}/capabilities"), "capabilities")
-            _expect(capabilities.get("contract_version") == "preview-1", f"{capabilities!r}")
+            _expect(capabilities.get("contract_version") == "preview-2", f"{capabilities!r}")
             operations = capabilities.get("operations", [])
             for operation in (
                 "merges",
@@ -397,6 +397,8 @@ def main() -> int:
                 "retirements",
                 "deletions",
                 "decisions",
+                "review-runs",
+                "recommendations",
             ):
                 _expect(operation in operations, f"{operation} missing: {capabilities!r}")
             log("Capabilities advertise every cleanup operation.")

@@ -40,6 +40,7 @@ from backfield_entities.review.recommendation import (
 from backfield_entities.review.runs import PHASE_CHECK_IDS, ReviewPhase, review_check_scope
 from backfield_entities.review.same_spot import same_spot_location_items
 from backfield_entities.review.verdicts import get_cached_verdict, store_verdict
+from backfield_entities.review.write_back import carry_forward_tool_recommendations
 from sqlmodel import Session
 
 from worker.substrate.review.cluster_partition import (
@@ -93,6 +94,14 @@ def _finish_check_run(
             return
         now = datetime.now(UTC)
         if error is None and items is not None:
+            if recommendations:
+                recommendations = carry_forward_tool_recommendations(
+                    session,
+                    stylebook_id=ctx.stylebook_id,
+                    check_id=str(run.check_id),
+                    scope_hash=str(run.scope_hash),
+                    recommendations=recommendations,
+                )
             persist_cleanup_check_results(
                 session, run=run, items=items, recommendations=recommendations
             )
