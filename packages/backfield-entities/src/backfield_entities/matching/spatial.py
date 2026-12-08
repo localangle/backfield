@@ -137,3 +137,76 @@ def nearby_point_location_canonical_ids(
         limit=limit,
         exclude_canonical_id=exclude_canonical_id,
     )
+
+
+def _postgres_point_pairs(
+    session: Session, *, stylebook_id: int, radius_m: float
+) -> list[tuple[str, str, float]]:
+    stmt = text(
+        """
+        SELECT a.id, b.id, ST_Distance(a.geometry::geography, b.geometry::geography)
+        FROM stylebook_location_canonical AS a
+        JOIN stylebook_location_canonical AS b
+          ON a.stylebook_id = b.stylebook_id
+         AND a.id < b.id
+         AND ST_DWithin(a.geometry::geography, b.geometry::geography, :radius)
+        WHERE a.stylebook_id = :sid
+          AND a.status = 'active' AND b.status = 'active'
+          AND a.geometry IS NOT NULL AND b.geometry IS NOT NULL
+          AND GeometryType(a.geometry) = 'POINT' AND GeometryType(b.geometry) = 'POINT'
+        """
+    )
+    rows = session.execute(stmt, {"sid": stylebook_id, "radius": radius_m}).all()
+    return [(str(row[0]), str(row[1]), float(row[2] or 0.0)) for row in rows]
+
+
+def _python_point_pairs(
+    session: Session, *, stylebook_id: int, radius_m: float
+) -> list[tuple[str, str, float]]:
+    rows = session.exec(
+        select(StylebookLocationCanonical).where(
+            StylebookLocationCanonical.stylebook_id == stylebook_id,
+            StylebookLocationCanonical.status == "active",
+        )
+    ).all()
+    points = [
+        (str(row.id), point)
+        for row in rows
+        if row.id is not None and (point := point_lon_lat(row.geometry_json)) is not None
+    ]
+    pairs: list[tuple[str, str, float]] = []
+    for index, (left_id, left) in enumerate(points):
+        for right_id, right in points[index + 1 :]:
+            meters = haversine_meters(left, right)
+            if meters <= radius_m:
+                low, high = sorted((left_id, right_id))
+                pairs.append((low, high, meters))
+    return pairs
+
+
+def isolated_point_pairs(
+    session: Session,
+    *,
+    stylebook_id: int,
+    radius_m: float = PROXIMITY_RADIUS_METERS,
+) -> list[tuple[str, str, float]]:
+    """Point canonical pairs within ``radius_m`` where neither point has any other neighbor.
+
+    Dense spots (a mall, a downtown block, a geocoder's fallback point) hold many different
+    places, so only lone pairs are worth asking about.
+    """
+    finder = (
+        _postgres_point_pairs
+        if session.get_bind().dialect.name == "postgresql"
+        else _python_point_pairs
+    )
+    pairs = finder(session, stylebook_id=stylebook_id, radius_m=radius_m)
+    neighbor_counts: dict[str, int] = {}
+    for left_id, right_id, _meters in pairs:
+        neighbor_counts[left_id] = neighbor_counts.get(left_id, 0) + 1
+        neighbor_counts[right_id] = neighbor_counts.get(right_id, 0) + 1
+    return sorted(
+        (left_id, right_id, meters)
+        for left_id, right_id, meters in pairs
+        if neighbor_counts[left_id] == 1 and neighbor_counts[right_id] == 1
+    )

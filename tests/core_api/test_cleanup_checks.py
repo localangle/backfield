@@ -117,7 +117,7 @@ def test_check_list_reports_never_run_and_open_counts(
     assert check["status"] == "succeeded"
     assert check["open_count"] == 1
     assert check["entity"] == "locations"
-    assert check["algorithm_version"] == "duplicate-locations:v2"
+    assert check["algorithm_version"] == "duplicate-locations:v3"
 
 
 def test_results_page_filter_and_hide_dismissed(

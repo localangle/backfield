@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backfield_db import (
+    BackfieldAiCallRecord,
     BackfieldProject,
     BackfieldWorkspace,
     Stylebook,
@@ -21,6 +22,8 @@ from backfield_db import (
     StylebookPersonAlias,
     StylebookPersonCanonical,
     StylebookPersonMeta,
+    StylebookReviewRun,
+    StylebookReviewVerdict,
     StylebookSlugRedirect,
     SubstrateLocation,
     SubstrateOrganization,
@@ -319,6 +322,19 @@ def _clear_stylebook_fk_dependents(session: Session, *, stylebook_id: int) -> No
     session.exec(
         delete(StylebookCleanupCheckRun).where(StylebookCleanupCheckRun.stylebook_id == sid)
     )
+    session.exec(
+        delete(StylebookReviewVerdict).where(StylebookReviewVerdict.stylebook_id == sid)
+    )
+    session.exec(
+        update(BackfieldAiCallRecord)
+        .where(
+            col(BackfieldAiCallRecord.stylebook_review_run_id).in_(
+                select(StylebookReviewRun.id).where(StylebookReviewRun.stylebook_id == sid)
+            )
+        )
+        .values(stylebook_review_run_id=None)
+    )
+    session.exec(delete(StylebookReviewRun).where(StylebookReviewRun.stylebook_id == sid))
     session.exec(
         delete(StylebookCleanupDismissal).where(StylebookCleanupDismissal.stylebook_id == sid)
     )

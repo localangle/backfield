@@ -77,6 +77,20 @@ def ceiling_for(operation: OperationClass) -> int:
     return value if value >= 0 else DEFAULT_CEILINGS[operation]
 
 
+DEFAULT_REVIEW_CONFIRM_MODEL_CALLS = 5000
+_REVIEW_CONFIRM_ENV = "BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS"
+
+
+def review_confirm_model_calls() -> int:
+    """Estimated model calls above which starting a review run needs explicit confirmation."""
+    raw = os.getenv(_REVIEW_CONFIRM_ENV, "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_REVIEW_CONFIRM_MODEL_CALLS
+    except ValueError:
+        return DEFAULT_REVIEW_CONFIRM_MODEL_CALLS
+    return value if value >= 0 else DEFAULT_REVIEW_CONFIRM_MODEL_CALLS
+
+
 def all_ceilings() -> dict[OperationClass, int]:
     return {operation: ceiling_for(operation) for operation in OPERATION_CLASSES}
 

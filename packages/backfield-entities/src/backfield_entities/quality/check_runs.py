@@ -68,15 +68,15 @@ _ACTIVE_RUN_STATUSES: frozenset[str] = frozenset({"queued", "running"})
 _LIST_BATCH_SIZE = 500
 
 _ALGORITHM_VERSIONS: dict[str, str] = {
-    "duplicate-locations": "duplicate-locations:v2",
-    "duplicate-people": "duplicate-people:v2",
-    "duplicate-organizations": "duplicate-organizations:v2",
-    "missing-geometry-locations": "missing-geometry-locations:v1",
-    "mismatched-locations": "mismatched-locations:v1",
-    "mismatched-people": "mismatched-people:v1",
-    "mismatched-organizations": "mismatched-organizations:v2",
-    "questionable-person-canonicals": "questionable-person-canonicals:v1",
-    "questionable-organization-canonicals": "questionable-organization-canonicals:v4",
+    "duplicate-locations": "duplicate-locations:v3",
+    "duplicate-people": "duplicate-people:v3",
+    "duplicate-organizations": "duplicate-organizations:v3",
+    "missing-geometry-locations": "missing-geometry-locations:v2",
+    "mismatched-locations": "mismatched-locations:v2",
+    "mismatched-people": "mismatched-people:v2",
+    "mismatched-organizations": "mismatched-organizations:v3",
+    "questionable-person-canonicals": "questionable-person-canonicals:v2",
+    "questionable-organization-canonicals": "questionable-organization-canonicals:v5",
 }
 
 
@@ -384,12 +384,15 @@ def persist_cleanup_check_results(
     *,
     run: StylebookCleanupCheckRun,
     items: list[CleanupCheckItem],
+    recommendations: dict[str, dict[str, Any]] | None = None,
 ) -> int:
+    """Replace the run's cached rows; ``recommendations`` is keyed by item key (review runs)."""
     session.exec(
         delete(StylebookCleanupCheckResult).where(
             StylebookCleanupCheckResult.run_id == run.id
         )
     )
+    recommendations = recommendations or {}
     for ordinal, item in enumerate(items):
         session.add(
             StylebookCleanupCheckResult(
@@ -404,6 +407,7 @@ def persist_cleanup_check_results(
                 pair_keys_json=list(item.pair_keys),
                 payload_json=item.payload,
                 searchable_text=item.searchable_text,
+                recommendation_json=recommendations.get(item.item_key),
             )
         )
     run.candidate_count = len(items)

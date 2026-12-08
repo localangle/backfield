@@ -437,6 +437,45 @@ def resolve_generative_default_provider_model(
     return provider_model, config_id
 
 
+def resolve_organization_generative_default(
+    session: Session,
+    organization_id: int,
+) -> BackfieldAiModelConfig:
+    """Organization-wide generative default for Stylebook work that has no project.
+
+    Uses the organization ``generative_default`` role, else the only active generative model.
+    """
+    active = list(
+        session.exec(
+            select(BackfieldAiModelConfig).where(
+                BackfieldAiModelConfig.organization_id == organization_id,
+                BackfieldAiModelConfig.status == "active",
+                BackfieldAiModelConfig.model_kind == AI_MODEL_KIND_GENERATIVE,
+            )
+        ).all()
+    )
+    by_id = {str(row.id): row for row in active}
+    role = session.exec(
+        select(BackfieldAiDefaultModelRole).where(
+            BackfieldAiDefaultModelRole.organization_id == organization_id,
+            BackfieldAiDefaultModelRole.project_id.is_(None),
+            BackfieldAiDefaultModelRole.role == AI_DEFAULT_ROLE_GENERATIVE_DEFAULT,
+        )
+    ).first()
+    chosen = by_id.get(str(role.model_config_id)) if role is not None else None
+    if chosen is None and len(active) == 1:
+        chosen = active[0]
+    if chosen is None:
+        raise EmbeddingConfigurationError(
+            "No organization default generative model. Set one in organization AI settings."
+            if active
+            else "No generative model is enabled for this organization."
+        )
+    if not str(chosen.provider_model_id or "").strip():
+        raise EmbeddingConfigurationError("Configured generative model has no provider model id.")
+    return chosen
+
+
 def resolve_semantic_hyde_model_config_id(
     session: Session,
     project_id: int,

@@ -4,12 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backfield_ai.catalog_runtime import resolve_llm_auth_for_model_config
+from backfield_ai.catalog_runtime import (
+    resolve_llm_auth_for_model_config,
+    resolve_llm_auth_for_organization_model_config,
+)
 from backfield_ai.catalog_visibility import include_in_language_model_list
-from backfield_ai.credentials import merge_project_and_org_llm_api_keys
+from backfield_ai.credentials import (
+    merge_project_and_org_llm_api_keys,
+    organization_llm_api_keys,
+)
 from backfield_ai.embeddings import EmbeddingConfigurationError
 from backfield_ai.litellm_model import effective_litellm_model_row
-from backfield_ai.model_resolve import resolve_generative_default_provider_model
+from backfield_ai.model_resolve import (
+    resolve_generative_default_provider_model,
+    resolve_organization_generative_default,
+)
 from backfield_db import BackfieldAiModelConfig, BackfieldProject
 from sqlmodel import Session, select
 
@@ -145,6 +154,51 @@ def resolve_cleanup_llm_auth(
         model=model,
         model_config_id=model_config_id,
     )
+
+
+@dataclass(frozen=True)
+class ReviewLlmContext:
+    """Organization model and keys for a Stylebook review run (no project involved)."""
+
+    model: str
+    model_config_id: str
+    api_key_overlay: dict[str, str]
+
+
+def resolve_review_llm_context(
+    session: Session,
+    *,
+    organization_id: int,
+    model_config_id: str | None,
+) -> ReviewLlmContext:
+    """The run's pinned model, else the organization generative default, with its keys."""
+    if model_config_id:
+        cfg = session.get(BackfieldAiModelConfig, model_config_id)
+        if cfg is None or int(cfg.organization_id) != int(organization_id):
+            raise ValueError("Selected AI model is missing or belongs to another organization.")
+    else:
+        try:
+            cfg = resolve_organization_generative_default(session, organization_id)
+        except EmbeddingConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+    model = str(cfg.provider_model_id or "").strip()
+    if not model:
+        raise ValueError("Selected AI model has no provider model id.")
+    _lm, catalog_key, api_base = resolve_llm_auth_for_organization_model_config(
+        session, organization_id=organization_id, model_config_id=str(cfg.id)
+    )
+    overlay = overlay_catalog_auth(
+        organization_llm_api_keys(session, organization_id),
+        provider=str(cfg.provider),
+        api_key=catalog_key,
+        api_base=api_base,
+    )
+    if not call_llm_kwargs_from_overlay(overlay):
+        raise ValueError(
+            "No provider credentials configured for this organization. "
+            "Add AI credentials in organization settings before running this review."
+        )
+    return ReviewLlmContext(model=model, model_config_id=str(cfg.id), api_key_overlay=overlay)
 
 
 def call_llm_kwargs_from_overlay(overlay: dict[str, str]) -> dict[str, str]:

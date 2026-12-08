@@ -23,6 +23,7 @@ from backfield_entities.activity import (
     EVENT_SUBSTRATE_LINKED,
     log_stylebook_activity_safe,
 )
+from backfield_entities.canonical.candidate_review import merge_review_recommendation_reasons
 from backfield_entities.canonical.jurisdiction import (
     place_extract_components_from_entry,
     stylebook_district_fields_from_components,
@@ -514,41 +515,33 @@ def apply_candidate_review_recommendation(
     *,
     location: SubstrateLocation,
     plan: CanonicalPersistPlan,
+    recommendation_fields: dict[str, Any] | None = None,
 ) -> bool:
+    """Write link/create/defer recommendation onto a pending queue row without linking.
+
+    ``recommendation_fields`` (tier, fingerprint, review run) are added to the suggestion.
+    """
     if str(location.canonical_link_status) != CANONICAL_LINK_PENDING:
         return False
     if location.stylebook_location_canonical_id is not None:
         return False
-    raw = location.canonical_review_reasons_json
-    reasons: list[dict[str, Any]] = []
-    if isinstance(raw, list):
-        reasons = [dict(r) for r in raw if isinstance(r, dict)]
-    elif isinstance(raw, dict):
-        reasons = [dict(raw)]
-    reasons = [
-        r
-        for r in reasons
-        if str(r.get("code") or "")
-        not in (
-            "canonical_suggestion",
-            "canonical_adjudication",
-            "deferred_policy",
-            "geocode_quality_warning",
-        )
-    ]
-    for r in plan.resolution_reasons:
-        if isinstance(r, dict):
-            reasons.append(dict(r))
     extra = _canonical_suggestion_from_rules_plan(plan)
-    has_suggestion = False
+    suggestion: dict[str, Any] | None = None
     if extra is not None:
-        suggestion = dict(extra)
-        suggestion["source"] = CANDIDATE_REVIEW_SOURCE
-        reasons.append(suggestion)
-        has_suggestion = True
-    location.canonical_review_reasons_json = reasons
+        suggestion = {**dict(extra), "source": CANDIDATE_REVIEW_SOURCE}
+        if recommendation_fields:
+            suggestion.update(recommendation_fields)
+    location.canonical_review_reasons_json = merge_review_recommendation_reasons(
+        location.canonical_review_reasons_json,
+        plan_reasons=plan.resolution_reasons,
+        suggestion=suggestion,
+        also_replace_codes=frozenset({"deferred_policy", "geocode_quality_warning"}),
+    )
     session.add(location)
-    return has_suggestion
+    return suggestion is not None or any(
+        isinstance(r, dict) and str(r.get("code") or "") == "canonical_suggestion"
+        for r in plan.resolution_reasons
+    )
 
 
 def materialization_requires_editorial_review(

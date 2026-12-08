@@ -35,6 +35,8 @@ from backfield_db.models import (  # noqa: F401
     StylebookBundleJob,
     StylebookCleanupCheckResult,
     StylebookCleanupCheckRun,
+    StylebookReviewRun,
+    StylebookReviewVerdict,
     StylebookCleanupDismissal,
     StylebookMembership,
     StylebookConnection,

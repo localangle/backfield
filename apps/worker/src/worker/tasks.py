@@ -127,6 +127,7 @@ from worker.s3_ingestion_ledger import (
     mark_ledger_succeeded,
 )
 from worker.semantic_indexing.reindex import run_semantic_reindex_for_scope
+from worker.substrate.review.run import execute_review_run
 from worker.webhooks.delivery import deliver_webhook_delivery
 
 logger = logging.getLogger(__name__)
@@ -2281,4 +2282,10 @@ def execute_cleanup_check_run(run_id: str) -> None:
     except Exception as exc:
         logger.exception("execute_cleanup_check_run failed")
         _fail_cleanup_check_run(engine, run_id, str(exc))
+
+
+@celery_app.task(name="worker.tasks.execute_review_run")
+def execute_review_run_task(run_id: str) -> None:
+    """Run one queued Stylebook review (candidates, then each check family)."""
+    execute_review_run(get_engine(), run_id)
 

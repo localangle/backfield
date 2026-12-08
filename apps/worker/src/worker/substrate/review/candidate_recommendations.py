@@ -1,8 +1,13 @@
-"""Candidate recommendations for the Stylebook review run (re-plan plus model adjudication)."""
+"""Candidate recommendations for the Stylebook review run (re-plan plus model adjudication).
+
+Work is split into ``prepare`` (re-plan, build the model question) and ``apply`` (resolve the
+answer, write the recommendation) so the run can batch model questions between the two.
+"""
 
 from __future__ import annotations
 
-import logging
+import hashlib
+import json
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -15,7 +20,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
-from backfield_entities.canonical.plan_types import CanonicalPersistPlan
+from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.entities.location.persist import (
     apply_candidate_review_recommendation as apply_location_candidate_review,
 )
@@ -35,56 +40,106 @@ from backfield_entities.entities.organization.review import (
     parse_organization_boundary_from_review_reasons,
     plan_with_boundary_defer_override,
 )
-from backfield_entities.entities.person.persist import apply_candidate_review_recommendation
+from backfield_entities.entities.person.persist import (
+    apply_candidate_review_recommendation as apply_person_candidate_review,
+)
 from backfield_entities.entities.person.policy import (
     decide_person_canonical_persist_plan,
     plan_requires_llm_person_canonical_adjudication,
 )
+from backfield_entities.review.recommendation import (
+    Recommendation,
+    RecommendationTier,
+    assign_tier,
+    candidate_recommendation_from_reasons,
+)
 from sqlmodel import Session, col, select
 
 from worker.substrate.canonical.adjudication import (
-    LocationAdjudicationPrepared,
     prepare_location_adjudication,
     resolve_location_adjudication_plan,
-    run_location_adjudication_llm,
 )
-from worker.substrate.canonical.parallel_llm import (
-    commit_session_before_session_free_llm,
-)
+from worker.substrate.canonical.parallel_llm import commit_session_before_session_free_llm
 from worker.substrate.entities.organization.adjudication import (
-    OrganizationAdjudicationPrepared,
     prepare_organization_adjudication,
     resolve_organization_adjudication_plan,
-    run_organization_adjudication_llm,
 )
 from worker.substrate.entities.person.adjudication import (
-    PersonAdjudicationPrepared,
     prepare_person_adjudication,
     resolve_person_adjudication_plan,
-    run_person_adjudication_llm,
 )
-
-logger = logging.getLogger(__name__)
+from worker.substrate.review.batched_adjudication import AdjudicationPrepared
 
 CandidateEntityType = Literal["person", "organization", "location"]
+CandidateRow = SubstratePerson | SubstrateOrganization | SubstrateLocation
+
+CANDIDATE_QUESTION_VERSION = "candidate-question-v1"
+
+_ROW_MODELS: dict[CandidateEntityType, type[CandidateRow]] = {
+    "person": SubstratePerson,
+    "organization": SubstrateOrganization,
+    "location": SubstrateLocation,
+}
 
 
 @dataclass(frozen=True)
-class _PersonReviewPlan:
+class CandidateReviewPrepared:
+    entity_type: CandidateEntityType
+    candidate_id: int
     plan: CanonicalPersistPlan
-    adjudication_prep: PersonAdjudicationPrepared | None
+    adjudication: AdjudicationPrepared | None
+    fingerprint: str
+    """Same value means the same question: name, type, rules outcome, and candidate ids."""
+    question_canonical_ids: tuple[str, ...]
+    prior: Recommendation | None
 
 
-@dataclass(frozen=True)
-class _OrganizationReviewPlan:
-    plan: CanonicalPersistPlan
-    adjudication_prep: OrganizationAdjudicationPrepared | None
+def _linked_canonical_id(row: CandidateRow) -> str | None:
+    if isinstance(row, SubstratePerson):
+        return row.stylebook_person_canonical_id
+    if isinstance(row, SubstrateOrganization):
+        return row.stylebook_organization_canonical_id
+    return row.stylebook_location_canonical_id
 
 
-@dataclass(frozen=True)
-class _LocationReviewPlan:
-    plan: CanonicalPersistPlan
-    adjudication_prep: LocationAdjudicationPrepared | None
+def _row_type(row: CandidateRow) -> str | None:
+    if isinstance(row, SubstratePerson):
+        return row.person_type
+    if isinstance(row, SubstrateOrganization):
+        return row.organization_type
+    return row.location_type
+
+
+def _pending_open(row: CandidateRow | None) -> bool:
+    return (
+        row is not None
+        and _linked_canonical_id(row) is None
+        and str(row.canonical_link_status) == CANONICAL_LINK_PENDING
+    )
+
+
+def candidate_question_fingerprint(
+    *,
+    entity_type: CandidateEntityType,
+    normalized_name: str,
+    candidate_type: str | None,
+    plan: CanonicalPersistPlan,
+    question_canonical_ids: tuple[str, ...],
+) -> str:
+    """Stable key for one candidate question; identical pendings share it (and one answer)."""
+    payload = json.dumps(
+        {
+            "version": CANDIDATE_QUESTION_VERSION,
+            "entity_type": entity_type,
+            "name": normalized_name.strip().casefold(),
+            "type": (candidate_type or "").strip().casefold(),
+            "decision": str(plan.decision),
+            "target": plan.existing_canonical_id,
+            "candidates": sorted(set(question_canonical_ids)),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def _article_context_for_person(
@@ -128,387 +183,319 @@ def _article_context_for_person(
     return article_text, mention_texts
 
 
-def _person_pending_open(session: Session, *, person_id: int, project_id: int) -> bool:
-    person = session.get(SubstratePerson, person_id)
-    if person is None or int(person.project_id) != project_id:
-        return False
-    if person.stylebook_person_canonical_id is not None:
-        return False
-    return str(person.canonical_link_status) == CANONICAL_LINK_PENDING
-
-
-def _organization_pending_open(
-    session: Session, *, organization_id: int, project_id: int
-) -> bool:
-    organization = session.get(SubstrateOrganization, organization_id)
-    if organization is None or int(organization.project_id) != project_id:
-        return False
-    if organization.stylebook_organization_canonical_id is not None:
-        return False
-    return str(organization.canonical_link_status) == CANONICAL_LINK_PENDING
-
-
-def _location_pending_open(session: Session, *, location_id: int, project_id: int) -> bool:
-    location = session.get(SubstrateLocation, location_id)
-    if location is None or int(location.project_id) != project_id:
-        return False
-    if location.stylebook_location_canonical_id is not None:
-        return False
-    return str(location.canonical_link_status) == CANONICAL_LINK_PENDING
-
-
-def _prepare_person_candidate_review(
-    engine: Any,
+def _plan_person(
+    session: Session,
     *,
     stylebook_id: int,
-    project_id: int,
-    person_id: int,
+    person: SubstratePerson,
     model: str,
     model_config_id: str | None,
-) -> _PersonReviewPlan | None:
-    with Session(engine) as session:
-        person = session.get(SubstratePerson, person_id)
-        if person is None or int(person.project_id) != project_id:
-            return None
-        if person.stylebook_person_canonical_id is not None:
-            return None
-        if str(person.canonical_link_status) != CANONICAL_LINK_PENDING:
-            return None
-        article_text, mention_texts = _article_context_for_person(
-            session,
-            person_id=person_id,
-            project_id=project_id,
-        )
-        plan = decide_person_canonical_persist_plan(
-            session,
-            stylebook_id=stylebook_id,
-            person=person,
-        )
-        adjudication_prep: PersonAdjudicationPrepared | None = None
-        if plan_requires_llm_person_canonical_adjudication(plan, person):
-            adjudication_prep = prepare_person_adjudication(
-                session,
-                plan=plan,
-                person=person,
-                stylebook_id=stylebook_id,
-                model=model,
-                model_config_id=model_config_id,
-                article_text=article_text,
-                mention_texts=mention_texts,
-            )
-        commit_session_before_session_free_llm(session)
-    return _PersonReviewPlan(plan=plan, adjudication_prep=adjudication_prep)
-
-
-def _apply_person_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    person_id: int,
-    prepared: _PersonReviewPlan,
-) -> bool:
-    plan = prepared.plan
-    llm_data: dict[str, Any] | None = None
-    if prepared.adjudication_prep is not None:
-        llm_data = run_person_adjudication_llm(prepared.adjudication_prep)
-    with Session(engine) as session:
-        if not _person_pending_open(session, person_id=person_id, project_id=project_id):
-            return False
-        person = session.get(SubstratePerson, person_id)
-        if person is None:
-            return False
-        if prepared.adjudication_prep is not None:
-            plan = resolve_person_adjudication_plan(
-                plan,
-                prepared=replace(prepared.adjudication_prep, person=person),
-                llm_data=llm_data,
-                session=session,
-                stylebook_id=stylebook_id,
-            )
-        has_rec = apply_candidate_review_recommendation(session, person=person, plan=plan)
-        session.commit()
-        return has_rec
-
-
-def _process_person_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    person_id: int,
-    model: str,
-    model_config_id: str | None,
-) -> bool:
-    prepared = _prepare_person_candidate_review(
-        engine,
+) -> tuple[CanonicalPersistPlan, AdjudicationPrepared | None]:
+    plan = decide_person_canonical_persist_plan(session, stylebook_id=stylebook_id, person=person)
+    if not plan_requires_llm_person_canonical_adjudication(plan, person):
+        return plan, None
+    article_text, mention_texts = _article_context_for_person(
+        session, person_id=int(person.id or 0), project_id=int(person.project_id)
+    )
+    return plan, prepare_person_adjudication(
+        session,
+        plan=plan,
+        person=person,
         stylebook_id=stylebook_id,
-        project_id=project_id,
-        person_id=person_id,
         model=model,
         model_config_id=model_config_id,
-    )
-    if prepared is None:
-        return False
-    return _apply_person_candidate_review(
-        engine,
-        stylebook_id=stylebook_id,
-        project_id=project_id,
-        person_id=person_id,
-        prepared=prepared,
+        article_text=article_text,
+        mention_texts=mention_texts,
     )
 
 
-def _prepare_organization_candidate_review(
-    engine: Any,
+def _plan_organization(
+    session: Session,
     *,
     stylebook_id: int,
-    project_id: int,
-    organization_id: int,
+    organization: SubstrateOrganization,
     model: str,
     model_config_id: str | None,
-) -> _OrganizationReviewPlan | None:
-    with Session(engine) as session:
-        organization = session.get(SubstrateOrganization, organization_id)
-        if organization is None or int(organization.project_id) != project_id:
-            return None
-        if organization.stylebook_organization_canonical_id is not None:
-            return None
-        if str(organization.canonical_link_status) != CANONICAL_LINK_PENDING:
-            return None
-        plan = decide_organization_canonical_persist_plan(
-            session,
-            stylebook_id=stylebook_id,
-            organization=organization,
-        )
-        raw_reasons = organization.canonical_review_reasons_json
-        review_reasons: list[Any] = (
-            list(raw_reasons) if isinstance(raw_reasons, list) else []
-        )
+) -> tuple[CanonicalPersistPlan, AdjudicationPrepared | None]:
+    plan = decide_organization_canonical_persist_plan(
+        session, stylebook_id=stylebook_id, organization=organization
+    )
+    raw_reasons = organization.canonical_review_reasons_json
+    review_reasons: list[Any] = list(raw_reasons) if isinstance(raw_reasons, list) else []
+    if organization_review_recommends_defer_only(review_reasons):
         boundary = parse_organization_boundary_from_review_reasons(review_reasons)
-        if organization_review_recommends_defer_only(review_reasons):
-            plan = plan_with_boundary_defer_override(plan, boundary=boundary or "")
-        adjudication_prep: OrganizationAdjudicationPrepared | None = None
-        if plan_requires_llm_organization_canonical_adjudication(plan, organization):
-            adjudication_prep = prepare_organization_adjudication(
-                session,
-                plan=plan,
-                organization=organization,
-                stylebook_id=stylebook_id,
-                model=model,
-                model_config_id=model_config_id,
-            )
-        commit_session_before_session_free_llm(session)
-    return _OrganizationReviewPlan(plan=plan, adjudication_prep=adjudication_prep)
-
-
-def _apply_organization_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    organization_id: int,
-    prepared: _OrganizationReviewPlan,
-) -> bool:
-    plan = prepared.plan
-    llm_data: dict[str, Any] | None = None
-    if prepared.adjudication_prep is not None:
-        llm_data = run_organization_adjudication_llm(prepared.adjudication_prep)
-    with Session(engine) as session:
-        if not _organization_pending_open(
-            session,
-            organization_id=organization_id,
-            project_id=project_id,
-        ):
-            return False
-        organization = session.get(SubstrateOrganization, organization_id)
-        if organization is None:
-            return False
-        if prepared.adjudication_prep is not None:
-            plan = resolve_organization_adjudication_plan(
-                plan,
-                prepared=replace(prepared.adjudication_prep, organization=organization),
-                llm_data=llm_data,
-                session=session,
-                stylebook_id=stylebook_id,
-            )
-        has_rec = apply_organization_candidate_review(
-            session, organization=organization, plan=plan
-        )
-        session.commit()
-        return has_rec
-
-
-def _process_organization_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    organization_id: int,
-    model: str,
-    model_config_id: str | None,
-) -> bool:
-    prepared = _prepare_organization_candidate_review(
-        engine,
+        plan = plan_with_boundary_defer_override(plan, boundary=boundary or "")
+    if not plan_requires_llm_organization_canonical_adjudication(plan, organization):
+        return plan, None
+    return plan, prepare_organization_adjudication(
+        session,
+        plan=plan,
+        organization=organization,
         stylebook_id=stylebook_id,
-        project_id=project_id,
-        organization_id=organization_id,
         model=model,
         model_config_id=model_config_id,
     )
-    if prepared is None:
-        return False
-    return _apply_organization_candidate_review(
-        engine,
+
+
+def _plan_location(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    model: str,
+    model_config_id: str | None,
+) -> tuple[CanonicalPersistPlan, AdjudicationPrepared | None]:
+    plan = decide_location_canonical_persist_plan(
+        session,
         stylebook_id=stylebook_id,
-        project_id=project_id,
-        organization_id=organization_id,
-        prepared=prepared,
+        places_bucket="ready",
+        location=location,
+        entry={
+            "name": location.name,
+            "location_type": location.location_type,
+            "formatted_address": location.formatted_address,
+        },
+    )
+    if not plan_requires_llm_canonical_adjudication(plan, location):
+        return plan, None
+    return plan, prepare_location_adjudication(
+        session,
+        plan=plan,
+        location=location,
+        stylebook_id=stylebook_id,
+        model=model,
+        model_config_id=model_config_id,
     )
 
 
-def _location_entry_from_substrate(location: SubstrateLocation) -> dict[str, Any]:
-    return {
-        "name": location.name,
-        "location_type": location.location_type,
-        "formatted_address": location.formatted_address,
-    }
-
-
-def _prepare_location_candidate_review(
-    engine: Any,
+def _plan_candidate(
+    session: Session,
     *,
     stylebook_id: int,
-    project_id: int,
-    location_id: int,
+    row: CandidateRow,
     model: str,
     model_config_id: str | None,
-) -> _LocationReviewPlan | None:
-    with Session(engine) as session:
-        location = session.get(SubstrateLocation, location_id)
-        if location is None or int(location.project_id) != project_id:
-            return None
-        if location.stylebook_location_canonical_id is not None:
-            return None
-        if str(location.canonical_link_status) != CANONICAL_LINK_PENDING:
-            return None
-        entry = _location_entry_from_substrate(location)
-        plan = decide_location_canonical_persist_plan(
+) -> tuple[CanonicalPersistPlan, AdjudicationPrepared | None]:
+    if isinstance(row, SubstratePerson):
+        return _plan_person(
             session,
             stylebook_id=stylebook_id,
-            places_bucket="ready",
-            location=location,
-            entry=entry,
+            person=row,
+            model=model,
+            model_config_id=model_config_id,
         )
-        adjudication_prep: LocationAdjudicationPrepared | None = None
-        if plan_requires_llm_canonical_adjudication(plan, location):
-            adjudication_prep = prepare_location_adjudication(
-                session,
-                plan=plan,
-                location=location,
-                stylebook_id=stylebook_id,
-                model=model,
-                model_config_id=model_config_id,
-            )
-        commit_session_before_session_free_llm(session)
-    return _LocationReviewPlan(plan=plan, adjudication_prep=adjudication_prep)
-
-
-def _apply_location_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    location_id: int,
-    prepared: _LocationReviewPlan,
-) -> bool:
-    plan = prepared.plan
-    llm_data: dict[str, Any] | None = None
-    if prepared.adjudication_prep is not None:
-        llm_data = run_location_adjudication_llm(prepared.adjudication_prep)
-    with Session(engine) as session:
-        if not _location_pending_open(session, location_id=location_id, project_id=project_id):
-            return False
-        location = session.get(SubstrateLocation, location_id)
-        if location is None:
-            return False
-        if prepared.adjudication_prep is not None:
-            plan = resolve_location_adjudication_plan(
-                plan,
-                prepared=replace(prepared.adjudication_prep, location=location),
-                llm_data=llm_data,
-                session=session,
-                stylebook_id=stylebook_id,
-            )
-        has_rec = apply_location_candidate_review(session, location=location, plan=plan)
-        session.commit()
-        return has_rec
-
-
-def _process_location_candidate_review(
-    engine: Any,
-    *,
-    stylebook_id: int,
-    project_id: int,
-    location_id: int,
-    model: str,
-    model_config_id: str | None,
-) -> bool:
-    prepared = _prepare_location_candidate_review(
-        engine,
+    if isinstance(row, SubstrateOrganization):
+        return _plan_organization(
+            session,
+            stylebook_id=stylebook_id,
+            organization=row,
+            model=model,
+            model_config_id=model_config_id,
+        )
+    return _plan_location(
+        session,
         stylebook_id=stylebook_id,
-        project_id=project_id,
-        location_id=location_id,
+        location=row,
         model=model,
         model_config_id=model_config_id,
     )
-    if prepared is None:
-        return False
-    return _apply_location_candidate_review(
-        engine,
-        stylebook_id=stylebook_id,
-        project_id=project_id,
-        location_id=location_id,
-        prepared=prepared,
-    )
 
 
-def refresh_candidate_recommendation(
+def prepare_candidate_review(
     engine: Any,
     *,
     entity_type: CandidateEntityType,
     stylebook_id: int,
-    project_id: int,
     candidate_id: int,
     model: str,
     model_config_id: str | None,
+) -> CandidateReviewPrepared | None:
+    """Re-plan one pending candidate; ``None`` when it is no longer pending."""
+    with Session(engine) as session:
+        row = session.get(_ROW_MODELS[entity_type], candidate_id)
+        if row is None or not _pending_open(row):
+            return None
+        plan, adjudication = _plan_candidate(
+            session,
+            stylebook_id=stylebook_id,
+            row=row,
+            model=model,
+            model_config_id=model_config_id,
+        )
+        question_ids = (
+            tuple(str(candidate[0]) for candidate in adjudication.candidates)
+            if adjudication is not None
+            else ()
+        )
+        fingerprint = candidate_question_fingerprint(
+            entity_type=entity_type,
+            normalized_name=str(row.normalized_name or row.name or ""),
+            candidate_type=_row_type(row),
+            plan=plan,
+            question_canonical_ids=question_ids,
+        )
+        prior = candidate_recommendation_from_reasons(row.canonical_review_reasons_json)
+        commit_session_before_session_free_llm(session)
+    return CandidateReviewPrepared(
+        entity_type=entity_type,
+        candidate_id=candidate_id,
+        plan=plan,
+        adjudication=adjudication,
+        fingerprint=fingerprint,
+        question_canonical_ids=question_ids,
+        prior=prior,
+    )
+
+
+def _resolve_plan(
+    session: Session,
+    *,
+    stylebook_id: int,
+    row: CandidateRow,
+    prepared: CandidateReviewPrepared,
+    llm_data: dict[str, Any] | None,
+) -> CanonicalPersistPlan:
+    adjudication = prepared.adjudication
+    if adjudication is None:
+        return prepared.plan
+    if isinstance(row, SubstratePerson):
+        return resolve_person_adjudication_plan(
+            prepared.plan,
+            prepared=replace(adjudication, person=row),  # type: ignore[type-var]
+            llm_data=llm_data,
+            session=session,
+            stylebook_id=stylebook_id,
+        )
+    if isinstance(row, SubstrateOrganization):
+        return resolve_organization_adjudication_plan(
+            prepared.plan,
+            prepared=replace(adjudication, organization=row),  # type: ignore[type-var]
+            llm_data=llm_data,
+            session=session,
+            stylebook_id=stylebook_id,
+        )
+    return resolve_location_adjudication_plan(
+        prepared.plan,
+        prepared=replace(adjudication, location=row),  # type: ignore[type-var]
+        llm_data=llm_data,
+        session=session,
+        stylebook_id=stylebook_id,
+    )
+
+
+def _write_recommendation(
+    session: Session,
+    *,
+    row: CandidateRow,
+    plan: CanonicalPersistPlan,
+    recommendation_fields: dict[str, Any],
 ) -> bool:
-    """Re-plan one pending candidate and write its recommendation; True when one was written."""
-    if entity_type == "person":
-        return _process_person_candidate_review(
-            engine,
-            stylebook_id=stylebook_id,
-            project_id=project_id,
-            person_id=candidate_id,
-            model=model,
-            model_config_id=model_config_id,
+    if isinstance(row, SubstratePerson):
+        return apply_person_candidate_review(
+            session, person=row, plan=plan, recommendation_fields=recommendation_fields
         )
-    if entity_type == "organization":
-        return _process_organization_candidate_review(
-            engine,
-            stylebook_id=stylebook_id,
-            project_id=project_id,
-            organization_id=candidate_id,
-            model=model,
-            model_config_id=model_config_id,
+    if isinstance(row, SubstrateOrganization):
+        return apply_organization_candidate_review(
+            session, organization=row, plan=plan, recommendation_fields=recommendation_fields
         )
-    if entity_type == "location":
-        return _process_location_candidate_review(
-            engine,
-            stylebook_id=stylebook_id,
-            project_id=project_id,
-            location_id=candidate_id,
-            model=model,
-            model_config_id=model_config_id,
+    return apply_location_candidate_review(
+        session, location=row, plan=plan, recommendation_fields=recommendation_fields
+    )
+
+
+def _plan_is_proximity_only(plan: CanonicalPersistPlan) -> bool:
+    return any(
+        isinstance(reason, dict) and bool(reason.get("proximity_only"))
+        for reason in plan.resolution_reasons
+    )
+
+
+def _model_confidence(llm_data: dict[str, Any] | None) -> float | None:
+    value = llm_data.get("confidence") if isinstance(llm_data, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def review_recommendation_fields(
+    *,
+    prepared: CandidateReviewPrepared,
+    resolved_plan: CanonicalPersistPlan,
+    llm_data: dict[str, Any] | None,
+    review_run_id: str,
+    model: str,
+) -> dict[str, Any]:
+    """Tier, fingerprint, and provenance stamped onto the candidate's suggestion."""
+    asked_model = prepared.adjudication is not None
+    confidence = _model_confidence(llm_data) if asked_model else None
+    if resolved_plan.decision == CanonicalPersistDecision.DEFER:
+        tier: RecommendationTier = "needs_review"
+    else:
+        tier = assign_tier(
+            rules_decisive=not asked_model,
+            model_confidence=confidence,
+            proximity_only=_plan_is_proximity_only(resolved_plan),
         )
-    raise ValueError(f"Unsupported candidate entity_type: {entity_type}")
+    fields: dict[str, Any] = {
+        "tier": tier,
+        "fingerprint": prepared.fingerprint,
+        "review_run_id": review_run_id,
+    }
+    if asked_model:
+        fields["model"] = model
+        fields["model_confidence"] = confidence
+    return fields
+
+
+def apply_candidate_review(
+    engine: Any,
+    *,
+    stylebook_id: int,
+    prepared: CandidateReviewPrepared,
+    llm_data: dict[str, Any] | None,
+    review_run_id: str,
+    model: str,
+) -> bool:
+    """Resolve the model answer and write the recommendation; True when one was written."""
+    with Session(engine) as session:
+        row = session.get(_ROW_MODELS[prepared.entity_type], prepared.candidate_id)
+        if row is None or not _pending_open(row):
+            return False
+        plan = _resolve_plan(
+            session,
+            stylebook_id=stylebook_id,
+            row=row,
+            prepared=prepared,
+            llm_data=llm_data,
+        )
+        fields = review_recommendation_fields(
+            prepared=prepared,
+            resolved_plan=plan,
+            llm_data=llm_data,
+            review_run_id=review_run_id,
+            model=model,
+        )
+        written = _write_recommendation(session, row=row, plan=plan, recommendation_fields=fields)
+        session.commit()
+        return written
+
+
+def adjudication_answer_from_prior(prepared: CandidateReviewPrepared) -> dict[str, Any] | None:
+    """Reuse an earlier model link when the new question still offers that canonical.
+
+    Only links are reused: a stored "create new" while candidates exist is exactly the
+    recommendation the review run must re-ask.
+    """
+    prior = prepared.prior
+    if prior is None or prior.action != "link" or prior.model_confidence is None:
+        return None
+    if prior.target_canonical_id not in prepared.question_canonical_ids:
+        return None
+    return {
+        "decision": "link_existing",
+        "canonical_id": prior.target_canonical_id,
+        "confidence": float(prior.model_confidence),
+        "same_identity": True,
+        "conflicting_identity_evidence": False,
+        "rationale": prior.rationale or "",
+    }

@@ -11,7 +11,11 @@ from backfield_db import (
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, SQLModel, create_engine
-from worker.substrate.review.candidate_recommendations import _process_location_candidate_review
+from worker.substrate.review.batched_adjudication import adjudicate_single
+from worker.substrate.review.candidate_recommendations import (
+    apply_candidate_review,
+    prepare_candidate_review,
+)
 
 from tests.project_helpers import project_ownership_fields
 
@@ -87,7 +91,7 @@ def test_ai_review_links_near_location_despite_missing_geography(monkeypatch) ->
         candidate_id = int(candidate.id)  # type: ignore[arg-type]
 
     monkeypatch.setattr(
-        "worker.substrate.canonical.adjudication.call_llm",
+        "worker.substrate.review.batched_adjudication.call_llm",
         lambda *_args, **_kwargs: (
             '{"decision":"link_existing",'
             f'"canonical_id":"{canonical_id}",'
@@ -97,13 +101,23 @@ def test_ai_review_links_near_location_despite_missing_geography(monkeypatch) ->
         ),
     )
 
-    has_recommendation = _process_location_candidate_review(
+    prepared = prepare_candidate_review(
         engine,
+        entity_type="location",
         stylebook_id=stylebook_id,
-        project_id=project_id,
-        location_id=candidate_id,
+        candidate_id=candidate_id,
         model="gpt-test",
         model_config_id=None,
+    )
+    assert prepared is not None and prepared.adjudication is not None
+    answer = adjudicate_single(prepared.adjudication, key_kwargs={"openai_api_key": "test"})
+    has_recommendation = apply_candidate_review(
+        engine,
+        stylebook_id=stylebook_id,
+        prepared=prepared,
+        llm_data=answer,
+        review_run_id="run-1",
+        model="gpt-test",
     )
 
     assert has_recommendation is True
@@ -121,5 +135,8 @@ def test_ai_review_links_near_location_despite_missing_geography(monkeypatch) ->
             and reason.get("source") == "review_run"
             and reason.get("suggested_action") == "link_existing"
             and reason.get("stylebook_location_canonical_id") == canonical_id
+            and reason.get("tier") == "confident"
+            and reason.get("fingerprint") == prepared.fingerprint
+            and reason.get("review_run_id") == "run-1"
             for reason in reasons
         )
