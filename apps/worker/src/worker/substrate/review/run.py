@@ -29,10 +29,30 @@ from sqlmodel import Session, select
 from worker.substrate.canonical.parallel_llm import canonical_adjudication_max_concurrent
 from worker.substrate.review.candidate_phase import run_candidate_phase
 from worker.substrate.review.check_phase import run_check_phase
-from worker.substrate.review.llm_auth import is_llm_auth_error, resolve_review_llm_context
-from worker.substrate.review.run_context import ReviewRunCancelled, ReviewRunContext
+from worker.substrate.review.llm_auth import (
+    ReviewSetupError,
+    is_llm_auth_error,
+    resolve_review_llm_context,
+)
+from worker.substrate.review.run_context import (
+    PHASE_FAILED_MESSAGE,
+    ReviewRunCancelled,
+    ReviewRunContext,
+)
 
 logger = logging.getLogger(__name__)
+
+_REVIEW_FAILED_MESSAGE = (
+    "The review stopped because of an unexpected problem. Run it again, or contact your "
+    "administrator if this keeps happening."
+)
+_CREDENTIALS_REJECTED_MESSAGE = (
+    "The AI provider did not accept this organization's credentials. Check AI settings, then run "
+    "the review again."
+)
+_PARTIAL_REVIEW_MESSAGE = (
+    "Some parts of the review could not finish. Run the review again to retry them."
+)
 
 PHASE_CALL_PURPOSES: dict[ReviewPhase, str] = {
     "candidates": "review_candidate",
@@ -163,12 +183,33 @@ def _run_phase(ctx: ReviewRunContext, phase: ReviewPhase) -> None:
         reset_llm_tracking_context(token)
 
 
+def _failure_message(exc: Exception) -> str:
+    """What editors see when a review stops early; the detail stays in the logs."""
+    if isinstance(exc, ReviewSetupError):
+        return str(exc)
+    if is_llm_auth_error(exc):
+        return _CREDENTIALS_REJECTED_MESSAGE
+    return _REVIEW_FAILED_MESSAGE
+
+
+def _some_phase_failed(engine: Any, run_id: str) -> bool:
+    with Session(engine) as session:
+        run = session.get(StylebookReviewRun, run_id)
+        if run is None:
+            return False
+        progress = load_progress(run)
+        return any(
+            progress.phase(phase).status == "failed" or progress.phase(phase).error
+            for phase in REVIEW_PHASES
+        )
+
+
 def execute_review_run(engine: Any, run_id: str) -> None:
     try:
         ctx = _claim_run(engine, run_id)
     except Exception as exc:
         logger.exception("review run could not start run_id=%s", run_id)
-        _finish_run(engine, run_id, status="failed", error=str(exc))
+        _finish_run(engine, run_id, status="failed", error=_failure_message(exc))
         return
     if ctx is None:
         return
@@ -186,7 +227,7 @@ def execute_review_run(engine: Any, run_id: str) -> None:
                 if is_llm_auth_error(exc):
                     raise
                 logger.exception("review run phase failed run_id=%s phase=%s", run_id, phase)
-                _set_phase(ctx, phase, status="failed", error=str(exc))
+                _set_phase(ctx, phase, status="failed", error=PHASE_FAILED_MESSAGE)
                 continue
             finally:
                 _refresh_usage(engine, run_id)
@@ -197,6 +238,9 @@ def execute_review_run(engine: Any, run_id: str) -> None:
     except Exception as exc:
         logger.exception("review run failed run_id=%s", run_id)
         _refresh_usage(engine, run_id)
-        _finish_run(engine, run_id, status="failed", error=str(exc))
+        _finish_run(engine, run_id, status="failed", error=_failure_message(exc))
+        return
+    if _some_phase_failed(engine, run_id):
+        _finish_run(engine, run_id, status="failed", error=_PARTIAL_REVIEW_MESSAGE)
         return
     _finish_run(engine, run_id, status="succeeded")

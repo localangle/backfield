@@ -519,33 +519,41 @@ function ReviewStatusPanel({
           )
         ) : null}
       </div>
-      {active && run ? <ReviewPhaseProgress run={run} /> : null}
+      {run && (active || run.status === "failed") ? (
+        <ReviewPhaseProgress run={run} finished={!active} />
+      ) : null}
     </div>
   )
 }
 
-function ReviewPhaseProgress({ run }: { run: ReviewRun }) {
+function phaseStatusLabel(
+  progress: ReviewRun["progress"]["phases"][string] | undefined,
+  finished: boolean,
+): string {
+  const status = progress?.status ?? "pending"
+  if (status === "failed" || (finished && progress?.error)) return "Had a problem"
+  if (status === "done") return "Done"
+  if (finished) return "Did not run"
+  if (status === "running") {
+    return progress && progress.total > 0
+      ? `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`
+      : "Working"
+  }
+  return "Waiting"
+}
+
+function ReviewPhaseProgress({ run, finished }: { run: ReviewRun; finished: boolean }) {
   return (
     <ol className="grid gap-2 sm:grid-cols-5 text-sm">
       {(Object.keys(PHASE_LABELS) as ReviewPhase[]).map((phase) => {
         const progress = run.progress.phases[phase]
-        const status = progress?.status ?? "pending"
+        const running = !finished && progress?.status === "running"
         return (
           <li key={phase} className="rounded-md border px-3 py-2">
             <div className="font-medium">{PHASE_LABELS[phase]}</div>
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              {status === "running" ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
-              ) : null}
-              {status === "done"
-                ? "Done"
-                : status === "failed"
-                  ? "Had a problem"
-                  : status === "running"
-                    ? progress && progress.total > 0
-                      ? `${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`
-                      : "Working"
-                    : "Waiting"}
+              {running ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : null}
+              {phaseStatusLabel(progress, finished)}
             </div>
           </li>
         )

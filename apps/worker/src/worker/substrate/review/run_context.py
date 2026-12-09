@@ -23,6 +23,9 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 
+PHASE_FAILED_MESSAGE = "This part of the review could not finish."
+
+
 class ReviewRunCancelled(Exception):
     """The run was cancelled; stop at the next item boundary."""
 

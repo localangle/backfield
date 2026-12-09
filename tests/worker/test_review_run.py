@@ -52,8 +52,9 @@ from worker.substrate.review.candidate_recommendations import (
     candidate_question_fingerprint,
     review_recommendation_fields,
 )
-from worker.substrate.review.llm_auth import ReviewLlmContext
+from worker.substrate.review.llm_auth import ReviewLlmContext, ReviewSetupError
 from worker.substrate.review.run import execute_review_run
+from worker.substrate.review.run_context import ReviewRunCancelled
 
 from tests.project_helpers import project_ownership_fields
 
@@ -100,9 +101,7 @@ def _adjudication_prepared(prompt: str, candidate_ids: list[str]) -> Any:
         location=None,  # type: ignore[arg-type]
         model="gpt-test",
         model_config_id=None,
-        candidates=tuple(
-            (cid, cid, None, None, None, None, None, None) for cid in candidate_ids
-        ),
+        candidates=tuple((cid, cid, None, None, None, None, None, None) for cid in candidate_ids),
         prompt=prompt,
     )
 
@@ -321,9 +320,12 @@ def test_prior_link_reused_only_when_target_is_still_offered() -> None:
     gone = _prepared(fingerprint="fp", prior=prior, question_ids=("c3",))
     assert adjudication_answer_from_prior(gone) is None
     create = prior.model_copy(update={"action": "create", "target_canonical_id": None})
-    assert adjudication_answer_from_prior(
-        _prepared(fingerprint="fp", prior=create, question_ids=("c1",))
-    ) is None
+    assert (
+        adjudication_answer_from_prior(
+            _prepared(fingerprint="fp", prior=create, question_ids=("c1",))
+        )
+        is None
+    )
 
 
 def _member(member_id: str, label: str, *, links: int = 0) -> CleanupClusterMember:
@@ -399,8 +401,7 @@ def test_isolated_point_pairs_skip_dense_spots(engine) -> None:
         session.commit()
         pairs = isolated_point_pairs(session, stylebook_id=stylebook_id)
         labels = {
-            str(row.id): row.label
-            for row in session.exec(select(StylebookLocationCanonical)).all()
+            str(row.id): row.label for row in session.exec(select(StylebookLocationCanonical)).all()
         }
     assert [(labels[a], labels[b]) for a, b, _m in pairs] in (
         [("Lone A", "Lone B")],
@@ -520,9 +521,7 @@ def test_review_run_writes_tiered_candidate_recommendation(engine, monkeypatch) 
         assert recommendation.review_run_id == run_id
         assert session.exec(select(StylebookReviewVerdict)).first() is not None
         check_runs = session.exec(
-            select(StylebookCleanupCheckRun).where(
-                StylebookCleanupCheckRun.review_run_id == run_id
-            )
+            select(StylebookCleanupCheckRun).where(StylebookCleanupCheckRun.review_run_id == run_id)
         ).all()
         assert {row.check_id for row in check_runs} >= {
             "duplicate-locations",
@@ -546,3 +545,111 @@ def test_review_run_writes_tiered_candidate_recommendation(engine, monkeypatch) 
         second_id = str(second.id)
     execute_review_run(engine, second_id)
     assert calls == []
+
+
+def _queued_review_run(engine) -> str:
+    with Session(engine) as session:
+        organization_id, stylebook_id, _project_id = _bootstrap(session)
+        run = create_review_run(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=organization_id,
+            model_config_id=None,
+            provider_model_id=None,
+            estimate=None,
+            created_by_user_id=None,
+        )
+        return str(run.id)
+
+
+def _use_test_model(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "worker.substrate.review.run.resolve_review_llm_context",
+        lambda *_a, **_k: ReviewLlmContext(
+            model="gpt-test", model_config_id="cfg", api_key_overlay={"OPENAI_API_KEY": "k"}
+        ),
+    )
+    monkeypatch.setattr(
+        "worker.substrate.review.run.canonical_adjudication_max_concurrent", lambda: 1
+    )
+
+
+def test_review_with_a_failed_check_fails_with_plain_language(engine, monkeypatch) -> None:
+    run_id = _queued_review_run(engine)
+    _use_test_model(monkeypatch)
+
+    def broken_build(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("psycopg.errors.InternalError: connection detail")
+
+    monkeypatch.setattr("worker.substrate.review.check_phase._build_items", broken_build)
+
+    execute_review_run(engine, run_id)
+
+    with Session(engine) as session:
+        run = session.get(StylebookReviewRun, run_id)
+        assert run is not None
+        assert run.status == "failed"
+        assert run.error_message is not None
+        assert "psycopg" not in run.error_message
+        progress = load_progress(run)
+        assert progress.phase("duplicates").error == "This part of the review could not finish."
+        check_errors = session.exec(select(StylebookCleanupCheckRun.error_message)).all()
+        assert check_errors and not any("psycopg" in str(error) for error in check_errors)
+
+
+def test_stopping_a_review_does_not_record_a_failed_phase(engine, monkeypatch) -> None:
+    run_id = _queued_review_run(engine)
+    _use_test_model(monkeypatch)
+
+    def stop_review(*_args: Any, **_kwargs: Any) -> Any:
+        raise ReviewRunCancelled()
+
+    monkeypatch.setattr("worker.substrate.review.check_phase._build_items", stop_review)
+
+    execute_review_run(engine, run_id)
+
+    with Session(engine) as session:
+        run = session.get(StylebookReviewRun, run_id)
+        assert run is not None
+        progress = load_progress(run)
+        assert progress.phase("questionable").error is None
+        [check_run] = session.exec(select(StylebookCleanupCheckRun)).all()
+        assert check_run.status == "failed"
+        assert check_run.error_message == "This check stopped because the review was stopped."
+
+
+def test_review_start_errors_show_only_editor_messages(engine, monkeypatch) -> None:
+    setup_run = _queued_review_run(engine)
+    monkeypatch.setattr(
+        "worker.substrate.review.run.resolve_review_llm_context",
+        lambda *_a, **_k: (_ for _ in ()).throw(ReviewSetupError("Add AI credentials first.")),
+    )
+    execute_review_run(engine, setup_run)
+
+    with Session(engine) as session:
+        run = session.get(StylebookReviewRun, setup_run)
+        assert run is not None
+        assert run.status == "failed"
+        assert run.error_message == "Add AI credentials first."
+        unexpected_run = create_review_run(
+            session,
+            stylebook_id=int(run.stylebook_id),
+            organization_id=int(run.organization_id),
+            model_config_id=None,
+            provider_model_id=None,
+            estimate=None,
+            created_by_user_id=None,
+        )
+        unexpected_id = str(unexpected_run.id)
+
+    monkeypatch.setattr(
+        "worker.substrate.review.run.resolve_review_llm_context",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("relation does not exist")),
+    )
+    execute_review_run(engine, unexpected_id)
+
+    with Session(engine) as session:
+        run = session.get(StylebookReviewRun, unexpected_id)
+        assert run is not None
+        assert run.status == "failed"
+        assert "relation" not in str(run.error_message)

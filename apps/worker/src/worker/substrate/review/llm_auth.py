@@ -156,6 +156,10 @@ def resolve_cleanup_llm_auth(
     )
 
 
+class ReviewSetupError(ValueError):
+    """The organization's AI setup cannot run a review; the message is written for editors."""
+
+
 @dataclass(frozen=True)
 class ReviewLlmContext:
     """Organization model and keys for a Stylebook review run (no project involved)."""
@@ -175,15 +179,19 @@ def resolve_review_llm_context(
     if model_config_id:
         cfg = session.get(BackfieldAiModelConfig, model_config_id)
         if cfg is None or int(cfg.organization_id) != int(organization_id):
-            raise ValueError("Selected AI model is missing or belongs to another organization.")
+            raise ReviewSetupError(
+                "The selected AI model is no longer available. Choose another model and try again."
+            )
     else:
         try:
             cfg = resolve_organization_generative_default(session, organization_id)
         except EmbeddingConfigurationError as exc:
-            raise ValueError(str(exc)) from exc
+            raise ReviewSetupError(str(exc)) from exc
     model = str(cfg.provider_model_id or "").strip()
     if not model:
-        raise ValueError("Selected AI model has no provider model id.")
+        raise ReviewSetupError(
+            "The selected AI model is not set up completely. Choose another model in AI settings."
+        )
     _lm, catalog_key, api_base = resolve_llm_auth_for_organization_model_config(
         session, organization_id=organization_id, model_config_id=str(cfg.id)
     )
@@ -194,7 +202,7 @@ def resolve_review_llm_context(
         api_base=api_base,
     )
     if not call_llm_kwargs_from_overlay(overlay):
-        raise ValueError(
+        raise ReviewSetupError(
             "No provider credentials configured for this organization. "
             "Add AI credentials in organization settings before running this review."
         )

@@ -48,9 +48,16 @@ from worker.substrate.review.cluster_partition import (
     run_cluster_partition_llm,
 )
 from worker.substrate.review.llm_auth import is_llm_auth_error
-from worker.substrate.review.run_context import ReviewRunContext
+from worker.substrate.review.run_context import (
+    PHASE_FAILED_MESSAGE,
+    ReviewRunCancelled,
+    ReviewRunContext,
+)
 
 logger = logging.getLogger(__name__)
+
+_CHECK_FAILED_MESSAGE = "This check could not finish. Run the review again to retry it."
+_CHECK_STOPPED_MESSAGE = "This check stopped because the review was stopped."
 
 RecommendItems = Callable[
     [ReviewRunContext, str, list[CleanupCheckItem]], dict[str, dict[str, Any]]
@@ -108,7 +115,7 @@ def _finish_check_run(
             run.status = "succeeded"
         else:
             run.status = "failed"
-            run.error_message = (error or "Check failed")[:10000]
+            run.error_message = error or _CHECK_FAILED_MESSAGE
         run.completed_at = now
         run.updated_at = now
         session.add(run)
@@ -157,13 +164,19 @@ def _run_one_check(
             phase, lambda progress: setattr(progress, "total", progress.total + len(items))
         )
         recommendations = recommend(ctx, check_id, items)
+    except ReviewRunCancelled:
+        _finish_check_run(
+            ctx, check_run_id, items=None, recommendations=None, error=_CHECK_STOPPED_MESSAGE
+        )
+        raise
     except Exception as exc:
-        _finish_check_run(ctx, check_run_id, items=None, recommendations=None, error=str(exc))
+        _finish_check_run(
+            ctx, check_run_id, items=None, recommendations=None, error=_CHECK_FAILED_MESSAGE
+        )
         if is_llm_auth_error(exc):
             raise
         logger.exception("review run check failed check_id=%s", check_id)
-        message = str(exc)[:500]
-        ctx.update_phase(phase, lambda progress: setattr(progress, "error", message))
+        ctx.update_phase(phase, lambda progress: setattr(progress, "error", PHASE_FAILED_MESSAGE))
         return
     _finish_check_run(ctx, check_run_id, items=items, recommendations=recommendations, error=None)
 
