@@ -128,7 +128,7 @@ Break the PRD into issues via [`prd-to-issues`](../prd-to-issues/SKILL.md):
 |-------|-------|-----------|
 | **00** | Schema / migration | Persistence gate false |
 | **01** | Runtime + unit tests — `agate_nodes/`, `agate_runtime/nodes/`, `NODE_RUNNERS` | — |
-| **02** | Graph UI — `metadata.json`, `ui/`, `nodePanelTabs`, `npm run sync-nodes`, commit synced output | — |
+| **02** | Graph UI — `metadata.json`, `ui/`, `nodePanelTabs`, `npm run sync-nodes` (output is gitignored) | — |
 | **03** | Run output / viz — Output tab, `VisualizationComponent` | Input; simple pass-through |
 | **04** | Review merge hook — `agate-api` / `agate-ui` review lib | Review tier None or Panel+JSON only |
 | **05** | Smoke / demo graph | — |

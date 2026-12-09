@@ -66,16 +66,6 @@ jobs:
         run: uv sync --all-packages
       - name: UI same-origin bundle checks
         run: uv run pytest tests/test_ui_same_origin_builds.py -q
-      - name: Agate sync-nodes cleanliness
-        run: |
-          set -euo pipefail
-          cd apps/agate-ui
-          npm ci
-          npm run sync-nodes
-          git diff --exit-code -- src/nodes || {
-            echo "::error::Agate synced node UI drifted; run npm run sync-nodes and commit or fix ownership."
-            exit 1
-          }
 
   images:
     runs-on: ubuntu-latest

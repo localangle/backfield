@@ -39,8 +39,8 @@ s3_output         text_input
 | Runner registry | `packages/backfield-agate/src/agate_runtime/nodes/__init__.py` |
 | Async runner registry | `packages/backfield-agate/src/agate_runtime/runners.py` |
 | Worker execution | `apps/worker/src/worker/jobs/runs.py` |
-| Synced UI copy | `apps/agate-ui/src/nodes/<snake_case>/` |
-| Generated UI registry | `apps/agate-ui/src/nodes/registry.ts` |
+| Synced UI copy (generated, gitignored) | `apps/agate-ui/src/nodes/<snake_case>/` |
+| Generated UI registry (gitignored) | `apps/agate-ui/src/nodes/registry.ts` |
 | Panel shell | `apps/agate-ui/src/components/NodePanel.tsx` |
 | Panel tabs | `apps/agate-ui/src/lib/nodePanelTabs.ts` |
 | Compatibility | `apps/agate-ui/src/lib/nodeCompatibility.ts` |
@@ -95,8 +95,7 @@ for `apps/agate-ui` before TypeScript check or tests. `scripts/sync-nodes.js`:
 - injects `nodeMetadata` into copied components when necessary;
 - regenerates `src/nodes/registry.ts`.
 
-A node change includes both the package source and generated app copy in the same
-reviewable change.
+The generated `src/nodes/` directory is gitignored; commit only the package source.
 
 ## Runtime contract
 
@@ -514,9 +513,8 @@ Locations, people, and organizations use the entity implementation path.
 5. Register panel tabs and any new icon.
 6. Wire output lookup, visualization, persistence, or review only when required by
    the node contract.
-7. Run `npm run sync-nodes` from `apps/agate-ui`.
-8. Verify package and generated app trees changed together.
-9. Run targeted tests, then:
+7. Run `npm run sync-nodes` from `apps/agate-ui` and check the panel in the app.
+8. Run targeted tests, then:
 
 ```bash
 make lint
