@@ -36,21 +36,17 @@ from backfield_db.session import get_engine, null_pool_session
 from backfield_entities.processed_item_article_link import (
     resolve_substrate_article_id_for_processed_item,
 )
-from backfield_events import record_run_terminal_event
-from backfield_observability.lifecycle import (
-    emit_run_terminal,
-    worker_identity,
-)
-from sqlalchemy import update
 from sqlmodel import Session, select
 
 from worker.celery_app import celery_app
 from worker.jobs.runs import (
     STALE_RUNNING_AFTER_S,
+    claim_pending_run,
+    commit_run_terminal,
+    fail_run,
     finalize_s3_parent_run_in_session,
     run_has_unfinished_items,
 )
-from worker.jobs.webhooks import kick_webhook_dispatch
 from worker.s3_batch_dispatch import (
     batch_max_inflight,
     clear_batch_pending_ids,
@@ -95,37 +91,11 @@ def execute_s3_batch_setup(run_id: str) -> None:
             return
         graph = session.get(AgateGraph, run.graph_id)
         if not graph:
-            previous_status = run.status
-            run.status = "failed"
-            run.error_message = "Graph not found"
-            run.updated_at = datetime.now(UTC)
-            session.add(run)
-            record_run_terminal_event(session, run)
-            session.commit()
-            emit_run_terminal(
-                previous_status=previous_status,
-                new_status="failed",
-                identity=worker_identity(),
-                correlation={"run_id": run_id},
-            )
-            kick_webhook_dispatch(session)
+            fail_run(session, run, "Graph not found")
             return
 
-        claimed_at = datetime.now(UTC)
-        claim_result = session.execute(
-            update(AgateRun)
-            .where(
-                AgateRun.id == run_id,
-                AgateRun.status == "pending",
-            )
-            .values(status="running", updated_at=claimed_at)
-        )
-        session.commit()
-        if int(claim_result.rowcount or 0) != 1:
-            return
-
-        run = session.get(AgateRun, run_id)
-        if not run or run.status != "running":
+        run = claim_pending_run(session, run_id)
+        if run is None:
             return
 
         try:
@@ -169,9 +139,6 @@ def execute_s3_batch_setup(run_id: str) -> None:
                 if run is None or run.status != "running":
                     session.rollback()
                     return
-                previous_status = run.status
-                run.status = "failed"
-                run.error_message = empty_s3_prefix_message(bucket=bucket, prefix=prefix)
                 run.result_json = merge_run_result_payload(
                     run.result_json,
                     s3_batch={
@@ -184,17 +151,7 @@ def execute_s3_batch_setup(run_id: str) -> None:
                     },
                     graph_spec_json=spec_json,
                 )
-                run.updated_at = datetime.now(UTC)
-                session.add(run)
-                record_run_terminal_event(session, run)
-                session.commit()
-                emit_run_terminal(
-                    previous_status=previous_status,
-                    new_status="failed",
-                    identity=worker_identity(),
-                    correlation={"run_id": run_id},
-                )
-                kick_webhook_dispatch(session)
+                fail_run(session, run, empty_s3_prefix_message(bucket=bucket, prefix=prefix))
                 return
 
             chunk_size = intake_chunk_size()
@@ -274,38 +231,18 @@ def execute_s3_batch_setup(run_id: str) -> None:
                 if run is None or run.status != "running":
                     session.rollback()
                     return
-                previous_status = run.status
                 # Caught up: keys existed but nothing new to claim.
                 if counters.skipped_unchanged > 0 or counters.skipped_claim_conflict > 0:
+                    previous_status = run.status
                     run.status = "succeeded"
                     run.error_message = None
-                    run.updated_at = datetime.now(UTC)
-                    session.add(run)
-                    record_run_terminal_event(session, run)
-                    session.commit()
-                    emit_run_terminal(
-                        previous_status=previous_status,
-                        new_status="succeeded",
-                        identity=worker_identity(),
-                        correlation={"run_id": run_id},
-                    )
-                    kick_webhook_dispatch(session)
+                    commit_run_terminal(session, run, previous_status=previous_status)
                     return
-                run.status = "failed"
-                run.error_message = (
-                    "No valid JSON files with a non-empty top-level 'text' field under the prefix."
+                fail_run(
+                    session,
+                    run,
+                    "No valid JSON files with a non-empty top-level 'text' field under the prefix.",
                 )
-                run.updated_at = datetime.now(UTC)
-                session.add(run)
-                record_run_terminal_event(session, run)
-                session.commit()
-                emit_run_terminal(
-                    previous_status=previous_status,
-                    new_status="failed",
-                    identity=worker_identity(),
-                    correlation={"run_id": run_id},
-                )
-                kick_webhook_dispatch(session)
                 return
 
             if streaming:
@@ -346,20 +283,7 @@ def execute_s3_batch_setup(run_id: str) -> None:
                 if run_fail is None or run_fail.status != "running":
                     session3.rollback()
                     return
-                previous_status = run_fail.status
-                run_fail.status = "failed"
-                run_fail.error_message = str(e)
-                run_fail.updated_at = datetime.now(UTC)
-                session3.add(run_fail)
-                record_run_terminal_event(session3, run_fail)
-                session3.commit()
-                emit_run_terminal(
-                    previous_status=previous_status,
-                    new_status="failed",
-                    identity=worker_identity(),
-                    correlation={"run_id": run_id},
-                )
-                kick_webhook_dispatch(session3)
+                fail_run(session3, run_fail, str(e))
 
 
 @celery_app.task(name="worker.tasks.finalize_s3_parent_run")

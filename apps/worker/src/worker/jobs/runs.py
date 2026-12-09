@@ -6,8 +6,9 @@ import contextvars
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -443,27 +444,125 @@ def _load_project_organization_id(session: Session, project_id: int) -> int:
     return int(project.organization_id)
 
 
-@contextmanager
-def _run_execution_env(
+def claim_pending_run(session: Session, run_id: str) -> AgateRun | None:
+    """Move a run from pending to running; None when it was not pending (e.g. a redelivery)."""
+    claim_result = session.execute(
+        update(AgateRun)
+        .where(
+            AgateRun.id == run_id,
+            AgateRun.status == "pending",
+        )
+        .values(status="running", updated_at=datetime.now(UTC))
+    )
+    session.commit()
+    if int(claim_result.rowcount or 0) != 1:
+        return None
+    run = session.get(AgateRun, run_id)
+    if run is None or run.status != "running":
+        return None
+    return run
+
+
+def commit_run_terminal(session: Session, run: AgateRun, *, previous_status: str) -> None:
+    """Commit a run's terminal status, then emit its lifecycle metric and webhook event."""
+    run_id = str(run.id)
+    new_status = run.status
+    run.updated_at = datetime.now(UTC)
+    session.add(run)
+    record_run_terminal_event(session, run)
+    session.commit()
+    emit_run_terminal(
+        previous_status=previous_status,
+        new_status=new_status,
+        identity=worker_identity(),
+        correlation={"run_id": run_id},
+    )
+    kick_webhook_dispatch(session)
+
+
+def fail_run(session: Session, run: AgateRun, error_message: str) -> None:
+    previous_status = run.status
+    run.status = "failed"
+    run.error_message = error_message
+    commit_run_terminal(session, run, previous_status=previous_status)
+
+
+@dataclass(frozen=True)
+class _GraphExecutionSetup:
+    """Everything loaded from the database before a graph executes outside a session."""
+
+    spec: GraphSpec
+    llm_api_key_overlay: dict[str, str]
+    project_id: int
+    organization_id: int
+    graph_id: str
+    project_system_prompt: str | None
+
+
+def _load_graph_execution_setup(
+    session: Session,
     *,
-    project_id: int,
-    organization_id: int,
-    graph_id: str,
-    run_id: str,
-    replace_article_geography: bool = False,
-    processed_item_id: int | None = None,
-    project_system_prompt: str | None = None,
-):
-    with run_execution_context(
+    run: AgateRun,
+    graph: AgateGraph,
+    override_spec_json: str | None,
+) -> _GraphExecutionSetup:
+    spec = GraphSpec.model_validate_json(
+        resolve_run_graph_spec_json(
+            run_result_json=run.result_json,
+            graph_spec_json=graph.spec_json,
+            override_spec_json=override_spec_json,
+        )
+    )
+    project_id = int(graph.project_id)
+    return _GraphExecutionSetup(
+        spec=spec,
+        llm_api_key_overlay=merge_project_and_org_llm_api_keys(session, project_id),
         project_id=project_id,
-        organization_id=organization_id,
-        graph_id=graph_id,
-        run_id=run_id,
-        replace_article_geography=replace_article_geography,
-        processed_item_id=processed_item_id,
-        project_system_prompt=project_system_prompt,
-    ):
-        yield
+        organization_id=_load_project_organization_id(session, project_id),
+        graph_id=str(graph.id),
+        project_system_prompt=_load_project_system_prompt(session, project_id),
+    )
+
+
+def _base_node_runners() -> dict[str, Any]:
+    node_runners = dict(NODE_RUNNERS)
+    node_runners["DBOutput"] = run_db_output
+    return node_runners
+
+
+@contextmanager
+def _graph_execution_context(
+    setup: _GraphExecutionSetup,
+    *,
+    run_id: str,
+    replace_article_geography: bool,
+    processed_item_id: int | None = None,
+) -> Iterator[None]:
+    """Attach AI call tracking, project API keys, and run context for one graph execution."""
+    track_tok = attach_llm_tracking_context(
+        LlmAttemptTrackingContext(
+            project_id=setup.project_id,
+            run_id=run_id,
+            processed_item_id=processed_item_id,
+            organization_id=setup.organization_id,
+        )
+    )
+    try:
+        with (
+            env_overlay(setup.llm_api_key_overlay),
+            run_execution_context(
+                project_id=setup.project_id,
+                organization_id=setup.organization_id,
+                graph_id=setup.graph_id,
+                run_id=run_id,
+                replace_article_geography=replace_article_geography,
+                processed_item_id=processed_item_id,
+                project_system_prompt=setup.project_system_prompt,
+            ),
+        ):
+            yield
+    finally:
+        reset_llm_tracking_context(track_tok)
 
 
 def _terminalize_ingestion_ledger_for_item(
@@ -643,18 +742,8 @@ def finalize_s3_parent_run_in_session(session: Session, run_id: str) -> None:
     else:
         run.status = "succeeded"
         run.error_message = None
-    run.updated_at = datetime.now(UTC)
-    session.add(run)
-    record_run_terminal_event(session, run)
-    session.commit()
+    commit_run_terminal(session, run, previous_status=previous_status)
     clear_batch_pending_ids(run_id)
-    emit_run_terminal(
-        previous_status=previous_status,
-        new_status=run.status,
-        identity=worker_identity(),
-        correlation={"run_id": run_id},
-    )
-    kick_webhook_dispatch(session)
 
 
 @celery_app.task(name="worker.tasks.execute_agate_run")
@@ -670,42 +759,19 @@ def execute_agate_run(
             return
         graph = session.get(AgateGraph, run.graph_id)
         if not graph:
-            previous_status = run.status
-            run.status = "failed"
-            run.error_message = "Graph not found"
-            run.updated_at = datetime.now(UTC)
-            session.add(run)
-            record_run_terminal_event(session, run)
-            session.commit()
-            emit_run_terminal(
-                previous_status=previous_status,
-                new_status="failed",
-                identity=worker_identity(),
-                correlation={"run_id": run_id},
-            )
-            kick_webhook_dispatch(session)
+            fail_run(session, run, "Graph not found")
             return
 
-        if run.status != "pending":
+        if claim_pending_run(session, run_id) is None:
             return
 
-        run.status = "running"
-        session.add(run)
-        session.commit()
-
-    project_id: int
-    organization_id: int
-    graph_id: str
-    overlay: dict[str, str]
-    spec: GraphSpec
+    setup: _GraphExecutionSetup
     replace_geography: bool
-    project_system_prompt: str | None
 
     outputs: dict[str, Any] | None = None
     attention_outputs: dict[str, Any] | None = None
     node_timings: dict[str, float] = {}
     run_error: str | None = None
-    track_tok = None
     try:
         with Session(engine) as session:
             run = session.get(AgateRun, run_id)
@@ -714,45 +780,20 @@ def execute_agate_run(
             graph = session.get(AgateGraph, run.graph_id)
             if not graph:
                 raise ValueError("Graph not found")
-            spec = GraphSpec.model_validate_json(
-                resolve_run_graph_spec_json(
-                    run_result_json=run.result_json,
-                    graph_spec_json=graph.spec_json,
-                    override_spec_json=spec_json,
-                )
+            setup = _load_graph_execution_setup(
+                session, run=run, graph=graph, override_spec_json=spec_json
             )
-            overlay = merge_project_and_org_llm_api_keys(session, graph.project_id)
             replace_geography = bool(run.replace_article_geography_on_persist)
-            project_system_prompt = _load_project_system_prompt(session, graph.project_id)
-            project_id = int(graph.project_id)
-            organization_id = _load_project_organization_id(session, project_id)
-            graph_id = str(graph.id)
 
-        node_runners = dict(NODE_RUNNERS)
-        node_runners["DBOutput"] = run_db_output
-        track_tok = attach_llm_tracking_context(
-            LlmAttemptTrackingContext(
-                project_id=project_id,
-                run_id=run_id,
-            )
-        )
-        with (
-            env_overlay(overlay),
-            _run_execution_env(
-                project_id=project_id,
-                organization_id=organization_id,
-                graph_id=graph_id,
-                run_id=run_id,
-                replace_article_geography=replace_geography,
-                project_system_prompt=project_system_prompt,
-            ),
+        with _graph_execution_context(
+            setup, run_id=run_id, replace_article_geography=replace_geography
         ):
             before_node, after_node, node_timings = _node_wall_clock_hooks(
                 before_node_check=lambda: _ensure_parent_run_running(engine, run_id)
             )
             outputs = execute_graph(
-                spec,
-                node_runners=node_runners,
+                setup.spec,
+                node_runners=_base_node_runners(),
                 before_each_node=before_node,
                 after_each_node=after_node,
                 continue_past_processing_guard=continue_past_processing_guard,
@@ -766,9 +807,6 @@ def execute_agate_run(
         attention_outputs = attention.outputs
     except Exception as e:
         run_error = str(e)
-    finally:
-        if track_tok is not None:
-            reset_llm_tracking_context(track_tok)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -782,33 +820,21 @@ def execute_agate_run(
                 run.status = "failed"
                 run.error_message = run_error
                 run.result_json = None
-            elif attention_outputs is not None:
-                if replace_geography and not _graph_has_db_output(spec) and run.id is not None:
-                    clear_replace_article_geography_flags(session, run_id=str(run.id))
-                run.status = "needs_attention"
-                run.result_json = json.dumps(attention_outputs)
-                run.error_message = None
             else:
-                if replace_geography and not _graph_has_db_output(spec) and run.id is not None:
-                    clear_replace_article_geography_flags(session, run_id=str(run.id))
-                run.status = "succeeded"
-                run.result_json = json.dumps(outputs)
+                if replace_geography and not _graph_has_db_output(setup.spec):
+                    clear_replace_article_geography_flags(session, run_id=run_id)
+                if attention_outputs is not None:
+                    run.status = "needs_attention"
+                    run.result_json = json.dumps(attention_outputs)
+                else:
+                    run.status = "succeeded"
+                    run.result_json = json.dumps(outputs)
                 run.error_message = None
         except Exception as e:
             run.status = "failed"
             run.error_message = str(e)
             run.result_json = None
-        run.updated_at = datetime.now(UTC)
-        session.add(run)
-        record_run_terminal_event(session, run)
-        session.commit()
-        emit_run_terminal(
-            previous_status=previous_status,
-            new_status=run.status,
-            identity=worker_identity(),
-            correlation={"run_id": run_id},
-        )
-        kick_webhook_dispatch(session)
+        commit_run_terminal(session, run, previous_status=previous_status)
 
 
 @celery_app.task(name="worker.tasks.execute_json_input_batch_setup")
@@ -821,37 +847,11 @@ def execute_json_input_batch_setup(run_id: str) -> None:
             return
         graph = session.get(AgateGraph, run.graph_id)
         if not graph:
-            previous_status = run.status
-            run.status = "failed"
-            run.error_message = "Graph not found"
-            run.updated_at = datetime.now(UTC)
-            session.add(run)
-            record_run_terminal_event(session, run)
-            session.commit()
-            emit_run_terminal(
-                previous_status=previous_status,
-                new_status="failed",
-                identity=worker_identity(),
-                correlation={"run_id": run_id},
-            )
-            kick_webhook_dispatch(session)
+            fail_run(session, run, "Graph not found")
             return
 
-        claimed_at = datetime.now(UTC)
-        claim_result = session.execute(
-            update(AgateRun)
-            .where(
-                AgateRun.id == run_id,
-                AgateRun.status == "pending",
-            )
-            .values(status="running", updated_at=claimed_at)
-        )
-        session.commit()
-        if int(claim_result.rowcount or 0) != 1:
-            return
-
-        run = session.get(AgateRun, run_id)
-        if not run or run.status != "running":
+        run = claim_pending_run(session, run_id)
+        if run is None:
             return
 
         try:
@@ -909,22 +909,11 @@ def execute_json_input_batch_setup(run_id: str) -> None:
                 if run is None or run.status != "running":
                     session.rollback()
                     return
-                previous_status = run.status
-                run.status = "failed"
-                run.error_message = (
-                    "No valid JSON documents with a non-empty article body to process."
+                fail_run(
+                    session,
+                    run,
+                    "No valid JSON documents with a non-empty article body to process.",
                 )
-                run.updated_at = datetime.now(UTC)
-                session.add(run)
-                record_run_terminal_event(session, run)
-                session.commit()
-                emit_run_terminal(
-                    previous_status=previous_status,
-                    new_status="failed",
-                    identity=worker_identity(),
-                    correlation={"run_id": run_id},
-                )
-                kick_webhook_dispatch(session)
                 return
 
             logger.info(
@@ -952,20 +941,7 @@ def execute_json_input_batch_setup(run_id: str) -> None:
                 if run_fail is None or run_fail.status != "running":
                     session3.rollback()
                     return
-                previous_status = run_fail.status
-                run_fail.status = "failed"
-                run_fail.error_message = str(e)
-                run_fail.updated_at = datetime.now(UTC)
-                session3.add(run_fail)
-                record_run_terminal_event(session3, run_fail)
-                session3.commit()
-                emit_run_terminal(
-                    previous_status=previous_status,
-                    new_status="failed",
-                    identity=worker_identity(),
-                    correlation={"run_id": run_id},
-                )
-                kick_webhook_dispatch(session3)
+                fail_run(session3, run_fail, str(e))
 
 
 @celery_app.task(name="worker.tasks.execute_run_replay_setup")
@@ -974,10 +950,11 @@ def execute_run_replay_setup(source_run_id: str, new_run_id: str) -> None:
     engine = get_engine()
     with Session(engine) as session:
         source = session.get(AgateRun, source_run_id)
-        new_run = session.get(AgateRun, new_run_id)
-        if source is None or new_run is None:
+        if source is None:
             return
-        if new_run.status != "pending":
+        # Claim before cloning so a redelivered task cannot clone the source items twice.
+        new_run = claim_pending_run(session, new_run_id)
+        if new_run is None:
             return
 
         source_items = list(
@@ -993,13 +970,7 @@ def execute_run_replay_setup(source_run_id: str, new_run_id: str) -> None:
             if row.input_json and (row.status or "").strip().lower() != "skipped"
         ]
         if not replay_rows:
-            new_run.status = "failed"
-            new_run.error_message = "No replayable items found on the source run."
-            new_run.updated_at = datetime.now(UTC)
-            session.add(new_run)
-            record_run_terminal_event(session, new_run)
-            session.commit()
-            kick_webhook_dispatch(session)
+            fail_run(session, new_run, "No replayable items found on the source run.")
             return
 
         source_payload = parse_run_result_payload(source.result_json)
@@ -1013,7 +984,6 @@ def execute_run_replay_setup(source_run_id: str, new_run_id: str) -> None:
             if isinstance(snap, str) and snap.strip():
                 merge_updates[GRAPH_SPEC_JSON_KEY] = snap
 
-        new_run.status = "running"
         new_run.updated_at = datetime.now(UTC)
         new_run.result_json = merge_run_result_payload(new_run.result_json, **merge_updates)
         session.add(new_run)
@@ -1036,13 +1006,7 @@ def execute_run_replay_setup(source_run_id: str, new_run_id: str) -> None:
         if not pending_ids:
             new_run_fail = session.get(AgateRun, new_run_id)
             if new_run_fail is not None:
-                new_run_fail.status = "failed"
-                new_run_fail.error_message = "Replay setup produced no processed items."
-                new_run_fail.updated_at = datetime.now(UTC)
-                session.add(new_run_fail)
-                record_run_terminal_event(session, new_run_fail)
-                session.commit()
-                kick_webhook_dispatch(session)
+                fail_run(session, new_run_fail, "Replay setup produced no processed items.")
             return
 
         logger.info(
@@ -1154,14 +1118,10 @@ def _execute_processed_item_impl(
         claimed_at = item.started_at
         session.commit()
 
-    project_id: int
-    graph_id: str
+    setup: _GraphExecutionSetup
     run_id_str: str
-    overlay: dict[str, str]
-    spec: GraphSpec
     node_runners: dict[str, Any]
     replace_geography: bool
-    project_system_prompt: str | None
     iid: int | None
     has_db_output: bool
 
@@ -1190,12 +1150,8 @@ def _execute_processed_item_impl(
                 session.add(item)
                 session.commit()
                 return
-            spec = GraphSpec.model_validate_json(
-                resolve_run_graph_spec_json(
-                    run_result_json=run.result_json,
-                    graph_spec_json=graph.spec_json,
-                    override_spec_json=spec_json,
-                )
+            setup = _load_graph_execution_setup(
+                session, run=run, graph=graph, override_spec_json=spec_json
             )
 
             batch_meta: dict[str, Any] = {}
@@ -1212,10 +1168,8 @@ def _execute_processed_item_impl(
             if not isinstance(doc, dict):
                 raise ValueError("Processed item input_json must be a JSON object.")
 
-            overlay = merge_project_and_org_llm_api_keys(session, graph.project_id)
-            node_runners = dict(NODE_RUNNERS)
-            node_runners["DBOutput"] = run_db_output
-            ingress_types = {node.type for node in spec.nodes}
+            node_runners = _base_node_runners()
+            ingress_types = {node.type for node in setup.spec.nodes}
             if "S3Input" in ingress_types:
 
                 def s3_input_shim(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
@@ -1263,13 +1217,9 @@ def _execute_processed_item_impl(
                 item.replace_article_geography_on_persist
                 or run.replace_article_geography_on_persist
             )
-            project_system_prompt = _load_project_system_prompt(session, graph.project_id)
-            project_id = int(graph.project_id)
-            organization_id = _load_project_organization_id(session, project_id)
-            graph_id = str(graph.id)
             run_id_str = str(run.id)
             iid = int(item.id) if item.id is not None else None
-            has_db_output = _graph_has_db_output(spec)
+            has_db_output = _graph_has_db_output(setup.spec)
             bind_log_context(run_id=run_id_str, item_id=str(iid) if iid is not None else None)
             session.commit()
     except Exception as e:
@@ -1316,25 +1266,12 @@ def _execute_processed_item_impl(
     node_timings: dict[str, float] = {}
     item_error: str | None = None
 
-    track_tok = attach_llm_tracking_context(
-        LlmAttemptTrackingContext(
-            project_id=project_id,
-            run_id=run_id_str,
-            processed_item_id=item_id,
-        )
-    )
     try:
-        with (
-            env_overlay(overlay),
-            _run_execution_env(
-                project_id=project_id,
-                organization_id=organization_id,
-                graph_id=graph_id,
-                run_id=run_id_str,
-                replace_article_geography=replace_geography,
-                processed_item_id=iid,
-                project_system_prompt=project_system_prompt,
-            ),
+        with _graph_execution_context(
+            setup,
+            run_id=run_id_str,
+            replace_article_geography=replace_geography,
+            processed_item_id=iid,
         ):
             before_node, after_node, node_timings = _node_wall_clock_hooks(
                 before_node_check=lambda: _ensure_processed_item_active(
@@ -1345,7 +1282,7 @@ def _execute_processed_item_impl(
                 )
             )
             outputs = execute_graph(
-                spec,
+                setup.spec,
                 node_runners=node_runners,
                 before_each_node=before_node,
                 after_each_node=after_node,
@@ -1355,8 +1292,6 @@ def _execute_processed_item_impl(
         attention_outputs = attention.outputs
     except Exception as e:
         item_error = str(e)
-    finally:
-        reset_llm_tracking_context(track_tok)
 
     if item_error is not None:
         completed_status = "failed"
