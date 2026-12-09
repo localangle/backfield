@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 
-from api.routers.runs import (
-    _geocoder_provider_health_for_run,
+from api.runs.ai_costs import (
     _merge_geocoder_health_maps,
+    geocoder_provider_health_for_run,
 )
 
 
@@ -25,7 +25,7 @@ def test_merge_geocoder_health_maps_sums_counts() -> None:
 
 
 def test_geocoder_health_for_run_reads_the_run_result_only() -> None:
-    rows, degraded = _geocoder_provider_health_for_run(
+    rows, degraded = geocoder_provider_health_for_run(
         json.dumps(
             {
                 "geo": {

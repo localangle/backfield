@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from api.routers.runs import ProcessedItemConnectionsOut, _processed_item_connections
+from api.runs.item_detail import _processed_item_connections
+from api.runs.schemas import ProcessedItemConnectionsOut
 
 
 def test_processed_item_connections_out_shape() -> None:

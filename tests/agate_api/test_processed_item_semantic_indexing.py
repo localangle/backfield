@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from api.routers.runs import ProcessedItemSemanticIndexingOut, _processed_item_semantic_indexing
+from api.runs.item_detail import _processed_item_semantic_indexing
+from api.runs.schemas import ProcessedItemSemanticIndexingOut
 from sqlalchemy import create_engine
 from sqlmodel import Session, SQLModel
 
