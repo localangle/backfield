@@ -326,13 +326,11 @@ def _clear_stylebook_fk_dependents(session: Session, *, stylebook_id: int) -> No
         delete(StylebookReviewVerdict).where(StylebookReviewVerdict.stylebook_id == sid)
     )
     session.exec(
-        update(BackfieldAiCallRecord)
-        .where(
+        delete(BackfieldAiCallRecord).where(
             col(BackfieldAiCallRecord.stylebook_review_run_id).in_(
                 select(StylebookReviewRun.id).where(StylebookReviewRun.stylebook_id == sid)
             )
         )
-        .values(stylebook_review_run_id=None)
     )
     session.exec(delete(StylebookReviewRun).where(StylebookReviewRun.stylebook_id == sid))
     session.exec(
