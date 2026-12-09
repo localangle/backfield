@@ -263,7 +263,7 @@ def _fk_engine() -> Engine:
     engine = create_engine("sqlite://", echo=False)
 
     @event.listens_for(engine, "connect")
-    def _enable_fk(dbapi_connection, connection_record) -> None:  # noqa: ANN001
+    def _enable_fk(dbapi_connection, connection_record) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()

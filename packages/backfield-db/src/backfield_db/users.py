@@ -5,7 +5,9 @@ from __future__ import annotations
 from sqlalchemy import func
 from sqlmodel import Session, select
 
-from backfield_db.models import BackfieldUser
+from backfield_db.tenancy_models import (
+    BackfieldUser,
+)
 
 
 def normalize_user_email(email: str) -> str:

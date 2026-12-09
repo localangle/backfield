@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from itertools import pairwise
 from typing import Any
 
 from backfield_db import SubstrateLocation
@@ -376,7 +377,7 @@ def district_kind_keyword_from_text(text: str | None) -> str | None:
     if not tokens:
         return None
     token_set = set(tokens)
-    bigrams = {f"{a} {b}" for a, b in zip(tokens, tokens[1:])}
+    bigrams = {f"{a} {b}" for a, b in pairwise(tokens)}
     for kind, keywords in _DISTRICT_KIND_KEYWORDS:
         for kw in keywords:
             if (" " in kw and kw in bigrams) or (" " not in kw and kw in token_set):

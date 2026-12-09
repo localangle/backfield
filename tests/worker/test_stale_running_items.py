@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from backfield_db import AgateProcessedItem
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
 
 
 def test_is_stale_running_item_after_hard_limit() -> None:
@@ -16,9 +16,9 @@ def test_is_stale_running_item_after_hard_limit() -> None:
         id=1,
         run_id="run-1",
         status="running",
-        started_at=now - timedelta(seconds=worker_tasks._STALE_RUNNING_AFTER_S + 1),
+        started_at=now - timedelta(seconds=run_jobs.STALE_RUNNING_AFTER_S + 1),
     )
-    assert worker_tasks._is_stale_running_item(item, now=now)
+    assert run_jobs._is_stale_running_item(item, now=now)
 
 
 def test_is_not_stale_while_within_hard_limit() -> None:
@@ -29,7 +29,7 @@ def test_is_not_stale_while_within_hard_limit() -> None:
         status="running",
         started_at=now - timedelta(seconds=60),
     )
-    assert not worker_tasks._is_stale_running_item(item, now=now)
+    assert not run_jobs._is_stale_running_item(item, now=now)
 
 
 def test_try_claim_pending_uses_conditional_update() -> None:
@@ -51,14 +51,14 @@ def test_try_claim_pending_uses_conditional_update() -> None:
             row.status = "running"
             row.started_at = now
 
-    assert worker_tasks._try_claim_processed_item(_Session(), item, now=now)
+    assert run_jobs._try_claim_processed_item(_Session(), item, now=now)
     assert len(calls) == 1
     assert item.status == "running"
 
 
 def test_try_claim_reclaims_only_when_stale() -> None:
     now = datetime(2026, 6, 17, 12, 0, 0, tzinfo=UTC)
-    started = now - timedelta(seconds=worker_tasks._STALE_RUNNING_AFTER_S + 5)
+    started = now - timedelta(seconds=run_jobs.STALE_RUNNING_AFTER_S + 5)
     item = AgateProcessedItem(
         id=7,
         run_id="run-1",
@@ -78,7 +78,7 @@ def test_try_claim_reclaims_only_when_stale() -> None:
                 row.started_at = now
                 row.error_message = None
 
-    assert worker_tasks._try_claim_processed_item(_Session(), item, now=now)
+    assert run_jobs._try_claim_processed_item(_Session(), item, now=now)
     assert len(calls) == 2
     assert item.started_at == now
 
@@ -101,7 +101,7 @@ def test_try_claim_keeps_active_running_without_stale_lease() -> None:
         def refresh(self, row: AgateProcessedItem) -> None:
             return None
 
-    assert not worker_tasks._try_claim_processed_item(_Session(), item)
+    assert not run_jobs._try_claim_processed_item(_Session(), item)
     assert item.started_at == started
     assert len(calls) == 1
 
@@ -114,7 +114,7 @@ def test_reap_stale_running_items_for_run_only_affects_stale_rows() -> None:
         id=1,
         run_id="run-1",
         status="running",
-        started_at=now - timedelta(seconds=worker_tasks._STALE_RUNNING_AFTER_S + 5),
+        started_at=now - timedelta(seconds=run_jobs.STALE_RUNNING_AFTER_S + 5),
     )
     active = AgateProcessedItem(
         id=2,
@@ -126,7 +126,7 @@ def test_reap_stale_running_items_for_run_only_affects_stale_rows() -> None:
         id=3,
         run_id="run-2",
         status="running",
-        started_at=now - timedelta(seconds=worker_tasks._STALE_RUNNING_AFTER_S + 5),
+        started_at=now - timedelta(seconds=run_jobs.STALE_RUNNING_AFTER_S + 5),
     )
 
     with Session(engine) as session:
@@ -135,7 +135,7 @@ def test_reap_stale_running_items_for_run_only_affects_stale_rows() -> None:
         session.add(other_run)
         session.commit()
 
-        reaped = worker_tasks._reap_stale_running_items_for_run(session, "run-1", now=now)
+        reaped = run_jobs._reap_stale_running_items_for_run(session, "run-1", now=now)
         session.commit()
         session.refresh(stale)
         session.refresh(active)
@@ -143,6 +143,6 @@ def test_reap_stale_running_items_for_run_only_affects_stale_rows() -> None:
 
         assert reaped == 1
         assert stale.status == "failed"
-        assert stale.error_message == worker_tasks._STALE_RUNNING_MESSAGE
+        assert stale.error_message == run_jobs._STALE_RUNNING_MESSAGE
         assert active.status == "running"
         assert other_run.status == "running"

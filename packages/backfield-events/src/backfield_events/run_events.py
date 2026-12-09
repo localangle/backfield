@@ -29,7 +29,7 @@ from backfield_events.contracts import (
 from backfield_events.events import DomainEvent, EventScope, record_event
 from backfield_events.recording import RecordedEvent
 
-#: Shared cancellation marker (see worker terminal_transitions and Agate API cancel).
+#: Shared cancellation marker (see worker tasks and Agate API cancel).
 RUN_CANCELLED_MESSAGE = "Run cancelled by user"
 
 TERMINAL_RUN_STATUSES = ("succeeded", "failed", "timed_out", "needs_attention")

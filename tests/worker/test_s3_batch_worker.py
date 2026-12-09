@@ -20,7 +20,8 @@ from backfield_db import (
 from sqlalchemy import event, update
 from sqlmodel import Session, select
 from worker import s3_batch_dispatch
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 from tests.worker.s3_batch_helpers import FakeBody
 
@@ -106,7 +107,7 @@ def test_finalization_returns_while_items_are_unfinished(
     monkeypatch.setattr(s3_batch_dispatch, "_pop_batch_pending_id", lambda _run_id: None)
 
     with Session(engine) as session:
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -130,7 +131,7 @@ def test_finalization_preserves_metadata_and_is_idempotent(batch_engine):
     )
 
     with Session(engine) as session:
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -146,7 +147,7 @@ def test_finalization_preserves_metadata_and_is_idempotent(batch_engine):
             item["id"] for item in payload["items"]
         )
 
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
         session.refresh(run)
         assert run.result_json == first_result
         assert run.updated_at == first_updated_at
@@ -158,8 +159,8 @@ def test_attention_rollup_yields_to_any_failure(batch_engine):
     mixed_run_id = _create_batch_run(engine, graph_id, ["needs_attention", "failed"])
 
     with Session(engine) as session:
-        worker_tasks._finalize_s3_parent_run(session, attention_run_id)
-        worker_tasks._finalize_s3_parent_run(session, mixed_run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, attention_run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, mixed_run_id)
 
     with Session(engine) as session:
         attention_run = session.get(AgateRun, attention_run_id)
@@ -179,12 +180,12 @@ def test_failed_and_stale_items_fail_parent(batch_engine):
         engine,
         graph_id,
         ["running"],
-        started_at=datetime.now(UTC) - timedelta(seconds=worker_tasks._STALE_RUNNING_AFTER_S + 5),
+        started_at=datetime.now(UTC) - timedelta(seconds=run_jobs.STALE_RUNNING_AFTER_S + 5),
     )
 
     with Session(engine) as session:
-        worker_tasks._finalize_s3_parent_run(session, failed_run_id)
-        worker_tasks._finalize_s3_parent_run(session, stale_run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, failed_run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, stale_run_id)
 
     with Session(engine) as session:
         failed_run = session.get(AgateRun, failed_run_id)
@@ -198,7 +199,7 @@ def test_failed_and_stale_items_fail_parent(batch_engine):
         stale_item = session.exec(
             select(AgateProcessedItem).where(AgateProcessedItem.run_id == stale_run_id)
         ).one()
-        assert stale_item.error_message == worker_tasks._STALE_RUNNING_MESSAGE
+        assert stale_item.error_message == run_jobs._STALE_RUNNING_MESSAGE
 
 
 def test_finalization_does_not_overwrite_cancelled_parent(batch_engine):
@@ -214,15 +215,15 @@ def test_finalization_does_not_overwrite_cancelled_parent(batch_engine):
         run = session.get(AgateRun, run_id)
         assert run is not None
         run.status = "failed"
-        run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+        run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
         run.updated_at = cancelled_at
         session.add(run)
         session.commit()
 
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
         session.refresh(run)
         assert run.status == "failed"
-        assert run.error_message == worker_tasks._RUN_CANCELLED_MESSAGE
+        assert run.error_message == run_jobs._RUN_CANCELLED_MESSAGE
         assert run.result_json == json.dumps({"s3_batch": {"total_json_objects": 1}})
         assert run.updated_at == cancelled_at.replace(tzinfo=None)
 
@@ -235,7 +236,7 @@ def test_repeated_active_finalization_uses_bounded_narrow_queries(
     run_id = _create_batch_run(engine, graph_id, ["pending"] * item_count)
     statements: list[str] = []
     # Replenish is covered elsewhere; keep this test focused on unfinished-gate query shape.
-    monkeypatch.setattr(worker_tasks, "replenish_batch_window", lambda *_a, **_k: 0)
+    monkeypatch.setattr(run_jobs, "replenish_batch_window", lambda *_a, **_k: 0)
 
     def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
         statements.append(str(statement).lower())
@@ -244,7 +245,7 @@ def test_repeated_active_finalization_uses_bounded_narrow_queries(
     try:
         with Session(engine) as session:
             for _ in range(25):
-                worker_tasks._finalize_s3_parent_run(session, run_id)
+                run_jobs.finalize_s3_parent_run_in_session(session, run_id)
 
             preterminal_item_selects = [
                 statement
@@ -269,8 +270,8 @@ def test_repeated_active_finalization_uses_bounded_narrow_queries(
                 .values(status="succeeded")
             )
             session.commit()
-            worker_tasks._finalize_s3_parent_run(session, run_id)
-            worker_tasks._finalize_s3_parent_run(session, run_id)
+            run_jobs.finalize_s3_parent_run_in_session(session, run_id)
+            run_jobs.finalize_s3_parent_run_in_session(session, run_id)
     finally:
         event.remove(engine, "before_cursor_execute", capture_sql)
 
@@ -335,14 +336,10 @@ def test_queue_execute_processed_item_chord_uses_sliding_window(monkeypatch) -> 
     monkeypatch.setattr(s3_batch_dispatch, "group", _FakeGroup)
     monkeypatch.setattr(s3_batch_dispatch, "chord", _FakeChord)
     monkeypatch.setattr(
-        worker_tasks,
-        "execute_processed_item",
-        SimpleNamespace(s=lambda item_id: ("exec", item_id)),
+        run_jobs, "execute_processed_item", SimpleNamespace(s=lambda item_id: ("exec", item_id))
     )
     monkeypatch.setattr(
-        worker_tasks,
-        "finalize_s3_parent_run",
-        SimpleNamespace(s=lambda run_id: ("finalize", run_id)),
+        s3_jobs, "finalize_s3_parent_run", SimpleNamespace(s=lambda run_id: ("finalize", run_id))
     )
     monkeypatch.setattr(
         s3_batch_dispatch,
@@ -368,7 +365,7 @@ def testdispatch_next_batch_item_applies_async(monkeypatch) -> None:
     applied: list[object] = []
     monkeypatch.setattr(s3_batch_dispatch, "_pop_batch_pending_id", lambda _run_id: 99)
     monkeypatch.setattr(
-        worker_tasks,
+        run_jobs,
         "execute_processed_item",
         SimpleNamespace(
             apply_async=lambda **kwargs: applied.append(kwargs)  # type: ignore[misc]
@@ -395,9 +392,7 @@ def testdispatch_next_batch_item_requeues_on_enqueue_failure(monkeypatch) -> Non
     assert requeued == [("run-1", 42)]
 
 
-def testreplenish_batch_window_stranded_prefers_redis_then_db(
-    batch_engine, monkeypatch
-) -> None:
+def testreplenish_batch_window_stranded_prefers_redis_then_db(batch_engine, monkeypatch) -> None:
     engine, graph_id = batch_engine
     run_id = _create_batch_run(
         engine,
@@ -431,9 +426,7 @@ def testreplenish_batch_window_stranded_prefers_redis_then_db(
     assert enqueued[1] != 9001
 
 
-def testreplenish_batch_window_noop_while_items_running(
-    batch_engine, monkeypatch
-) -> None:
+def testreplenish_batch_window_noop_while_items_running(batch_engine, monkeypatch) -> None:
     engine, graph_id = batch_engine
     run_id = _create_batch_run(
         engine,
@@ -471,13 +464,11 @@ def test_finalize_replenishes_when_items_still_pending(batch_engine, monkeypatch
     calls: list[str] = []
 
     monkeypatch.setattr(
-        worker_tasks,
-        "replenish_batch_window",
-        lambda session, rid: calls.append(rid) or 1,
+        run_jobs, "replenish_batch_window", lambda session, rid: calls.append(rid) or 1
     )
 
     with Session(engine) as session:
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
 
     assert calls == [run_id]
     with Session(engine) as session:
@@ -492,12 +483,12 @@ def test_execute_s3_batch_setup_fanout_and_finalize(batch_engine, monkeypatch):
     def _fake_s3() -> _FakeS3:
         return _FakeS3()
 
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", _fake_s3)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", _fake_s3)
 
-    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):  # noqa: ARG001
+    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):
         return {"s3_input": {"text": "stub"}}
 
-    monkeypatch.setattr(worker_tasks, "execute_graph", _stub_execute_graph)
+    monkeypatch.setattr(run_jobs, "execute_graph", _stub_execute_graph)
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ak")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sk")
@@ -509,7 +500,7 @@ def test_execute_s3_batch_setup_fanout_and_finalize(batch_engine, monkeypatch):
         session.refresh(run)
         run_id = run.id
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -557,26 +548,26 @@ def test_s3_setup_rolls_back_items_if_run_is_cancelled_during_listing(
                     run = cancel_session.get(AgateRun, run_id)
                     assert run is not None
                     run.status = "failed"
-                    run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+                    run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
                     run.updated_at = datetime.now(UTC)
                     cancel_session.add(run)
                     cancel_session.commit()
             return super().get_object(**kwargs)
 
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", _CancellingS3)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", _CancellingS3)
     monkeypatch.setattr(
         s3_batch_dispatch,
         "chord",
         lambda *_args, **_kwargs: pytest.fail("cancelled setup must not queue item work"),
     )
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
         assert run is not None
         assert run.status == "failed"
-        assert run.error_message == worker_tasks._RUN_CANCELLED_MESSAGE
+        assert run.error_message == run_jobs._RUN_CANCELLED_MESSAGE
         items = session.exec(
             select(AgateProcessedItem).where(AgateProcessedItem.run_id == run_id)
         ).all()
@@ -592,12 +583,12 @@ def test_execute_run_replay_setup_clones_items(batch_engine, monkeypatch):
     def _fake_s3() -> _FakeS3:
         return _FakeS3()
 
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", _fake_s3)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", _fake_s3)
 
-    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):  # noqa: ARG001
+    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):
         return {"s3_input": {"text": "stub"}}
 
-    monkeypatch.setattr(worker_tasks, "execute_graph", _stub_execute_graph)
+    monkeypatch.setattr(run_jobs, "execute_graph", _stub_execute_graph)
 
     with Session(engine) as session:
         source = AgateRun(graph_id=graph_id, status="pending")
@@ -606,7 +597,7 @@ def test_execute_run_replay_setup_clones_items(batch_engine, monkeypatch):
         session.refresh(source)
         source_id = source.id
 
-    worker_tasks.execute_s3_batch_setup(source_id)
+    s3_jobs.execute_s3_batch_setup(source_id)
 
     with Session(engine) as session:
         source = session.get(AgateRun, source_id)
@@ -625,7 +616,7 @@ def test_execute_run_replay_setup_clones_items(batch_engine, monkeypatch):
         session.refresh(new_run)
         new_id = new_run.id
 
-    worker_tasks.execute_run_replay_setup(source_id, new_id)
+    run_jobs.execute_run_replay_setup(source_id, new_id)
 
     with Session(engine) as session:
         new_run = session.get(AgateRun, new_id)

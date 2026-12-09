@@ -26,8 +26,6 @@ from backfield_entities.entities.organization.policy import (
     ORGANIZATION_CANONICAL_TYPE_MISMATCH,
     organization_may_materialize_canonical_after_recall,
     plan_has_organization_canonical_type_mismatch,
-    plan_is_materialize_new_canonical,
-    replan_organization_canonical_after_name_variants,
 )
 from backfield_entities.entities.organization.recall import (
     organization_canonical_ids_only_via_other_names,
@@ -211,39 +209,6 @@ def llm_suggest_organization_name_variants(
         seen.add(key)
         out.append(clean)
     return tuple(out)
-
-
-def enrich_materialize_plan_with_name_variant_recall(
-    session: Session,
-    *,
-    plan: CanonicalPersistPlan,
-    organization: SubstrateOrganization,
-    stylebook_id: int,
-    model: str,
-    model_config_id: str | None = None,
-    organizations_bucket: str = "ready",
-    auto_apply_canonicalization: bool = False,
-) -> CanonicalPersistPlan:
-    """When policy would materialize, try LLM-suggested name variants before creating a row."""
-    if not plan_is_materialize_new_canonical(plan):
-        return plan
-    variants = llm_suggest_organization_name_variants(
-        name=str(organization.name),
-        normalized_name=str(organization.normalized_name),
-        organization_type=organization.organization_type,
-        model=model,
-        model_config_id=model_config_id,
-    )
-    if not variants:
-        return plan
-    return replan_organization_canonical_after_name_variants(
-        session,
-        stylebook_id=stylebook_id,
-        organization=organization,
-        variant_names=variants,
-        organizations_bucket=organizations_bucket,
-        auto_apply_canonicalization=auto_apply_canonicalization,
-    )
 
 
 def prepare_organization_adjudication(

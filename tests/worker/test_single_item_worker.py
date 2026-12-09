@@ -15,7 +15,8 @@ from backfield_db import (
     BackfieldWorkspace,
 )
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 
 def _text_flow_spec() -> str:
@@ -98,13 +99,10 @@ def single_engine(tmp_path, monkeypatch):
 
 def test_execute_processed_item_text_input_shim(single_engine, monkeypatch):
     engine, item_id, run_id = single_engine
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_a, **_k: {},
-    )
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(job_module, "merge_project_and_org_llm_api_keys", lambda *_a, **_k: {})
 
-    worker_tasks.execute_processed_item(item_id)
+    run_jobs.execute_processed_item(item_id)
 
     with Session(engine) as s:
         item = s.get(AgateProcessedItem, item_id)
@@ -125,11 +123,8 @@ def test_execute_processed_item_spec_json_override_wins_over_run_snapshot(
     single_engine, monkeypatch
 ):
     engine, item_id, run_id = single_engine
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_a, **_k: {},
-    )
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(job_module, "merge_project_and_org_llm_api_keys", lambda *_a, **_k: {})
     bad_snapshot = json.dumps(
         {
             "name": "broken",
@@ -144,7 +139,7 @@ def test_execute_processed_item_spec_json_override_wins_over_run_snapshot(
         s.add(run)
         s.commit()
 
-    worker_tasks.execute_processed_item(item_id, spec_json=_text_flow_spec())
+    run_jobs.execute_processed_item(item_id, spec_json=_text_flow_spec())
 
     with Session(engine) as s:
         item = s.get(AgateProcessedItem, item_id)
@@ -165,15 +160,15 @@ def test_worker_cannot_store_output_after_cancellation(single_engine):
         assert run is not None
         assert item is not None
         run.status = "failed"
-        run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+        run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
         item.status = "failed"
         item.started_at = claimed_at
-        item.error_message = worker_tasks._RUN_CANCELLED_MESSAGE + " (was running)"
+        item.error_message = run_jobs._RUN_CANCELLED_MESSAGE + " (was running)"
         session.add(run)
         session.add(item)
         session.commit()
 
-        stored = worker_tasks._update_processed_item_outcome_if_active(
+        stored = run_jobs._update_processed_item_outcome_if_active(
             session,
             item_id=item_id,
             run_id=run_id,
@@ -189,7 +184,7 @@ def test_worker_cannot_store_output_after_cancellation(single_engine):
 
         assert not stored
         assert item.status == "failed"
-        assert item.error_message == worker_tasks._RUN_CANCELLED_MESSAGE + " (was running)"
+        assert item.error_message == run_jobs._RUN_CANCELLED_MESSAGE + " (was running)"
         assert item.result_json is None
 
 
@@ -209,7 +204,7 @@ def test_stale_worker_cannot_complete_a_newer_claim(single_engine):
         session.add(item)
         session.commit()
 
-        stored = worker_tasks._update_processed_item_outcome_if_active(
+        stored = run_jobs._update_processed_item_outcome_if_active(
             session,
             item_id=item_id,
             run_id=run_id,
@@ -229,7 +224,7 @@ def test_stale_worker_cannot_complete_a_newer_claim(single_engine):
         assert item.result_json is None
 
     with pytest.raises(RuntimeError, match="claim is no longer active"):
-        worker_tasks._ensure_processed_item_active(
+        run_jobs._ensure_processed_item_active(
             engine,
             run_id=run_id,
             item_id=item_id,
@@ -243,12 +238,12 @@ def test_between_node_check_stops_cancelled_run(single_engine):
         run = session.get(AgateRun, run_id)
         assert run is not None
         run.status = "failed"
-        run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+        run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
         session.add(run)
         session.commit()
 
-    before_node, _after_node, _timings = worker_tasks._node_wall_clock_hooks(
-        before_node_check=lambda: worker_tasks._ensure_parent_run_running(engine, run_id)
+    before_node, _after_node, _timings = run_jobs._node_wall_clock_hooks(
+        before_node_check=lambda: run_jobs._ensure_parent_run_running(engine, run_id)
     )
-    with pytest.raises(RuntimeError, match=worker_tasks._RUN_CANCELLED_MESSAGE):
+    with pytest.raises(RuntimeError, match=run_jobs._RUN_CANCELLED_MESSAGE):
         before_node("node-2", "Output")

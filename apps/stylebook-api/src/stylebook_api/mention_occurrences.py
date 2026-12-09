@@ -16,6 +16,7 @@ from backfield_db import (
 )
 from backfield_db.text_sanitize import strip_nul_bytes, strip_nul_bytes_optional
 from backfield_entities.occurrence_spans import find_proven_occurrence_span
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 EntityKind = Literal["location", "person"]
@@ -80,7 +81,7 @@ def replace_mention_occurrences_for_article(
         select(SubstrateLocationMentionOccurrence).where(
             SubstrateLocationMentionOccurrence.location_mention_id == int(mention.id),
             SubstrateLocationMentionOccurrence.source_kind == "user_review",
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateLocationMentionOccurrence.suppressed == false(),
         )
     ).all()
     for row in existing:
@@ -172,7 +173,7 @@ def replace_person_mention_occurrences_for_article(
         select(SubstratePersonMentionOccurrence).where(
             SubstratePersonMentionOccurrence.person_mention_id == int(mention.id),
             SubstratePersonMentionOccurrence.source_kind == "user_review",
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
     ).all()
     for row in existing:
@@ -271,7 +272,7 @@ def replace_organization_mention_occurrences_for_article(
         select(SubstrateOrganizationMentionOccurrence).where(
             SubstrateOrganizationMentionOccurrence.organization_mention_id == int(mention.id),
             SubstrateOrganizationMentionOccurrence.source_kind == "user_review",
-            SubstrateOrganizationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateOrganizationMentionOccurrence.suppressed == false(),
         )
     ).all()
     for row in existing:

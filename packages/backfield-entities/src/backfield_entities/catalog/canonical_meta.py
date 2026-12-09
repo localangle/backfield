@@ -22,15 +22,6 @@ MAX_ATTR_VALUES_PER_CLAUSE = 50
 CanonicalMetaScalar: TypeAlias = str | int | float | bool | Decimal
 
 
-class CanonicalMetaItemOut(BaseModel):
-    """Public/Stylebook metadata item: discriminated scalar ``value``."""
-
-    meta_type: str
-    value_type: MetaValueType
-    value: str | float | bool
-    id: int | None = None
-
-
 class CanonicalMetaWrite(BaseModel):
     """Validated write payload for a typed metadata attribute."""
 

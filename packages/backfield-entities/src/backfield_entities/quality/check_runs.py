@@ -18,7 +18,6 @@ from backfield_db import (
 )
 from sqlmodel import Session, col, delete, select
 
-from backfield_entities.quality.checks import cleanup_check_by_id
 from backfield_entities.quality.dismissals import (
     all_pairs_for_members,
     canonical_dismissal_key,
@@ -64,7 +63,6 @@ from backfield_entities.quality.types import (
 )
 
 CleanupItemKind = Literal["cluster", "list"]
-_ACTIVE_RUN_STATUSES: frozenset[str] = frozenset({"queued", "running"})
 _LIST_BATCH_SIZE = 500
 
 _ALGORITHM_VERSIONS: dict[str, str] = {
@@ -435,26 +433,6 @@ def get_latest_cleanup_check_run(
     ).first()
 
 
-def get_active_cleanup_check_run(
-    session: Session,
-    *,
-    stylebook_id: int,
-    check_id: str,
-    scope_hash: str,
-) -> StylebookCleanupCheckRun | None:
-    return session.exec(
-        select(StylebookCleanupCheckRun)
-        .where(
-            StylebookCleanupCheckRun.stylebook_id == stylebook_id,
-            StylebookCleanupCheckRun.check_id == check_id,
-            StylebookCleanupCheckRun.scope_hash == scope_hash,
-            StylebookCleanupCheckRun.algorithm_version == cleanup_algorithm_version(check_id),
-            col(StylebookCleanupCheckRun.status).in_(_ACTIVE_RUN_STATUSES),
-        )
-        .order_by(col(StylebookCleanupCheckRun.created_at).desc())
-    ).first()
-
-
 def get_latest_succeeded_cleanup_check_run(
     session: Session,
     *,
@@ -637,41 +615,3 @@ def query_cached_check_results(
     return page, total
 
 
-def count_visible_cached_results(
-    session: Session,
-    *,
-    run_id: str,
-    stylebook_id: int,
-    check_id: str,
-) -> int:
-    dismissed_keys = load_dismissed_keys(
-        session,
-        stylebook_id=stylebook_id,
-        check_id=check_id,
-    )
-    rows = list(
-        session.exec(
-            select(StylebookCleanupCheckResult)
-            .where(StylebookCleanupCheckResult.run_id == run_id)
-            .order_by(StylebookCleanupCheckResult.ordinal)
-        ).all()
-    )
-    existing_canonical_ids = _existing_canonical_ids_for_results(
-        session,
-        stylebook_id=stylebook_id,
-        check_id=check_id,
-        results=rows,
-    )
-    visible = filter_visible_cached_results(
-        rows,
-        dismissed_keys=dismissed_keys,
-        existing_canonical_ids=existing_canonical_ids,
-    )
-    return len(visible)
-
-
-def validate_cleanup_check_id(check_id: str) -> str:
-    normalized = check_id.strip()
-    if cleanup_check_by_id(normalized) is None:
-        raise ValueError(f"Unknown cleanup check: {normalized}")
-    return normalized

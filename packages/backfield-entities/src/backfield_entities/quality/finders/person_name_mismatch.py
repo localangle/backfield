@@ -153,31 +153,3 @@ def list_person_name_mismatches(
     return rows[offset : offset + limit], total
 
 
-def count_person_name_mismatches_postgres(
-    session: Session,
-    *,
-    stylebook_id: int,
-    organization_id: int,
-) -> int:
-    return count_person_name_mismatches(
-        session,
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-    )
-
-
-def list_person_name_mismatches_postgres(
-    session: Session,
-    *,
-    stylebook_id: int,
-    organization_id: int,
-    limit: int,
-    offset: int,
-) -> tuple[list[CleanupNameMismatchIssueRow], int]:
-    return list_person_name_mismatches(
-        session,
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        limit=limit,
-        offset=offset,
-    )

@@ -79,6 +79,12 @@ export default function RunDetail() {
   const [statusFilter, setStatusFilter] = useState<ProcessedItemSummary['status'] | ''>('')
   const processedItemsRef = useRef(processedItems)
   processedItemsRef.current = processedItems
+  const latestRunIdRef = useRef(runId)
+  latestRunIdRef.current = runId
+  const runRef = useRef(run)
+  runRef.current = run
+  const graphRef = useRef(graph)
+  graphRef.current = graph
   const costRequestRunId = useRef<string | null>(null)
 
   useEffect(() => {
@@ -91,6 +97,7 @@ export default function RunDetail() {
       setSortDirection('asc')
       setStatusFilter('')
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- loadRunData only reads runId
   }, [runId])
 
   // Auto-refresh for flows with pending or running status (but only update if data changed)
@@ -106,8 +113,11 @@ export default function RunDetail() {
         
         try {
           const newRun = await getRunStatus(runId)
+          const currentGraph = graphRef.current
           const [graphData] = await Promise.all([
-            graph && graph.id === newRun.graph_id ? Promise.resolve(graph) : getGraph(newRun.graph_id),
+            currentGraph && currentGraph.id === newRun.graph_id
+              ? Promise.resolve(currentGraph)
+              : getGraph(newRun.graph_id),
             loadProcessedItemsPage({
               page: currentPage,
               sortColumn,
@@ -116,12 +126,13 @@ export default function RunDetail() {
               background: true,
             }),
           ])
-          
+          if (latestRunIdRef.current !== runId) return
+
           // Only update state if data has actually changed
-          if (JSON.stringify(newRun) !== JSON.stringify(run)) {
+          if (JSON.stringify(newRun) !== JSON.stringify(runRef.current)) {
             setRun(newRun)
           }
-          if (JSON.stringify(graphData) !== JSON.stringify(graph)) {
+          if (JSON.stringify(graphData) !== JSON.stringify(graphRef.current)) {
             setGraph(graphData)
           }
         } catch (error) {
@@ -132,11 +143,15 @@ export default function RunDetail() {
     }
     // Return empty cleanup function if no interval was created
     return () => {}
+    // Restarting on every run or graph change would reset the timer each poll; ticks read refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.status, runId, currentPage, sortColumn, sortDirection, statusFilter]) // Poll compact status and current page while active.
 
   useEffect(() => {
     if (!runId || !run || loading) return
     void loadProcessedItemsPage()
+    // loadRunData fetches the first page, so this must not rerun when run or loading change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, currentPage, sortColumn, sortDirection, statusFilter])
 
   useEffect(() => {
@@ -185,6 +200,7 @@ export default function RunDetail() {
         direction: pageSortDirection,
         status: options?.status ?? (statusFilter || undefined),
       })
+      if (latestRunIdRef.current !== runId) return
       setProcessedItems((previous) =>
         processedItemsPageEqual(previous, pageData.items) ? previous : pageData.items,
       )
@@ -211,6 +227,7 @@ export default function RunDetail() {
 
   async function loadRunData() {
     if (!runId) return
+    const isSuperseded = () => latestRunIdRef.current !== runId
 
     try {
       setLoading(true)
@@ -220,14 +237,16 @@ export default function RunDetail() {
         getProject(runData.project_id).catch(() => null),
         loadProcessedItemsPage({ page: 1 }),
       ])
+      if (isSuperseded()) return
       setRun(runData)
       setGraph(graphData)
       setProject(projectData)
       void loadEstimatedAiCost(runId)
     } catch (error) {
+      if (isSuperseded()) return
       console.error('Failed to load run data:', error)
     } finally {
-      setLoading(false)
+      if (!isSuperseded()) setLoading(false)
     }
   }
 

@@ -41,7 +41,7 @@ from backfield_entities.canonical.link import (
 from backfield_entities.entities.location.geometry_apply import GEOMETRY_EDITORIAL_OVERRIDE_KEY
 from backfield_entities.entities.location.persist import materialize_new_canonical_and_link
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, false
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine, select
 from stylebook_api.deps import get_auth as get_auth_dep
@@ -3121,7 +3121,7 @@ def test_delete_location_article_scoped_keeps_link_when_other_stories_mention(
         active = s.exec(
             select(SubstrateLocationMention).where(
                 SubstrateLocationMention.location_id == sid,
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
             )
         ).all()
         assert len(active) == 1

@@ -128,6 +128,13 @@ def place_from_llm_location_entry(location_data: dict[str, Any]) -> Place:
         ],
     }
     for key, value in normalized.items():
-        if key not in ["original_text", "description", "location", "type", "components", "mentions"]:
+        if key not in [
+            "original_text",
+            "description",
+            "location",
+            "type",
+            "components",
+            "mentions",
+        ]:
             place_data[key] = value
     return Place(**place_data)

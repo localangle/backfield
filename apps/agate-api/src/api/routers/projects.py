@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import statistics
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -410,42 +409,6 @@ def _project_ai_cost_model_breakdown(
     ]
 
 
-def _mean_ms(durations_ms: list[float]) -> float | None:
-    if not durations_ms:
-        return None
-    return float(statistics.mean(durations_ms))
-
-
-def _mean_decimal(values: list[Decimal]) -> Decimal | None:
-    if not values:
-        return None
-    return sum(values) / len(values)
-
-
-def _min_ms(durations_ms: list[float]) -> float | None:
-    if not durations_ms:
-        return None
-    return float(min(durations_ms))
-
-
-def _max_ms(durations_ms: list[float]) -> float | None:
-    if not durations_ms:
-        return None
-    return float(max(durations_ms))
-
-
-def _min_decimal(values: list[Decimal]) -> Decimal | None:
-    if not values:
-        return None
-    return min(values)
-
-
-def _max_decimal(values: list[Decimal]) -> Decimal | None:
-    if not values:
-        return None
-    return max(values)
-
-
 def _processed_item_duration_ms_expr():
     return (
         func.extract(
@@ -455,26 +418,6 @@ def _processed_item_duration_ms_expr():
         )
         * 1000.0
     )
-
-
-def _avg_terminal_processed_item_duration_ms(
-    session: Session, succeeded_run_ids: list[str]
-) -> float | None:
-    """Mean wall time per ``agate_processed_item`` row (terminal statuses only).
-
-    Returns ``None`` when there are no such rows (single-graph runs without batch items).
-    """
-    if not succeeded_run_ids:
-        return None
-    filters = (
-        AgateProcessedItem.run_id.in_(succeeded_run_ids),
-        col(AgateProcessedItem.status).in_(_ITEM_TERMINAL_STATUSES),
-    )
-    duration_ms = _processed_item_duration_ms_expr()
-    avg = session.exec(select(func.avg(duration_ms)).where(*filters)).one()
-    if avg is None:
-        return None
-    return max(float(avg), 0.0)
 
 
 def _avg_terminal_processed_item_duration_ms_for_graphs(
@@ -593,41 +536,6 @@ def _top_flows_by_avg_ai_cost_for_project(
         for graph_id, flow_name, avg_cost in rows
         if avg_cost is not None
     ]
-
-
-def _per_run_ai_cost_totals(
-    session: Session,
-    project_id: int,
-    run_ids: frozenset[str],
-) -> tuple[list[Decimal], bool, str]:
-    """Total tracked LLM cost per run id (zeros for succeeded runs with no rows)."""
-    if not run_ids:
-        return [], False, "USD"
-    totals: dict[str, Decimal] = {rid: Decimal("0") for rid in run_ids}
-    incomplete = False
-    currency = "USD"
-    rows = session.exec(
-        select(
-            BackfieldAiCallRecord.run_id,
-            func.coalesce(func.sum(BackfieldAiCallRecord.estimated_cost), 0),
-            _ai_cost_incomplete_aggregate(),
-            func.max(BackfieldAiCallRecord.currency),
-        )
-        .where(
-            BackfieldAiCallRecord.project_id == project_id,
-            BackfieldAiCallRecord.run_id.in_(list(run_ids)),
-        )
-        .group_by(BackfieldAiCallRecord.run_id)
-    ).all()
-    for run_id, total, incomplete_flag, row_currency in rows:
-        if run_id is None or run_id not in totals:
-            continue
-        totals[run_id] = Decimal(str(total)) if total is not None else Decimal("0")
-        if row_currency:
-            currency = str(row_currency)
-        if incomplete_flag:
-            incomplete = True
-    return list(totals.values()), incomplete, currency
 
 
 def _avg_ai_cost_stats_for_succeeded_runs(

@@ -35,7 +35,7 @@ from backfield_entities.entities.organization.recall import organization_other_n
 from backfield_entities.entities.organization.review import BORDERLINE_ORGANIZATION_BOUNDARY_CODE
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, or_
+from sqlalchemy import exists, false, or_, true
 from sqlmodel import Session, col, func, select
 
 from stylebook_api.catalog_scope import StylebookSlugQuery
@@ -115,8 +115,8 @@ def open_candidate_filters(
         filters.append(
             exists().where(
                 SubstrateOrganizationMention.organization_id == SubstrateOrganization.id,
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
-                SubstrateOrganizationMention.needs_review == True,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
+                SubstrateOrganizationMention.needs_review == true(),
             )
         )
     return filters
@@ -420,7 +420,7 @@ def _first_occurrence_text_by_mention_id(
         select(SubstrateOrganizationMentionOccurrence)
         .where(
             col(SubstrateOrganizationMentionOccurrence.organization_mention_id).in_(mention_ids),
-            SubstrateOrganizationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateOrganizationMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstrateOrganizationMentionOccurrence.organization_mention_id),
@@ -473,9 +473,9 @@ def candidate_context(
             .join(SubstrateArticle, SubstrateArticle.id == SubstrateOrganizationMention.article_id)
             .where(
                 SubstrateOrganizationMention.organization_id == int(substrate_organization_id),
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
                 SubstrateArticle.project_id == int(proj.id),
-                SubstrateArticle.deleted == False,  # noqa: E712
+                SubstrateArticle.deleted == false(),
             )
             .order_by(col(SubstrateOrganizationMention.updated_at).desc())
             .limit(limit)

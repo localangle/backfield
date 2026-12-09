@@ -38,7 +38,7 @@ def occurrences_from_place_dict(place: dict[str, Any]) -> list[dict[str, Any]]:
     raw_mentions = place.get("mentions")
     texts: list[tuple[str, bool]] = []
     if isinstance(raw_mentions, list):
-        for i, item in enumerate(raw_mentions):
+        for item in raw_mentions:
             if isinstance(item, dict):
                 t = _strip_text(item.get("text"))
                 if t:

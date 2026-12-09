@@ -99,6 +99,21 @@ exists, retries transient startup and connection failures, and applies `alembic 
 After a schema change, run the repository's database validation and live migration/smoke flow
 appropriate to the change. Do not use `SQLModel.metadata.create_all` as a deployment migration.
 
+### Model and schema drift check
+
+`make migrate-check` runs `alembic check` against the migrated database and fails when the ORM
+models and the schema disagree on tables, columns, nullability, foreign-key delete rules, unique
+constraints, or plain column indexes. CI runs it after the stack migrates a fresh database. Keep
+the models and migrations in step: index names, `ondelete` rules, and uniqueness belong in both.
+
+`alembic/env.py` excludes from the comparison what the models cannot describe:
+
+- PostGIS-owned tables such as `spatial_ref_sys`.
+- Indexes that exist only in migrations: partial (`WHERE`), non-btree (GIN, GiST, HNSW, trigram),
+  and expression indexes. Define these in a migration with `op.create_index` or raw SQL; do not
+  add them to the models.
+- Unbounded `TEXT` versus `VARCHAR`, which SQLModel's `str` columns produce interchangeably.
+
 ## Deployment
 
 Run `backfield migrate` or the `backfield-migrate` entrypoint as one release task before starting

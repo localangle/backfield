@@ -1,0 +1,1356 @@
+"""Run setup and processed item execution tasks, with claim, staleness, and outcome helpers."""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from agate_runtime import GraphSpec, NeedsAttention, execute_graph
+from agate_runtime.json_input_batch import json_input_batch_documents_from_spec
+from agate_runtime.nodes import NODE_RUNNERS
+from agate_runtime.nodes.json_input import json_input_output_from_dict
+from agate_runtime.run_execution import run_execution_context
+from agate_runtime.run_graph_spec import (
+    GRAPH_SPEC_JSON_KEY,
+    merge_run_result_payload,
+    parse_run_result_payload,
+    resolve_run_graph_spec_json,
+)
+from agate_runtime.s3_credentials import env_overlay
+from backfield_ai.credentials import merge_project_and_org_llm_api_keys
+from backfield_ai.tracking_context import (
+    LlmAttemptTrackingContext,
+    attach_llm_tracking_context,
+    reset_llm_tracking_context,
+    set_llm_tracking_current_node,
+)
+from backfield_auth.log_context import bind_log_context
+from backfield_db import (
+    AgateGraph,
+    AgateNodeTiming,
+    AgateProcessedItem,
+    AgateRun,
+    BackfieldProject,
+)
+from backfield_db.session import get_engine, null_pool_session
+from backfield_entities.processed_item_article_link import (
+    resolve_substrate_article_id_for_processed_item,
+)
+from backfield_events import record_run_terminal_event
+from backfield_observability.lifecycle import (
+    emit_item_terminal,
+    emit_run_terminal,
+    emit_worker_lost,
+    worker_identity,
+)
+from celery import Task
+from sqlalchemy import delete, func, update
+from sqlalchemy.engine import Engine
+from sqlmodel import Session, col, select
+
+from worker.celery_app import celery_app
+from worker.flags.replace_geography import clear_replace_article_geography_flags
+from worker.jobs.webhooks import kick_webhook_dispatch
+from worker.nodes.db_output import run_db_output
+from worker.processed_item_claims import (
+    active_execute_processed_item_ids,
+    is_orphan_running_item,
+    release_orphan_running_items_for_run,
+    release_running_claim,
+    should_reconcile_orphan_running_items,
+)
+from worker.s3_batch_dispatch import (
+    clear_batch_pending_ids,
+    dispatch_next_batch_item,
+    order_batch_item_ids_by_text_length,
+    parent_run_status,
+    queue_execute_processed_item_chord,
+    replenish_batch_window,
+)
+from worker.s3_ingestion_ledger import (
+    load_claim_token,
+    mark_ledger_failed,
+    mark_ledger_needs_attention,
+    mark_ledger_succeeded,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _graph_has_db_output(spec: GraphSpec) -> bool:
+    return any(node.type == "DBOutput" for node in spec.nodes)
+
+
+# Must match ``apps/agate-api`` cancel handler so workers stop after ``POST /runs/{id}/cancel``.
+_RUN_CANCELLED_MESSAGE = "Run cancelled by user"
+
+_TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
+
+_TASK_HARD_TIME_LIMIT = int(os.getenv("TASK_HARD_TIME_LIMIT", "1800"))
+
+_STALE_RUNNING_GRACE_S = int(os.getenv("TASK_STALE_RUNNING_GRACE_S", "300"))
+
+STALE_RUNNING_AFTER_S = _TASK_HARD_TIME_LIMIT + _STALE_RUNNING_GRACE_S
+
+_STALE_RUNNING_MESSAGE = "Processing interrupted (worker lost or exceeded time limit)"
+
+# Backoff when a redelivered task cannot claim a still-running row (avoids Reject requeue storms).
+_CLAIM_COLLISION_RETRY_BASE_S = 5
+
+_CLAIM_COLLISION_RETRY_MAX_S = 60
+
+_current_processed_item_id: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "current_processed_item_id",
+    default=None,
+)
+
+
+def _running_item_touch_ts(item: AgateProcessedItem) -> datetime:
+    return item.started_at or item.updated_at or item.created_at
+
+
+def _is_stale_running_item(item: AgateProcessedItem, *, now: datetime | None = None) -> bool:
+    if item.status != "running":
+        return False
+    now = now or datetime.now(UTC)
+    touch = _running_item_touch_ts(item)
+    if touch.tzinfo is None:
+        touch = touch.replace(tzinfo=UTC)
+    return (now - touch).total_seconds() > STALE_RUNNING_AFTER_S
+
+
+def _claim_collision_countdown(retries: int) -> int:
+    """Exponential countdown seconds for claim-collision retries (capped)."""
+    return min(
+        _CLAIM_COLLISION_RETRY_MAX_S,
+        _CLAIM_COLLISION_RETRY_BASE_S * (2 ** max(0, retries)),
+    )
+
+
+def _retry_after_claim_collision(task: Task, item_id: int) -> None:
+    countdown = _claim_collision_countdown(int(getattr(task.request, "retries", 0) or 0))
+    logger.info(
+        "Claim collision for processed_item id=%s; retrying in %ss",
+        item_id,
+        countdown,
+    )
+    raise task.retry(countdown=countdown)
+
+
+def _reap_stale_running_items_for_run(
+    session: Session,
+    run_id: str,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Atomically fail stale ``running`` rows for one parent run."""
+    now = now or datetime.now(UTC)
+    stale_before = now - timedelta(seconds=STALE_RUNNING_AFTER_S)
+    touch_timestamp = func.coalesce(
+        AgateProcessedItem.started_at,
+        AgateProcessedItem.updated_at,
+        AgateProcessedItem.created_at,
+    )
+    result = session.execute(
+        update(AgateProcessedItem)
+        .where(
+            AgateProcessedItem.run_id == run_id,
+            AgateProcessedItem.status == "running",
+            touch_timestamp < stale_before,
+        )
+        .values(
+            status="failed",
+            error_message=_STALE_RUNNING_MESSAGE,
+            updated_at=now,
+        )
+        .execution_options(synchronize_session="fetch")
+    )
+    count = int(result.rowcount or 0)
+    for _ in range(count):
+        emit_worker_lost()
+        emit_item_terminal(
+            previous_status="running",
+            new_status="failed",
+            identity=worker_identity(),
+            started_at=None,
+            finished_at=now,
+            correlation={"run_id": run_id},
+        )
+    return count
+
+
+def _try_claim_processed_item(
+    session: Session,
+    item: AgateProcessedItem,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Atomically claim a pending item, or a stale running item via optimistic lock."""
+    if item.id is None:
+        return False
+    now = now or datetime.now(UTC)
+    pending_result = session.execute(
+        update(AgateProcessedItem)
+        .where(
+            AgateProcessedItem.id == item.id,
+            AgateProcessedItem.status == "pending",
+        )
+        .values(
+            status="running",
+            started_at=now,
+            updated_at=now,
+            error_message=None,
+        )
+    )
+    if int(pending_result.rowcount or 0) == 1:
+        session.refresh(item)
+        return True
+
+    session.refresh(item)
+    if item.status != "running" or not _is_stale_running_item(item, now=now):
+        return False
+
+    observed_started_at = item.started_at
+    stale_result = session.execute(
+        update(AgateProcessedItem)
+        .where(
+            AgateProcessedItem.id == item.id,
+            AgateProcessedItem.status == "running",
+            AgateProcessedItem.started_at == observed_started_at,
+        )
+        .values(
+            started_at=now,
+            updated_at=now,
+            error_message=None,
+        )
+    )
+    if int(stale_result.rowcount or 0) != 1:
+        session.refresh(item)
+        return False
+    logger.warning(
+        "Reclaiming stale running processed_item id=%s run_id=%s",
+        item.id,
+        item.run_id,
+    )
+    session.refresh(item)
+    return True
+
+
+def _node_wall_clock_hooks(
+    *,
+    before_node_check: Callable[[], None] | None = None,
+) -> tuple[
+    Callable[[str, str], None],
+    Callable[[str, str, float], None],
+    dict[str, float],
+]:
+    """Return before/after hooks and a mutable timing map for execute_graph."""
+    timings: dict[str, float] = {}
+
+    def before(node_id: str, node_type: str) -> None:
+        if before_node_check is not None:
+            before_node_check()
+        set_llm_tracking_current_node(node_id, node_type)
+
+    def after(node_id: str, node_type: str, elapsed_s: float) -> None:
+        timings[f"{node_type}:{node_id}"] = elapsed_s
+
+    return before, after, timings
+
+
+def _ensure_parent_run_running(engine: Engine, run_id: str) -> None:
+    """Stop graph work between nodes once the parent leaves ``running``."""
+    with Session(engine) as session:
+        status_and_error = session.exec(
+            select(AgateRun.status, AgateRun.error_message).where(AgateRun.id == run_id)
+        ).first()
+    if status_and_error is None:
+        raise RuntimeError("Parent run not found")
+    run_status, error_message = status_and_error
+    if run_status != "running":
+        raise RuntimeError(error_message or "Parent run is no longer active")
+
+
+def _ensure_processed_item_active(
+    engine: Engine,
+    *,
+    run_id: str,
+    item_id: int,
+    claimed_at: datetime,
+) -> None:
+    """Stop stale or cancelled item work before another graph node starts."""
+    with Session(engine) as session:
+        active_item_id = session.exec(
+            select(AgateProcessedItem.id)
+            .join(AgateRun, AgateRun.id == AgateProcessedItem.run_id)
+            .where(
+                AgateProcessedItem.id == item_id,
+                AgateProcessedItem.run_id == run_id,
+                AgateProcessedItem.status == "running",
+                AgateProcessedItem.started_at == claimed_at,
+                AgateRun.status == "running",
+            )
+            .limit(1)
+        ).first()
+    if active_item_id is None:
+        raise RuntimeError("Processed item claim is no longer active")
+
+
+def _log_node_wall_clock_summary(
+    *,
+    run_id: str,
+    processed_item_id: int | None,
+    timings: dict[str, float],
+    session: Session | None = None,
+) -> None:
+    if not timings:
+        return
+    total_s = sum(timings.values())
+    top = sorted(timings.items(), key=lambda item: item[1], reverse=True)[:8]
+    summary = ", ".join(f"{key}={secs:.1f}s" for key, secs in top)
+    logger.info(
+        "Node wall-clock run_id=%s processed_item_id=%s total_s=%.1f top=%s",
+        run_id,
+        processed_item_id,
+        total_s,
+        summary,
+    )
+    if session is None or processed_item_id is None:
+        return
+    session.exec(
+        delete(AgateNodeTiming).where(AgateNodeTiming.processed_item_id == int(processed_item_id))
+    )
+    for key, elapsed_s in timings.items():
+        node_type, _, node_id = key.partition(":")
+        session.add(
+            AgateNodeTiming(
+                run_id=run_id,
+                processed_item_id=int(processed_item_id),
+                node_id=node_id or key,
+                node_type=node_type or "unknown",
+                elapsed_s=float(elapsed_s),
+            )
+        )
+
+
+def _register_worker_process_hooks() -> None:
+    from celery.signals import (
+        task_failure,
+        worker_init,
+        worker_process_init,
+        worker_process_shutdown,
+    )
+
+    from worker.startup import prepare_worker_parent_for_fork, warm_worker_process
+
+    # weak=False is required: Celery signals hold receivers via weakref by default, and these
+    # closures have no other strong reference, so they would be garbage-collected immediately.
+
+    @worker_init.connect(weak=False)
+    def _freeze_parent_heap_before_fork(**_kwargs: Any) -> None:
+        prepare_worker_parent_for_fork()
+
+    @worker_process_init.connect(weak=False)
+    def _warm_celery_child_process(**_kwargs: Any) -> None:
+        warm_worker_process()
+
+    @worker_process_shutdown.connect(weak=False)
+    def _release_claim_on_child_shutdown(**_kwargs: Any) -> None:
+        item_id = _current_processed_item_id.get()
+        if item_id is None:
+            return
+        try:
+            engine = get_engine()
+            with Session(engine) as session:
+                if release_running_claim(session, int(item_id)):
+                    session.commit()
+                    logger.warning(
+                        "Released running processed_item id=%s to pending on worker child shutdown",
+                        item_id,
+                    )
+        except Exception:
+            logger.exception(
+                "Failed to release processed_item claim on worker shutdown item_id=%s",
+                item_id,
+            )
+
+    @task_failure.connect(weak=False)
+    def _release_claim_on_task_failure(
+        sender: object | None = None,
+        args: tuple[Any, ...] | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        if getattr(sender, "name", None) != "worker.tasks.execute_processed_item":
+            return
+        if not args:
+            return
+        try:
+            item_id = int(args[0])
+        except (TypeError, ValueError):
+            return
+        try:
+            engine = get_engine()
+            with Session(engine) as session:
+                if release_running_claim(session, item_id):
+                    session.commit()
+                    logger.warning(
+                        "Released running processed_item id=%s to pending after task failure",
+                        item_id,
+                    )
+        except Exception:
+            logger.exception(
+                "Failed to release processed_item claim after task failure item_id=%s",
+                item_id,
+            )
+
+
+_register_worker_process_hooks()
+
+
+def _project_system_prompt_from_settings(settings_json: str | None) -> str | None:
+    if not settings_json:
+        return None
+    try:
+        data = json.loads(settings_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("system_prompt")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _load_project_system_prompt(session: Session, project_id: int) -> str | None:
+    project = session.get(BackfieldProject, int(project_id))
+    if project is None:
+        return None
+    return _project_system_prompt_from_settings(project.settings_json)
+
+
+def _load_project_organization_id(session: Session, project_id: int) -> int:
+    project = session.get(BackfieldProject, int(project_id))
+    if project is None:
+        raise ValueError(f"Project {project_id} not found")
+    return int(project.organization_id)
+
+
+def claim_pending_run(session: Session, run_id: str) -> AgateRun | None:
+    """Move a run from pending to running; None when it was not pending (e.g. a redelivery)."""
+    claim_result = session.execute(
+        update(AgateRun)
+        .where(
+            AgateRun.id == run_id,
+            AgateRun.status == "pending",
+        )
+        .values(status="running", updated_at=datetime.now(UTC))
+    )
+    session.commit()
+    if int(claim_result.rowcount or 0) != 1:
+        return None
+    run = session.get(AgateRun, run_id)
+    if run is None or run.status != "running":
+        return None
+    return run
+
+
+def commit_run_terminal(session: Session, run: AgateRun, *, previous_status: str) -> None:
+    """Commit a run's terminal status, then emit its lifecycle metric and webhook event."""
+    run_id = str(run.id)
+    new_status = run.status
+    run.updated_at = datetime.now(UTC)
+    session.add(run)
+    record_run_terminal_event(session, run)
+    session.commit()
+    emit_run_terminal(
+        previous_status=previous_status,
+        new_status=new_status,
+        identity=worker_identity(),
+        correlation={"run_id": run_id},
+    )
+    kick_webhook_dispatch(session)
+
+
+def fail_run(session: Session, run: AgateRun, error_message: str) -> None:
+    previous_status = run.status
+    run.status = "failed"
+    run.error_message = error_message
+    commit_run_terminal(session, run, previous_status=previous_status)
+
+
+@dataclass(frozen=True)
+class _GraphExecutionSetup:
+    """Everything loaded from the database before a graph executes outside a session."""
+
+    spec: GraphSpec
+    llm_api_key_overlay: dict[str, str]
+    project_id: int
+    organization_id: int
+    graph_id: str
+    project_system_prompt: str | None
+
+
+def _load_graph_execution_setup(
+    session: Session,
+    *,
+    run: AgateRun,
+    graph: AgateGraph,
+    override_spec_json: str | None,
+) -> _GraphExecutionSetup:
+    spec = GraphSpec.model_validate_json(
+        resolve_run_graph_spec_json(
+            run_result_json=run.result_json,
+            graph_spec_json=graph.spec_json,
+            override_spec_json=override_spec_json,
+        )
+    )
+    project_id = int(graph.project_id)
+    return _GraphExecutionSetup(
+        spec=spec,
+        llm_api_key_overlay=merge_project_and_org_llm_api_keys(session, project_id),
+        project_id=project_id,
+        organization_id=_load_project_organization_id(session, project_id),
+        graph_id=str(graph.id),
+        project_system_prompt=_load_project_system_prompt(session, project_id),
+    )
+
+
+def _base_node_runners() -> dict[str, Any]:
+    node_runners = dict(NODE_RUNNERS)
+    node_runners["DBOutput"] = run_db_output
+    return node_runners
+
+
+@contextmanager
+def _graph_execution_context(
+    setup: _GraphExecutionSetup,
+    *,
+    run_id: str,
+    replace_article_geography: bool,
+    processed_item_id: int | None = None,
+) -> Iterator[None]:
+    """Attach AI call tracking, project API keys, and run context for one graph execution."""
+    track_tok = attach_llm_tracking_context(
+        LlmAttemptTrackingContext(
+            project_id=setup.project_id,
+            run_id=run_id,
+            processed_item_id=processed_item_id,
+            organization_id=setup.organization_id,
+        )
+    )
+    try:
+        with (
+            env_overlay(setup.llm_api_key_overlay),
+            run_execution_context(
+                project_id=setup.project_id,
+                organization_id=setup.organization_id,
+                graph_id=setup.graph_id,
+                run_id=run_id,
+                replace_article_geography=replace_article_geography,
+                processed_item_id=processed_item_id,
+                project_system_prompt=setup.project_system_prompt,
+            ),
+        ):
+            yield
+    finally:
+        reset_llm_tracking_context(track_tok)
+
+
+def _terminalize_ingestion_ledger_for_item(
+    session: Session,
+    *,
+    item_id: int,
+    status: str,
+    error_message: str | None,
+    now: datetime,
+) -> None:
+    item = session.get(AgateProcessedItem, item_id)
+    if item is None or not item.ingestion_ledger_id:
+        return
+    ledger_id = str(item.ingestion_ledger_id)
+    claim_token = load_claim_token(session, ledger_id=ledger_id)
+    if not claim_token:
+        return
+    if status == "succeeded":
+        mark_ledger_succeeded(
+            session,
+            ledger_id=ledger_id,
+            claim_token=claim_token,
+            processed_item_id=item_id,
+            now=now,
+        )
+    elif status == "needs_attention":
+        mark_ledger_needs_attention(
+            session,
+            ledger_id=ledger_id,
+            claim_token=claim_token,
+            processed_item_id=item_id,
+            now=now,
+        )
+    else:
+        mark_ledger_failed(
+            session,
+            ledger_id=ledger_id,
+            claim_token=claim_token,
+            processed_item_id=item_id,
+            error_message=error_message,
+            now=now,
+        )
+
+
+def run_has_unfinished_items(session: Session, run_id: str) -> bool:
+    blocker_id = session.exec(
+        select(AgateProcessedItem.id)
+        .where(
+            AgateProcessedItem.run_id == run_id,
+            col(AgateProcessedItem.status).in_(("pending", "running")),
+        )
+        .limit(1)
+    ).first()
+    return blocker_id is not None
+
+
+def _update_processed_item_outcome_if_active(
+    session: Session,
+    *,
+    item_id: int,
+    run_id: str,
+    claimed_at: datetime,
+    status: str,
+    result_json: str | None,
+    substrate_article_id: int | None,
+    error_message: str | None,
+    now: datetime,
+) -> bool:
+    """Store a terminal item outcome only while both parent and item remain active."""
+    # FOR NO KEY UPDATE (key_share=True), not FOR UPDATE: item persists insert rows with a run_id
+    # foreign key and hold a KEY SHARE lock on this run row until they commit. A plain FOR UPDATE
+    # queues every item completion behind those long persists (and pins PgBouncer connections).
+    parent_status = session.exec(
+        select(AgateRun.status).where(AgateRun.id == run_id).with_for_update(key_share=True)
+    ).first()
+    if parent_status != "running":
+        return False
+    result = session.execute(
+        update(AgateProcessedItem)
+        .where(
+            AgateProcessedItem.id == item_id,
+            AgateProcessedItem.run_id == run_id,
+            AgateProcessedItem.status == "running",
+            AgateProcessedItem.started_at == claimed_at,
+        )
+        .values(
+            status=status,
+            result_json=result_json,
+            substrate_article_id=substrate_article_id,
+            error_message=error_message,
+            updated_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return int(result.rowcount or 0) == 1
+
+
+def _s3_batch_intake_in_progress(result_json: str | None) -> bool:
+    """True while chunked intake is still adding items (``s3_batch.intake_complete`` is false)."""
+    batch = parse_run_result_payload(result_json).get("s3_batch")
+    return isinstance(batch, dict) and batch.get("intake_complete") is False
+
+
+def _s3_intake_in_progress(session: Session, run_id: str) -> bool:
+    result_json = session.exec(select(AgateRun.result_json).where(AgateRun.id == run_id)).first()
+    return _s3_batch_intake_in_progress(result_json)
+
+
+def finalize_s3_parent_run_in_session(session: Session, run_id: str) -> None:
+    if parent_run_status(session, run_id) != "running":
+        clear_batch_pending_ids(run_id)
+        return
+
+    reaped = _reap_stale_running_items_for_run(session, run_id)
+    if reaped:
+        # Keep stale recovery durable and release item locks before taking the parent lock.
+        session.commit()
+        # 1:1 replace for each reaped slot (same as a normal completion dispatch).
+        for _ in range(reaped):
+            dispatch_next_batch_item(run_id)
+
+    if run_has_unfinished_items(session, run_id):
+        # Stranded recovery only (running == 0); normal refill is dispatch-on-complete.
+        replenish_batch_window(session, run_id)
+        return
+
+    if _s3_intake_in_progress(session, run_id):
+        # More items are still being loaded; setup finalizes once intake is complete.
+        return
+
+    run = session.exec(
+        select(AgateRun)
+        .where(AgateRun.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+    if run is None or run.status != "running":
+        clear_batch_pending_ids(run_id)
+        return
+    if run_has_unfinished_items(session, run_id):
+        replenish_batch_window(session, run_id)
+        return
+    if _s3_batch_intake_in_progress(run.result_json):
+        return
+
+    items = list(
+        session.exec(
+            select(
+                AgateProcessedItem.id,
+                AgateProcessedItem.source_file,
+                AgateProcessedItem.status,
+                AgateProcessedItem.error_message,
+            )
+            .where(AgateProcessedItem.run_id == run_id)
+            .order_by(AgateProcessedItem.id)
+        ).all()
+    )
+    item_summary = [
+        {
+            "id": item_id,
+            "source_file": source_file,
+            "status": status,
+            "error_message": error_message,
+        }
+        for item_id, source_file, status, error_message in items
+    ]
+    failed_count = sum(1 for _, _, status, _ in items if status == "failed")
+    attention_count = sum(1 for _, _, status, _ in items if status == "needs_attention")
+    run.result_json = merge_run_result_payload(run.result_json, items=item_summary)
+    previous_status = run.status
+    if failed_count:
+        run.status = "failed"
+        run.error_message = f"{failed_count} of {len(items)} file task(s) failed."
+    elif attention_count:
+        run.status = "needs_attention"
+        run.error_message = None
+    else:
+        run.status = "succeeded"
+        run.error_message = None
+    commit_run_terminal(session, run, previous_status=previous_status)
+    clear_batch_pending_ids(run_id)
+
+
+@celery_app.task(name="worker.tasks.execute_agate_run")
+def execute_agate_run(
+    run_id: str,
+    spec_json: str | None = None,
+    continue_past_processing_guard: bool = False,
+) -> None:
+    engine = get_engine()
+    with Session(engine) as session:
+        run = session.get(AgateRun, run_id)
+        if not run:
+            return
+        graph = session.get(AgateGraph, run.graph_id)
+        if not graph:
+            fail_run(session, run, "Graph not found")
+            return
+
+        if claim_pending_run(session, run_id) is None:
+            return
+
+    setup: _GraphExecutionSetup
+    replace_geography: bool
+
+    outputs: dict[str, Any] | None = None
+    attention_outputs: dict[str, Any] | None = None
+    node_timings: dict[str, float] = {}
+    run_error: str | None = None
+    try:
+        with Session(engine) as session:
+            run = session.get(AgateRun, run_id)
+            if not run or run.status != "running":
+                return
+            graph = session.get(AgateGraph, run.graph_id)
+            if not graph:
+                raise ValueError("Graph not found")
+            setup = _load_graph_execution_setup(
+                session, run=run, graph=graph, override_spec_json=spec_json
+            )
+            replace_geography = bool(run.replace_article_geography_on_persist)
+
+        with _graph_execution_context(
+            setup, run_id=run_id, replace_article_geography=replace_geography
+        ):
+            before_node, after_node, node_timings = _node_wall_clock_hooks(
+                before_node_check=lambda: _ensure_parent_run_running(engine, run_id)
+            )
+            outputs = execute_graph(
+                setup.spec,
+                node_runners=_base_node_runners(),
+                before_each_node=before_node,
+                after_each_node=after_node,
+                continue_past_processing_guard=continue_past_processing_guard,
+            )
+            _log_node_wall_clock_summary(
+                run_id=run_id,
+                processed_item_id=None,
+                timings=node_timings,
+            )
+    except NeedsAttention as attention:
+        attention_outputs = attention.outputs
+    except Exception as e:
+        run_error = str(e)
+
+    with Session(engine) as session:
+        run = session.get(AgateRun, run_id)
+        if not run or run.status != "running":
+            return
+        previous_status = run.status
+        try:
+            if run_error is not None:
+                if run.error_message == _RUN_CANCELLED_MESSAGE:
+                    return
+                run.status = "failed"
+                run.error_message = run_error
+                run.result_json = None
+            else:
+                if replace_geography and not _graph_has_db_output(setup.spec):
+                    clear_replace_article_geography_flags(session, run_id=run_id)
+                if attention_outputs is not None:
+                    run.status = "needs_attention"
+                    run.result_json = json.dumps(attention_outputs)
+                else:
+                    run.status = "succeeded"
+                    run.result_json = json.dumps(outputs)
+                run.error_message = None
+        except Exception as e:
+            run.status = "failed"
+            run.error_message = str(e)
+            run.result_json = None
+        commit_run_terminal(session, run, previous_status=previous_status)
+
+
+@celery_app.task(name="worker.tasks.execute_json_input_batch_setup")
+def execute_json_input_batch_setup(run_id: str) -> None:
+    """Create processed items from multi-file JSONInput ``documents`` and chord execution."""
+    engine = get_engine()
+    with Session(engine) as session:
+        run = session.get(AgateRun, run_id)
+        if not run:
+            return
+        graph = session.get(AgateGraph, run.graph_id)
+        if not graph:
+            fail_run(session, run, "Graph not found")
+            return
+
+        run = claim_pending_run(session, run_id)
+        if run is None:
+            return
+
+        try:
+            spec_json = resolve_run_graph_spec_json(
+                run_result_json=run.result_json,
+                graph_spec_json=graph.spec_json,
+            )
+            spec = GraphSpec.model_validate_json(spec_json)
+            documents = json_input_batch_documents_from_spec(spec)
+
+            pending: list[tuple[int, int]] = []
+            for source_file, doc in documents:
+                row = AgateProcessedItem(
+                    run_id=run_id,
+                    source_file=source_file,
+                    input_json=json.dumps(doc),
+                    status="pending",
+                )
+                session.add(row)
+                session.flush()
+                if row.id is None:
+                    raise RuntimeError("Processed item id missing after save")
+                text_len = len(str(doc.get("text") or ""))
+                pending.append((int(row.id), text_len))
+
+            batch_meta = {
+                "total_documents": len(documents),
+                "valid_executed": len(pending),
+            }
+            run = session.exec(
+                select(AgateRun)
+                .where(AgateRun.id == run_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).first()
+            if run is None or run.status != "running":
+                session.rollback()
+                return
+            run.result_json = merge_run_result_payload(
+                run.result_json,
+                json_input_batch=batch_meta,
+                graph_spec_json=spec_json,
+            )
+            run.updated_at = datetime.now(UTC)
+            session.add(run)
+            session.commit()
+
+            if not pending:
+                run = session.exec(
+                    select(AgateRun)
+                    .where(AgateRun.id == run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).first()
+                if run is None or run.status != "running":
+                    session.rollback()
+                    return
+                fail_run(
+                    session,
+                    run,
+                    "No valid JSON documents with a non-empty article body to process.",
+                )
+                return
+
+            logger.info(
+                "execute_json_input_batch_setup: queueing chord of %d "
+                "execute_processed_item task(s) for run %s",
+                len(pending),
+                run_id,
+            )
+            ordered_ids = order_batch_item_ids_by_text_length(pending)
+            queue_execute_processed_item_chord(run_id, ordered_ids)
+        except Exception as e:
+            logger.exception("JSON Input batch setup failed for run %s", run_id)
+            # Unpooled Session: the enclosing `with Session(engine)` above is still
+            # held here, and the worker runs pool_size=1 / max_overflow=0, so asking
+            # the pool for a second connection blocks until it times out and this
+            # handler never marks the run failed. Same rule as
+            # _fail_stylebook_bundle_job below.
+            with null_pool_session() as session3:
+                run_fail = session3.exec(
+                    select(AgateRun)
+                    .where(AgateRun.id == run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                ).first()
+                if run_fail is None or run_fail.status != "running":
+                    session3.rollback()
+                    return
+                fail_run(session3, run_fail, str(e))
+
+
+@celery_app.task(name="worker.tasks.execute_run_replay_setup")
+def execute_run_replay_setup(source_run_id: str, new_run_id: str) -> None:
+    """Clone replayable processed items from a source run and re-queue them on a new run."""
+    engine = get_engine()
+    with Session(engine) as session:
+        source = session.get(AgateRun, source_run_id)
+        if source is None:
+            return
+        # Claim before cloning so a redelivered task cannot clone the source items twice.
+        new_run = claim_pending_run(session, new_run_id)
+        if new_run is None:
+            return
+
+        source_items = list(
+            session.exec(
+                select(AgateProcessedItem)
+                .where(AgateProcessedItem.run_id == source_run_id)
+                .order_by(AgateProcessedItem.id)
+            ).all()
+        )
+        replay_rows = [
+            row
+            for row in source_items
+            if row.input_json and (row.status or "").strip().lower() != "skipped"
+        ]
+        if not replay_rows:
+            fail_run(session, new_run, "No replayable items found on the source run.")
+            return
+
+        source_payload = parse_run_result_payload(source.result_json)
+        merge_updates: dict[str, Any] = {}
+        s3_batch = source_payload.get("s3_batch")
+        if isinstance(s3_batch, dict):
+            merge_updates["s3_batch"] = s3_batch
+        existing_pin = parse_run_result_payload(new_run.result_json).get(GRAPH_SPEC_JSON_KEY)
+        if not (isinstance(existing_pin, str) and existing_pin.strip()):
+            snap = source_payload.get(GRAPH_SPEC_JSON_KEY)
+            if isinstance(snap, str) and snap.strip():
+                merge_updates[GRAPH_SPEC_JSON_KEY] = snap
+
+        new_run.updated_at = datetime.now(UTC)
+        new_run.result_json = merge_run_result_payload(new_run.result_json, **merge_updates)
+        session.add(new_run)
+
+        pending_ids: list[int] = []
+        for row in replay_rows:
+            clone = AgateProcessedItem(
+                run_id=new_run_id,
+                source_file=row.source_file,
+                input_json=row.input_json,
+                status="pending",
+            )
+            session.add(clone)
+            session.flush()
+            if clone.id is not None:
+                pending_ids.append(int(clone.id))
+
+        session.commit()
+
+        if not pending_ids:
+            new_run_fail = session.get(AgateRun, new_run_id)
+            if new_run_fail is not None:
+                fail_run(session, new_run_fail, "Replay setup produced no processed items.")
+            return
+
+        logger.info(
+            "execute_run_replay_setup: queueing chord of %d execute_processed_item task(s) "
+            "for replay run %s (source %s)",
+            len(pending_ids),
+            new_run_id,
+            source_run_id,
+        )
+        queue_execute_processed_item_chord(new_run_id, pending_ids)
+
+
+@celery_app.task(
+    bind=True,
+    name="worker.tasks.execute_processed_item",
+    soft_time_limit=_TASK_SOFT_TIME_LIMIT,
+    time_limit=_TASK_HARD_TIME_LIMIT,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    max_retries=None,
+)
+def execute_processed_item(
+    self: Task,
+    item_id: int,
+    spec_json: str | None = None,
+    continue_past_processing_guard: bool = False,
+) -> None:
+    token = _current_processed_item_id.set(int(item_id))
+    try:
+        _execute_processed_item_impl(
+            self,
+            item_id,
+            spec_json=spec_json,
+            continue_past_processing_guard=continue_past_processing_guard,
+        )
+    finally:
+        _current_processed_item_id.reset(token)
+
+
+def _execute_processed_item_impl(
+    task: Task,
+    item_id: int,
+    spec_json: str | None = None,
+    continue_past_processing_guard: bool = False,
+) -> None:
+    engine = get_engine()
+    claimed_at: datetime
+    with Session(engine) as session:
+        item = session.get(AgateProcessedItem, item_id)
+        if not item:
+            return
+        reaped = _reap_stale_running_items_for_run(session, item.run_id)
+        running_count = int(
+            session.scalar(
+                select(func.count())
+                .select_from(AgateProcessedItem)
+                .where(
+                    AgateProcessedItem.run_id == item.run_id,
+                    AgateProcessedItem.status == "running",
+                )
+            )
+            or 0
+        )
+        active_ids = active_execute_processed_item_ids(celery_app)
+        # Include this task so batch orphan reconcile does not release the row we
+        # are about to claim. Claim-miss orphan checks use ``active_ids`` alone.
+        reconcile_active_ids = active_ids | {int(item_id)}
+        released = 0
+        if should_reconcile_orphan_running_items(
+            running_count,
+            run_id=item.run_id,
+            active_count=len(reconcile_active_ids),
+        ):
+            released = release_orphan_running_items_for_run(
+                session,
+                item.run_id,
+                active_item_ids=reconcile_active_ids,
+            )
+        if reaped or released:
+            logger.info(
+                "Reconciled running processed_item rows for run_id=%s "
+                "(stale_reaped=%d orphan_released=%d)",
+                item.run_id,
+                reaped,
+                released,
+            )
+            session.commit()
+        claimed = _try_claim_processed_item(session, item)
+        if not claimed and item.status == "running":
+            # SIGKILL/OOM can leave a running claim with no live worker. Prefer
+            # releasing an orphan and reclaiming; otherwise delay instead of
+            # Reject(requeue=True), which storms Redis/CPU with immediate redeliveries.
+            if is_orphan_running_item(item, active_item_ids=active_ids):
+                if release_running_claim(
+                    session,
+                    int(item.id),
+                    observed_started_at=item.started_at,
+                ):
+                    session.refresh(item)
+                    claimed = _try_claim_processed_item(session, item)
+            if not claimed:
+                session.commit()
+                _retry_after_claim_collision(task, item_id)
+        if not claimed:
+            return
+        if item.started_at is None:
+            session.rollback()
+            return
+        claimed_at = item.started_at
+        session.commit()
+
+    setup: _GraphExecutionSetup
+    run_id_str: str
+    node_runners: dict[str, Any]
+    replace_geography: bool
+    iid: int | None
+    has_db_output: bool
+
+    try:
+        with Session(engine) as session:
+            item = session.get(AgateProcessedItem, item_id)
+            if not item:
+                return
+            if item.status != "running":
+                return
+            run = session.get(AgateRun, item.run_id)
+            if not run:
+                item.status = "failed"
+                item.error_message = "Parent run not found"
+                item.updated_at = datetime.now(UTC)
+                session.add(item)
+                session.commit()
+                return
+            if run.status != "running":
+                return
+            graph = session.get(AgateGraph, run.graph_id)
+            if not graph:
+                item.status = "failed"
+                item.error_message = "Graph not found"
+                item.updated_at = datetime.now(UTC)
+                session.add(item)
+                session.commit()
+                return
+            setup = _load_graph_execution_setup(
+                session, run=run, graph=graph, override_spec_json=spec_json
+            )
+
+            batch_meta: dict[str, Any] = {}
+            if run.result_json:
+                try:
+                    wrap = json.loads(run.result_json)
+                    batch_meta = wrap.get("s3_batch") or {}
+                except json.JSONDecodeError:
+                    batch_meta = {}
+
+            input_json = item.input_json or "{}"
+            source_file = item.source_file
+            doc = json.loads(input_json)
+            if not isinstance(doc, dict):
+                raise ValueError("Processed item input_json must be a JSON object.")
+
+            node_runners = _base_node_runners()
+            ingress_types = {node.type for node in setup.spec.nodes}
+            if "S3Input" in ingress_types:
+
+                def s3_input_shim(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+                    del params, inputs
+                    base = json_input_output_from_dict(doc)
+                    total = int(batch_meta.get("total_json_objects", 1))
+                    sk = int(batch_meta.get("skipped_invalid", 0)) + int(
+                        batch_meta.get("skipped_cap", 0)
+                    )
+                    out = dict(base)
+                    out["total_files"] = total
+                    out["processed_files"] = 1
+                    out["skipped_files"] = sk
+                    out["source_file"] = source_file
+                    out["runs_created"] = []
+                    return out
+
+                node_runners["S3Input"] = s3_input_shim
+            if "TextInput" in ingress_types:
+
+                def text_input_shim(
+                    params: dict[str, Any], inputs: dict[str, Any]
+                ) -> dict[str, Any]:
+                    del params, inputs
+                    text = doc.get("text") or ""
+                    if not str(text).strip():
+                        raise ValueError(
+                            "TextInput requires non-empty text. "
+                            "Please add text to the TextInput node before running the flow."
+                        )
+                    return {"text": str(text)}
+
+                node_runners["TextInput"] = text_input_shim
+            if "JSONInput" in ingress_types:
+
+                def json_input_shim(
+                    params: dict[str, Any], inputs: dict[str, Any]
+                ) -> dict[str, Any]:
+                    del params, inputs
+                    return json_input_output_from_dict(doc)
+
+                node_runners["JSONInput"] = json_input_shim
+
+            replace_geography = bool(
+                item.replace_article_geography_on_persist
+                or run.replace_article_geography_on_persist
+            )
+            run_id_str = str(run.id)
+            iid = int(item.id) if item.id is not None else None
+            has_db_output = _graph_has_db_output(setup.spec)
+            bind_log_context(run_id=run_id_str, item_id=str(iid) if iid is not None else None)
+            session.commit()
+    except Exception as e:
+        with Session(engine) as session:
+            item_run_id = session.exec(
+                select(AgateProcessedItem.run_id).where(AgateProcessedItem.id == item_id)
+            ).first()
+            finished_at = datetime.now(UTC)
+            if item_run_id and _update_processed_item_outcome_if_active(
+                session,
+                item_id=int(item_id),
+                run_id=item_run_id,
+                claimed_at=claimed_at,
+                status="failed",
+                result_json=None,
+                substrate_article_id=None,
+                error_message=str(e),
+                now=finished_at,
+            ):
+                _terminalize_ingestion_ledger_for_item(
+                    session,
+                    item_id=int(item_id),
+                    status="failed",
+                    error_message=str(e),
+                    now=finished_at,
+                )
+                session.commit()
+                emit_item_terminal(
+                    previous_status="running",
+                    new_status="failed",
+                    identity=worker_identity(),
+                    started_at=claimed_at,
+                    finished_at=finished_at,
+                    correlation={"run_id": str(item_run_id), "item_id": str(item_id)},
+                )
+                dispatch_next_batch_item(str(item_run_id))
+                finalize_s3_parent_run_in_session(session, item_run_id)
+            else:
+                session.rollback()
+        return
+
+    outputs: dict[str, Any] | None = None
+    attention_outputs: dict[str, Any] | None = None
+    node_timings: dict[str, float] = {}
+    item_error: str | None = None
+
+    try:
+        with _graph_execution_context(
+            setup,
+            run_id=run_id_str,
+            replace_article_geography=replace_geography,
+            processed_item_id=iid,
+        ):
+            before_node, after_node, node_timings = _node_wall_clock_hooks(
+                before_node_check=lambda: _ensure_processed_item_active(
+                    engine,
+                    run_id=run_id_str,
+                    item_id=int(item_id),
+                    claimed_at=claimed_at,
+                )
+            )
+            outputs = execute_graph(
+                setup.spec,
+                node_runners=node_runners,
+                before_each_node=before_node,
+                after_each_node=after_node,
+                continue_past_processing_guard=continue_past_processing_guard,
+            )
+    except NeedsAttention as attention:
+        attention_outputs = attention.outputs
+    except Exception as e:
+        item_error = str(e)
+
+    if item_error is not None:
+        completed_status = "failed"
+        completed_result_json = None
+        completed_article_id = None
+    elif attention_outputs is not None:
+        completed_status = "needs_attention"
+        completed_result_json = json.dumps(attention_outputs)
+        completed_article_id = None
+    else:
+        completed_status = "succeeded"
+        completed_result_json = json.dumps(outputs) if outputs is not None else None
+        completed_article_id = (
+            resolve_substrate_article_id_for_processed_item(outputs=outputs)
+            if outputs is not None
+            else None
+        )
+    with Session(engine) as session:
+        finished_at = datetime.now(UTC)
+        if not _update_processed_item_outcome_if_active(
+            session,
+            item_id=int(item_id),
+            run_id=run_id_str,
+            claimed_at=claimed_at,
+            status=completed_status,
+            result_json=completed_result_json,
+            substrate_article_id=completed_article_id,
+            error_message=item_error,
+            now=finished_at,
+        ):
+            session.rollback()
+            return
+        _terminalize_ingestion_ledger_for_item(
+            session,
+            item_id=int(item_id),
+            status=completed_status,
+            error_message=item_error,
+            now=finished_at,
+        )
+        _log_node_wall_clock_summary(
+            run_id=run_id_str,
+            processed_item_id=iid,
+            timings=node_timings,
+            session=session,
+        )
+        if replace_geography and not has_db_output and run_id_str:
+            clear_replace_article_geography_flags(
+                session,
+                run_id=run_id_str,
+                processed_item_id=iid,
+            )
+        session.commit()
+        emit_item_terminal(
+            previous_status="running",
+            new_status=completed_status,
+            identity=worker_identity(),
+            started_at=claimed_at,
+            finished_at=finished_at,
+            correlation={"run_id": run_id_str, "item_id": str(item_id)},
+        )
+        dispatch_next_batch_item(run_id_str)
+        finalize_s3_parent_run_in_session(session, run_id_str)

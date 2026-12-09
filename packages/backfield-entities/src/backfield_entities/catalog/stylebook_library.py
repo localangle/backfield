@@ -29,7 +29,7 @@ from backfield_db import (
     SubstrateOrganization,
     SubstratePerson,
 )
-from sqlalchemy import delete, or_, update
+from sqlalchemy import delete, or_, true, update
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
@@ -131,7 +131,7 @@ def _org_default_stylebook_id(session: Session, organization_id: int) -> int | N
     row = session.exec(
         select(Stylebook.id).where(
             Stylebook.organization_id == organization_id,
-            Stylebook.is_default == True,  # noqa: E712
+            Stylebook.is_default == true(),
         )
     ).first()
     if row is None:

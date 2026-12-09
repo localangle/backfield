@@ -288,7 +288,9 @@ def mention_needles(
     return deduped
 
 
-def _mention_records_for_spans(article_text: str, spans: list[tuple[int, int]]) -> list[dict[str, str]]:
+def _mention_records_for_spans(
+    article_text: str, spans: list[tuple[int, int]]
+) -> list[dict[str, str]]:
     mentions: list[dict[str, str]] = []
     seen_sentences: set[str] = set()
     for start, end in spans:

@@ -35,7 +35,7 @@ from backfield_entities.entities.linking.shortlist import substrate_match_shortl
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import exists
+from sqlalchemy import exists, false, true
 from sqlmodel import Session, col, func, select
 
 from stylebook_api.catalog_scope import StylebookSlugQuery
@@ -120,8 +120,8 @@ def open_candidate_filters(
         filters.append(
             exists().where(
                 SubstrateLocationMention.location_id == SubstrateLocation.id,
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-                SubstrateLocationMention.needs_review == True,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
+                SubstrateLocationMention.needs_review == true(),
             )
         )
     return filters
@@ -466,7 +466,7 @@ def _first_occurrence_text_by_mention_id(
         select(SubstrateLocationMentionOccurrence)
         .where(
             col(SubstrateLocationMentionOccurrence.location_mention_id).in_(mention_ids),
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateLocationMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstrateLocationMentionOccurrence.location_mention_id),
@@ -517,9 +517,9 @@ def candidate_context(
             .join(SubstrateArticle, SubstrateArticle.id == SubstrateLocationMention.article_id)
             .where(
                 SubstrateLocationMention.location_id == int(substrate_location_id),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
                 SubstrateArticle.project_id == int(proj.id),
-                SubstrateArticle.deleted == False,  # noqa: E712
+                SubstrateArticle.deleted == false(),
             )
             .order_by(col(SubstrateLocationMention.updated_at).desc())
             .limit(limit)

@@ -76,25 +76,6 @@ def evidence_out_list_from_rows(
     ]
 
 
-def evidence_out_list(
-    session: Session,
-    *,
-    connection_id: int,
-) -> list[ConnectionEvidenceOut]:
-    return evidence_out_list_from_rows(
-        list_connection_evidence(session, connection_id=connection_id)
-    )
-
-
-def best_connection_evidence(
-    session: Session,
-    *,
-    connection_id: int,
-) -> StylebookConnectionEvidence | None:
-    rows = list_connection_evidence(session, connection_id=connection_id)
-    return rows[0] if rows else None
-
-
 def derived_connection_description_from_rows(
     rows: list[StylebookConnectionEvidence],
 ) -> str | None:

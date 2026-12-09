@@ -1,4 +1,4 @@
-"""Tracked LiteLLM completion path for Agate worker runs (invoked from ``agate_utils.llm``)."""
+"""Tracked LiteLLM completion path behind ``agate_utils.llm.call_llm``."""
 
 from __future__ import annotations
 
@@ -8,8 +8,13 @@ from decimal import Decimal
 
 from backfield_ai.catalog_runtime import resolve_llm_auth_for_model_config
 from backfield_ai.completion import LiteLLMCompletionRejectedError, completion_text_sync
-from backfield_ai.constants import COST_ESTIMATE_SOURCE_NO_RESPONSE, DEFAULT_AI_CURRENCY
+from backfield_ai.constants import (
+    COST_ESTIMATE_SOURCE_NO_RESPONSE,
+    DEFAULT_AI_CURRENCY,
+    DEFAULT_LLM_MODEL,
+)
 from backfield_ai.json_clean import clean_json_response_text
+from backfield_ai.system_messages import merge_system_messages
 from backfield_ai.tracking_context import current_llm_tracking_context, persist_llm_attempt
 
 logger = logging.getLogger(__name__)
@@ -79,13 +84,14 @@ def call_llm_tracked_sync(
 
     mc_norm = (model_config_id or "").strip() or None
 
-    raw_model = model or os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+    raw_model = model or os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
     lm_model = _legacy_to_litellm_model(raw_model.strip())
 
     track_ctx = current_llm_tracking_context()
     catalog_api_key: str | None = None
     catalog_api_base: str | None = None
-    if track_ctx and mc_norm:
+    # Catalog pins are per project; Stylebook review runs resolve their model and keys upstream.
+    if track_ctx and track_ctx.project_id is not None and mc_norm:
         from backfield_db.session import get_engine
         from sqlmodel import Session
 
@@ -97,12 +103,8 @@ def call_llm_tracked_sync(
                 fallback_litellm_model=lm_model,
             )
 
-    from agate_utils.llm import merge_system_messages, resolve_project_system_prompt
-
     system_message = merge_system_messages(
-        system_message,
-        resolve_project_system_prompt(project_system_prompt),
-        force_json=force_json,
+        system_message, project_system_prompt, force_json=force_json
     )
 
     messages: list[dict[str, str]] = [
@@ -129,14 +131,6 @@ def call_llm_tracked_sync(
             "Azure OpenAI needs a resource endpoint URL in organization AI integrations."
         )
 
-    from backfield_ai.completion import _litellm_completion_temperature
-
-    temp_arg = _litellm_completion_temperature(
-        lm_model,
-        float(temperature),
-        reasoning_effort=reasoning_effort,
-    )
-
     sys_chars = len(system_message or "")
     prompt_chars = len(prompt)
 
@@ -162,7 +156,7 @@ def call_llm_tracked_sync(
                 api_key=api_key,
                 api_base=api_base,
                 max_tokens=max_tokens,
-                temperature=temp_arg,
+                temperature=float(temperature),
                 timeout=float(timeout),
                 force_json_response=bool(force_json),
                 allow_max_tokens_bump=allow_max_tokens_bump,

@@ -142,7 +142,7 @@ def test_sync_semantic_documents_after_db_output_retries_stale_data(monkeypatch)
         summaries=(SemanticSyncSummary(entity_type="location", created=1, pending=1),)
     )
 
-    def _fake_sync(session, *, project_id, article_id, entity_types):  # noqa: ARG001
+    def _fake_sync(session, *, project_id, article_id, entity_types):
         attempts["n"] += 1
         if attempts["n"] == 1:
             raise StaleDataError(
@@ -179,7 +179,7 @@ def test_sync_semantic_documents_after_db_output_raises_after_stale_retries(
     from backfield_entities.ingest.semantic_indexing import db_output as sem_db
     from sqlalchemy.orm.exc import StaleDataError
 
-    def _always_stale(session, **_kwargs):  # noqa: ARG001
+    def _always_stale(session, **_kwargs):
         raise StaleDataError("expected to update 4 row(s); 3 were matched.")
 
     nested = MagicMock()

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from backfield_db import AgateProcessedItem, BackfieldProject, SubstrateArticle
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 
@@ -151,7 +152,7 @@ def backfill_article_timestamps(
     """
     report = ArticleTimestampBackfillReport()
     stmt = select(SubstrateArticle).where(
-        col(SubstrateArticle.deleted) == False,  # noqa: E712
+        col(SubstrateArticle.deleted) == false(),
         (
             col(SubstrateArticle.published).is_(None)
             | col(SubstrateArticle.updated).is_(None)

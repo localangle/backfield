@@ -597,7 +597,7 @@ def test_change_password_enforces_bcrypt_multibyte_limit(client: TestClient) -> 
 
 def test_change_password_clears_temporary_password_flag(client: TestClient) -> None:
     seed_first_admin(client, "temporary@example.com", "temporary-secret-19")
-    engine = getattr(client, "test_engine")
+    engine = client.test_engine
     with Session(engine) as session:
         user = session.exec(
             select(BackfieldUser).where(
@@ -669,7 +669,7 @@ def test_flagged_user_with_multiple_memberships_selects_before_password_change(
         client,
         "flagged-multi@example.com",
     )
-    engine = getattr(client, "test_engine")
+    engine = client.test_engine
     with Session(engine) as session:
         user = session.exec(
             select(BackfieldUser).where(

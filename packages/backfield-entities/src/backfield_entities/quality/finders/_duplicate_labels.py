@@ -9,9 +9,6 @@ from typing import Literal, TypeVar
 from sqlalchemy import text
 from sqlmodel import Session, SQLModel, col, select
 
-from backfield_entities.quality.dismissals import filter_dismissed_pairs, load_dismissed_keys
-from backfield_entities.quality.finders._clustering import cluster_ids_from_pairs
-
 DEFAULT_FULL_SIMILARITY_THRESHOLD: float = 0.72
 _MIN_LABEL_LEN: int = 4
 _MIN_BLOCK_LEN: int = 3
@@ -63,13 +60,6 @@ def dedupe_pairs(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return out
 
 
-def star_edges(members: list[str]) -> list[tuple[str, str]]:
-    if len(members) < 2:
-        return []
-    root = members[0]
-    return [(root, member) for member in members[1:]]
-
-
 def cluster_display_label(
     labels: list[str],
     *,
@@ -81,10 +71,6 @@ def cluster_display_label(
     if len(normalized) == 1:
         return labels[0]
     return similar_fallback
-
-
-def _all_member_ids(clusters: list[list[str]]) -> list[str]:
-    return sorted({member_id for cluster in clusters for member_id in cluster})
 
 
 def load_canonical_labels(
@@ -123,49 +109,6 @@ def sort_duplicate_label_clusters(
         return (0 if is_exact else 1, -len(member_ids), primary_label, member_ids[0])
 
     return sorted(clusters, key=sort_key)
-
-
-def filter_duplicate_label_clusters_by_query(
-    clusters: list[list[str]],
-    labels_by_id: dict[str, str],
-    query: str | None,
-) -> list[list[str]]:
-    needle = normalize_label(query or "")
-    if not needle:
-        return clusters
-    filtered: list[list[str]] = []
-    for member_ids in clusters:
-        if any(
-            needle in normalize_label(labels_by_id.get(member_id, ""))
-            for member_id in member_ids
-        ):
-            filtered.append(member_ids)
-    return filtered
-
-
-def _prepare_duplicate_label_clusters(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-    check_id: str,
-    full_threshold: float,
-    near_block: NearDuplicateBlock,
-) -> tuple[list[list[str]], dict[str, str]]:
-    pairs = duplicate_label_pair_edges(
-        session,
-        model=model,
-        stylebook_id=stylebook_id,
-        full_threshold=full_threshold,
-        near_block=near_block,
-    )
-    dismissed = load_dismissed_keys(session, stylebook_id=stylebook_id, check_id=check_id)
-    pairs = filter_dismissed_pairs(pairs, dismissed)
-    clusters = cluster_ids_from_pairs(pairs)
-    if not clusters:
-        return [], {}
-    labels_by_id = load_canonical_labels(session, model, _all_member_ids(clusters))
-    return sort_duplicate_label_clusters(clusters, labels_by_id), labels_by_id
 
 
 def _postgres_exact_duplicate_clusters(
@@ -216,32 +159,6 @@ def _sqlite_exact_duplicate_clusters(
     clusters = [sorted(ids) for ids in by_label.values() if len(ids) >= 2]
     clusters.sort(key=lambda members: (-len(members), members[0]))
     return clusters
-
-
-def exact_label_pair_edges(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-) -> list[tuple[str, str]]:
-    table = str(model.__tablename__)
-    bind = session.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        clusters = _postgres_exact_duplicate_clusters(
-            session,
-            table=table,
-            stylebook_id=stylebook_id,
-        )
-    else:
-        clusters = _sqlite_exact_duplicate_clusters(
-            session,
-            model=model,
-            stylebook_id=stylebook_id,
-        )
-    pairs: list[tuple[str, str]] = []
-    for members in clusters:
-        pairs.extend(star_edges(members))
-    return pairs
 
 
 def _block_key_sql(label_expr: str, *, near_block: NearDuplicateBlock) -> str:
@@ -351,98 +268,3 @@ def _sqlite_near_duplicate_pair_edges(
     return pairs
 
 
-def duplicate_label_pair_edges(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    near_block: NearDuplicateBlock = "comma_head",
-) -> list[tuple[str, str]]:
-    table = str(model.__tablename__)
-    exact = exact_label_pair_edges(session, model=model, stylebook_id=stylebook_id)
-    bind = session.get_bind()
-    if bind is not None and bind.dialect.name == "postgresql":
-        near = _postgres_near_duplicate_pair_edges(
-            session,
-            table=table,
-            stylebook_id=stylebook_id,
-            full_threshold=full_threshold,
-            near_block=near_block,
-        )
-    else:
-        near = _sqlite_near_duplicate_pair_edges(
-            session,
-            model=model,
-            stylebook_id=stylebook_id,
-            full_threshold=full_threshold,
-            near_block=near_block,
-        )
-    return dedupe_pairs([*exact, *near])
-
-
-def duplicate_label_cluster_ids(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-    check_id: str,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    near_block: NearDuplicateBlock = "comma_head",
-) -> list[list[str]]:
-    clusters, _labels_by_id = _prepare_duplicate_label_clusters(
-        session,
-        model=model,
-        stylebook_id=stylebook_id,
-        check_id=check_id,
-        full_threshold=full_threshold,
-        near_block=near_block,
-    )
-    return clusters
-
-
-def count_duplicate_label_clusters(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-    check_id: str,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    near_block: NearDuplicateBlock = "comma_head",
-) -> int:
-    return len(
-        duplicate_label_cluster_ids(
-            session,
-            model=model,
-            stylebook_id=stylebook_id,
-            check_id=check_id,
-            full_threshold=full_threshold,
-            near_block=near_block,
-        )
-    )
-
-
-def paginate_duplicate_label_clusters(
-    session: Session,
-    *,
-    model: type[CanonicalModel],
-    stylebook_id: int,
-    check_id: str,
-    limit: int,
-    offset: int,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    near_block: NearDuplicateBlock = "comma_head",
-    query: str | None = None,
-) -> tuple[list[list[str]], int]:
-    clusters, labels_by_id = _prepare_duplicate_label_clusters(
-        session,
-        model=model,
-        stylebook_id=stylebook_id,
-        check_id=check_id,
-        full_threshold=full_threshold,
-        near_block=near_block,
-    )
-    clusters = filter_duplicate_label_clusters_by_query(clusters, labels_by_id, query)
-    total = len(clusters)
-    page = clusters[offset : offset + limit]
-    return page, total

@@ -18,6 +18,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from pydantic import BaseModel
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 from backfield_entities.public.mention_evidence import maybe_quotes_only_mention_filters
@@ -56,9 +57,9 @@ def _mention_timeline(
     filters = [
         entity_canonical_col == canonical_id,
         entity_model.project_id == project_id,
-        mention_model.deleted == False,  # noqa: E712
+        mention_model.deleted == false(),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
         col(SubstrateArticle.pub_date).is_not(None),
     ]
     if params.pub_date_from is not None:

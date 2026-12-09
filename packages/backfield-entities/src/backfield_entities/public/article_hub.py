@@ -22,7 +22,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import func, literal, union_all
+from sqlalchemy import false, func, literal, union_all
 from sqlmodel import Session, col, select
 
 from backfield_entities.public.mention_evidence import (
@@ -177,7 +177,7 @@ def _distinct_canonical_location_count(session: Session, *, article_id: int) -> 
         .join(SubstrateLocation, SubstrateLocation.id == SubstrateLocationMention.location_id)
         .where(
             SubstrateLocationMention.article_id == article_id,
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
             col(SubstrateLocation.stylebook_location_canonical_id).isnot(None),
         )
     ).one()
@@ -191,7 +191,7 @@ def _distinct_canonical_person_count(session: Session, *, article_id: int) -> in
         .join(SubstratePerson, SubstratePerson.id == SubstratePersonMention.person_id)
         .where(
             SubstratePersonMention.article_id == article_id,
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
             col(SubstratePerson.stylebook_person_canonical_id).isnot(None),
         )
     ).one()
@@ -210,7 +210,7 @@ def _distinct_canonical_organization_count(session: Session, *, article_id: int)
         )
         .where(
             SubstrateOrganizationMention.article_id == article_id,
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
             col(SubstrateOrganization.stylebook_organization_canonical_id).isnot(None),
         )
     ).one()
@@ -223,7 +223,7 @@ def article_hub_counts(session: Session, *, article_id: int) -> PublicArticleCou
         .select_from(SubstrateLocationMention)
         .where(
             SubstrateLocationMention.article_id == article_id,
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
     ).one()
     person_count = session.exec(
@@ -231,7 +231,7 @@ def article_hub_counts(session: Session, *, article_id: int) -> PublicArticleCou
         .select_from(SubstratePersonMention)
         .where(
             SubstratePersonMention.article_id == article_id,
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
     ).one()
     organization_count = session.exec(
@@ -239,7 +239,7 @@ def article_hub_counts(session: Session, *, article_id: int) -> PublicArticleCou
         .select_from(SubstrateOrganizationMention)
         .where(
             SubstrateOrganizationMention.article_id == article_id,
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
     ).one()
     image_count = session.exec(
@@ -288,7 +288,7 @@ def article_hub_counts_batch(
         select(SubstrateLocationMention.article_id, func.count())
         .where(
             col(SubstrateLocationMention.article_id).in_(article_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocationMention.article_id)
     ).all()
@@ -296,7 +296,7 @@ def article_hub_counts_batch(
         select(SubstratePersonMention.article_id, func.count())
         .where(
             col(SubstratePersonMention.article_id).in_(article_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePersonMention.article_id)
     ).all()
@@ -304,7 +304,7 @@ def article_hub_counts_batch(
         select(SubstrateOrganizationMention.article_id, func.count())
         .where(
             col(SubstrateOrganizationMention.article_id).in_(article_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganizationMention.article_id)
     ).all()
@@ -317,7 +317,7 @@ def article_hub_counts_batch(
         .join(SubstrateLocation, SubstrateLocation.id == SubstrateLocationMention.location_id)
         .where(
             col(SubstrateLocationMention.article_id).in_(article_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
             col(SubstrateLocation.stylebook_location_canonical_id).isnot(None),
         )
         .group_by(SubstrateLocationMention.article_id)
@@ -331,7 +331,7 @@ def article_hub_counts_batch(
         .join(SubstratePerson, SubstratePerson.id == SubstratePersonMention.person_id)
         .where(
             col(SubstratePersonMention.article_id).in_(article_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
             col(SubstratePerson.stylebook_person_canonical_id).isnot(None),
         )
         .group_by(SubstratePersonMention.article_id)
@@ -350,7 +350,7 @@ def article_hub_counts_batch(
         )
         .where(
             col(SubstrateOrganizationMention.article_id).in_(article_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
             col(SubstrateOrganization.stylebook_organization_canonical_id).isnot(None),
         )
         .group_by(SubstrateOrganizationMention.article_id)
@@ -477,7 +477,7 @@ def _mention_union_stmt(
             SubstrateLocationMention.created_at.label("created_at"),
         ).where(
             SubstrateLocationMention.article_id == article_id,
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         if nature_values:
             stmt = stmt.where(col(SubstrateLocationMention.nature).in_(nature_values))
@@ -489,7 +489,7 @@ def _mention_union_stmt(
             SubstratePersonMention.created_at.label("created_at"),
         ).where(
             SubstratePersonMention.article_id == article_id,
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         if nature_values:
             stmt = stmt.where(col(SubstratePersonMention.nature).in_(nature_values))
@@ -501,7 +501,7 @@ def _mention_union_stmt(
             SubstrateOrganizationMention.created_at.label("created_at"),
         ).where(
             SubstrateOrganizationMention.article_id == article_id,
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         if nature_values:
             stmt = stmt.where(col(SubstrateOrganizationMention.nature).in_(nature_values))
@@ -780,7 +780,7 @@ def list_article_locations(
 ) -> tuple[list[PublicArticleLocationOut], int]:
     filters = [
         SubstrateLocationMention.article_id == article_id,
-        SubstrateLocationMention.deleted == False,  # noqa: E712
+        SubstrateLocationMention.deleted == false(),
     ]
     nature_values = normalize_natures(natures)
     if nature_values:
@@ -878,7 +878,7 @@ def list_article_people(
 ) -> tuple[list[PublicArticlePersonOut], int]:
     filters = [
         SubstratePersonMention.article_id == article_id,
-        SubstratePersonMention.deleted == False,  # noqa: E712
+        SubstratePersonMention.deleted == false(),
     ]
     nature_values = normalize_natures(natures)
     if nature_values:
@@ -972,7 +972,7 @@ def list_article_organizations(
 ) -> tuple[list[PublicArticleOrganizationOut], int]:
     filters = [
         SubstrateOrganizationMention.article_id == article_id,
-        SubstrateOrganizationMention.deleted == False,  # noqa: E712
+        SubstrateOrganizationMention.deleted == false(),
     ]
     nature_values = normalize_natures(natures)
     if nature_values:

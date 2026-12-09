@@ -10,6 +10,7 @@ from backfield_db import (
     SubstratePerson,
     SubstratePersonMention,
 )
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 
@@ -28,7 +29,7 @@ def mention_counts_by_location_canonical(
         .where(
             col(SubstrateLocation.project_id).in_(project_ids),
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
     ).all()
@@ -62,23 +63,6 @@ def linked_substrate_counts_by_location_canonical(
     return out
 
 
-def attach_location_canonical_evidence_counts(
-    session: Session,
-    *,
-    project_ids: list[int],
-    rows: list,
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Return (mention_counts, linked_substrate_counts) keyed by canonical id."""
-    cids = [str(row.id) for row in rows if getattr(row, "id", None) is not None]
-    mention = mention_counts_by_location_canonical(
-        session, project_ids=project_ids, canonical_ids=cids
-    )
-    linked = linked_substrate_counts_by_location_canonical(
-        session, project_ids=project_ids, canonical_ids=cids
-    )
-    return mention, linked
-
-
 def mention_counts_by_person_canonical(
     session: Session, *, project_ids: list[int], canonical_ids: list[str]
 ) -> dict[str, int]:
@@ -94,7 +78,7 @@ def mention_counts_by_person_canonical(
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
     ).all()
@@ -146,7 +130,7 @@ def mention_counts_by_organization_canonical(
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
     ).all()

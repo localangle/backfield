@@ -1,4 +1,4 @@
-"""Strip markdown fences from LLM JSON-ish responses (parity with Agate helpers)."""
+"""Strip markdown fences from LLM JSON-ish responses."""
 
 
 def clean_json_response_text(response_text: str) -> str:

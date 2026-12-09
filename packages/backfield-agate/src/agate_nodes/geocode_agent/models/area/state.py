@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any
+from typing import Any
 
 from .area import Area
 
@@ -12,9 +12,11 @@ class State(Area):
 
     ########## PRIVATE/HELPER METHODS ##########
 
-    def _prep(self) -> Dict[str, Any]:
+    def _prep(self) -> dict[str, Any]:
         """Prepare state data for geocoding."""
-        boundary_country = self.country if isinstance(self.country, str) and self.country.strip() else None
+        boundary_country = (
+            self.country if isinstance(self.country, str) and self.country.strip() else None
+        )
         return {
             "pelias_structured": {
                 "region": self.name,

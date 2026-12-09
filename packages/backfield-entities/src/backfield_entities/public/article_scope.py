@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backfield_db import SubstrateArticle
+from sqlalchemy import false
 from sqlmodel import Session, select
 
 
@@ -17,6 +18,6 @@ def get_public_article_row(
         select(SubstrateArticle).where(
             SubstrateArticle.id == article_id,
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
     ).first()

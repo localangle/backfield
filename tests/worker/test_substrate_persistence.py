@@ -23,6 +23,7 @@ from backfield_entities.canonical.link import (
 )
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from backfield_entities.entities.location.persist import assert_canonical_link_invariant
+from sqlalchemy import false
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from worker.substrate import _find_mention_span, persist_from_consolidated
 from worker.substrate.content.article import _upsert_article
@@ -1822,7 +1823,7 @@ def test_persist_writes_multiple_mentions_from_entry() -> None:
     with Session(engine) as session:
         occ = session.exec(
             select(SubstrateLocationMentionOccurrence).where(
-                SubstrateLocationMentionOccurrence.suppressed == False  # noqa: E712
+                SubstrateLocationMentionOccurrence.suppressed == false()
             )
         ).all()
         assert len(occ) == 2
@@ -3017,7 +3018,7 @@ def test_replace_article_geography_keeps_substrate_when_other_stories_mention() 
         active = session.exec(
             select(SubstrateLocationMention).where(
                 SubstrateLocationMention.location_id == lid,
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
             )
         ).all()
         assert len(active) == 1

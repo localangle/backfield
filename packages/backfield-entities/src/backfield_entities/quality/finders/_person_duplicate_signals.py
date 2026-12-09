@@ -220,11 +220,6 @@ def _without_middle_initials(tokens: tuple[str, ...]) -> tuple[str, ...]:
     return (tokens[0], *kept, tokens[-1])
 
 
-def core_person_name_tokens(tokens: tuple[str, ...]) -> tuple[str, ...]:
-    """Return identity-bearing tokens with titles stripped and suffix removed."""
-    return _split_suffix(_strip_titles(tokens))[0]
-
-
 def build_person_variants(label: str) -> frozenset[str]:
     """Produce equivalent-form label variants used for exact-variant matching."""
     base = normalize_person_label(label)
@@ -493,12 +488,6 @@ _SUBSTANTIVE_REASON_PREFIXES: tuple[str, ...] = (
     "name_variant:",
     "high_label_similarity",
     "high_token_overlap",
-)
-
-_STRONG_IDENTITY_PREFIXES: tuple[str, ...] = (
-    "exact_normalized_name",
-    "shared_variant:",
-    "name_variant:",
 )
 
 _NON_SUBSTANTIVE_REASONS: frozenset[str] = frozenset(

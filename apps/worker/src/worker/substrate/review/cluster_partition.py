@@ -25,12 +25,16 @@ from backfield_db import (
 from backfield_entities.quality.cluster_partition import (
     MAX_MENTION_SAMPLES_IN_PROMPT,
     CleanupClusterMember,
-    ClusterProposalDraft,
-    build_cluster_partition_prompt,
-    build_proposals_from_partition,
-    cluster_id_for_member_ids,
-    parse_cluster_partition_response,
 )
+from backfield_entities.quality.finders._questionable_organization_evidence import (
+    linked_substrate_counts_for_organization_canonicals,
+    mention_counts_for_organization_canonicals,
+)
+from backfield_entities.quality.finders.questionable_people import (
+    linked_substrate_counts_for_person_canonicals,
+    mention_counts_for_person_canonicals,
+)
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 from worker.substrate.canonical.llm_call_policy import (
@@ -39,7 +43,6 @@ from worker.substrate.canonical.llm_call_policy import (
 )
 from worker.substrate.review.llm_auth import (
     call_llm_kwargs_from_overlay,
-    is_llm_auth_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -52,103 +55,6 @@ def _organization_project_ids(session: Session, *, organization_id: int) -> list
         select(BackfieldProject.id).where(BackfieldProject.organization_id == organization_id)
     ).all()
     return [int(row) for row in rows if row is not None]
-
-
-def _mention_counts_for_persons(
-    session: Session,
-    *,
-    project_ids: list[int],
-    canonical_ids: list[str],
-) -> dict[str, int]:
-    if not project_ids or not canonical_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstratePerson.stylebook_person_canonical_id,
-            func.count(col(SubstratePersonMention.id)),
-        )
-        .select_from(SubstratePersonMention)
-        .join(SubstratePerson, SubstratePerson.id == SubstratePersonMention.person_id)
-        .where(
-            col(SubstratePerson.project_id).in_(project_ids),
-            col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
-        )
-        .group_by(SubstratePerson.stylebook_person_canonical_id)
-    ).all()
-    return {str(cid): int(cnt) for cid, cnt in rows if cid is not None}
-
-
-def _linked_counts_for_persons(
-    session: Session,
-    *,
-    project_ids: list[int],
-    canonical_ids: list[str],
-) -> dict[str, int]:
-    if not project_ids or not canonical_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstratePerson.stylebook_person_canonical_id,
-            func.count(col(SubstratePerson.id)),
-        )
-        .where(
-            col(SubstratePerson.project_id).in_(project_ids),
-            col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-        )
-        .group_by(SubstratePerson.stylebook_person_canonical_id)
-    ).all()
-    return {str(cid): int(cnt) for cid, cnt in rows if cid is not None}
-
-
-def _mention_counts_for_organizations(
-    session: Session,
-    *,
-    project_ids: list[int],
-    canonical_ids: list[str],
-) -> dict[str, int]:
-    if not project_ids or not canonical_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstrateOrganization.stylebook_organization_canonical_id,
-            func.count(col(SubstrateOrganizationMention.id)),
-        )
-        .select_from(SubstrateOrganizationMention)
-        .join(
-            SubstrateOrganization,
-            SubstrateOrganization.id == SubstrateOrganizationMention.organization_id,
-        )
-        .where(
-            col(SubstrateOrganization.project_id).in_(project_ids),
-            col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
-        )
-        .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
-    ).all()
-    return {str(cid): int(cnt) for cid, cnt in rows if cid is not None}
-
-
-def _linked_counts_for_organizations(
-    session: Session,
-    *,
-    project_ids: list[int],
-    canonical_ids: list[str],
-) -> dict[str, int]:
-    if not project_ids or not canonical_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstrateOrganization.stylebook_organization_canonical_id,
-            func.count(col(SubstrateOrganization.id)),
-        )
-        .where(
-            col(SubstrateOrganization.project_id).in_(project_ids),
-            col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-        )
-        .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
-    ).all()
-    return {str(cid): int(cnt) for cid, cnt in rows if cid is not None}
 
 
 def _mention_counts_for_locations(
@@ -169,7 +75,7 @@ def _mention_counts_for_locations(
         .where(
             col(SubstrateLocation.project_id).in_(project_ids),
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
     ).all()
@@ -247,8 +153,8 @@ def _sample_mention_texts_for_person_canonicals(
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
         .order_by(col(SubstratePersonMentionOccurrence.id).desc())
     ).all()
@@ -284,8 +190,8 @@ def _sample_mention_texts_for_organization_canonicals(
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
-            SubstrateOrganizationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
+            SubstrateOrganizationMentionOccurrence.suppressed == false(),
         )
         .order_by(col(SubstrateOrganizationMentionOccurrence.id).desc())
     ).all()
@@ -317,8 +223,8 @@ def _sample_mention_texts_for_location_canonicals(
         .where(
             col(SubstrateLocation.project_id).in_(project_ids),
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
+            SubstrateLocationMentionOccurrence.suppressed == false(),
         )
         .order_by(col(SubstrateLocationMentionOccurrence.id).desc())
     ).all()
@@ -345,10 +251,10 @@ def load_cluster_members(
                 col(StylebookPersonCanonical.id).in_(sorted_ids),
             )
         ).all()
-        mentions = _mention_counts_for_persons(
+        mentions = mention_counts_for_person_canonicals(
             session, project_ids=project_ids, canonical_ids=sorted_ids
         )
-        linked = _linked_counts_for_persons(
+        linked = linked_substrate_counts_for_person_canonicals(
             session, project_ids=project_ids, canonical_ids=sorted_ids
         )
         sample_texts = _sample_mention_texts_for_person_canonicals(
@@ -376,10 +282,10 @@ def load_cluster_members(
                 col(StylebookOrganizationCanonical.id).in_(sorted_ids),
             )
         ).all()
-        mentions = _mention_counts_for_organizations(
+        mentions = mention_counts_for_organization_canonicals(
             session, project_ids=project_ids, canonical_ids=sorted_ids
         )
-        linked = _linked_counts_for_organizations(
+        linked = linked_substrate_counts_for_organization_canonicals(
             session, project_ids=project_ids, canonical_ids=sorted_ids
         )
         sample_texts = _sample_mention_texts_for_organization_canonicals(
@@ -461,41 +367,3 @@ def run_cluster_partition_llm(
     return data
 
 
-def propose_for_cluster(
-    *,
-    check_id: str,
-    members: list[CleanupClusterMember],
-    model: str,
-    model_config_id: str | None,
-    api_key_overlay: dict[str, str],
-) -> list[ClusterProposalDraft]:
-    if len(members) < 2:
-        return []
-    cluster_id = cluster_id_for_member_ids([member.id for member in members])
-    prompt = build_cluster_partition_prompt(check_id=check_id, members=members)
-    try:
-        llm_data = run_cluster_partition_llm(
-            prompt=prompt,
-            model=model,
-            model_config_id=model_config_id,
-            api_key_overlay=api_key_overlay,
-        )
-    except Exception as exc:
-        if is_llm_auth_error(exc):
-            raise
-        logger.exception(
-            "review run cluster LLM failed check_id=%s cluster_id=%s",
-            check_id,
-            cluster_id,
-        )
-        return []
-    valid_ids = {member.id for member in members}
-    groups = parse_cluster_partition_response(llm_data, valid_member_ids=valid_ids)
-    if groups is None:
-        return []
-    return build_proposals_from_partition(
-        check_id=check_id,
-        cluster_id=cluster_id,
-        members=members,
-        groups=groups,
-    )

@@ -66,16 +66,6 @@ jobs:
         run: uv sync --all-packages
       - name: UI same-origin bundle checks
         run: uv run pytest tests/test_ui_same_origin_builds.py -q
-      - name: Agate sync-nodes cleanliness
-        run: |
-          set -euo pipefail
-          cd apps/agate-ui
-          npm ci
-          npm run sync-nodes
-          git diff --exit-code -- src/nodes || {
-            echo "::error::Agate synced node UI drifted; run npm run sync-nodes and commit or fix ownership."
-            exit 1
-          }
 
   images:
     runs-on: ubuntu-latest
@@ -148,6 +138,10 @@ jobs:
           done
           docker compose -f infra/docker-compose.yml logs
           exit 1
+      - name: Check ORM models match the migrated schema
+        env:
+          BACKFIELD_DATABASE_URL_DIRECT: postgresql+psycopg://postgres:postgres@127.0.0.1:5433/backfield
+        run: make migrate-check
       - name: Verify processed-item finalization locking and PostGIS geo search
         env:
           BACKFIELD_DATABASE_URL_DIRECT: postgresql+psycopg://postgres:postgres@127.0.0.1:5433/backfield

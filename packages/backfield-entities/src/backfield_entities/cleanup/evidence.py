@@ -16,7 +16,7 @@ from backfield_db import (
     SubstrateArticle,
 )
 from pydantic import BaseModel, Field, JsonValue
-from sqlalchemy import ColumnElement, func, or_
+from sqlalchemy import ColumnElement, false, func, or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.entity_models import CanonicalRow, CleanupEntityModels
@@ -320,7 +320,7 @@ def _linked_records(
             select(mention_substrate, func.count(models.mention.id))
             .where(
                 col(mention_substrate).in_([s.id for s in substrates]),
-                models.mention.deleted == False,  # noqa: E712
+                models.mention.deleted == false(),
             )
             .group_by(mention_substrate)
         ).all()
@@ -375,8 +375,8 @@ def fetch_snippets(
         .join(SubstrateArticle, SubstrateArticle.id == models.mention.article_id)
         .where(
             condition,
-            models.mention.deleted == False,  # noqa: E712
-            occurrence.suppressed == False,  # noqa: E712
+            models.mention.deleted == false(),
+            occurrence.suppressed == false(),
         )
         .order_by(
             col(SubstrateArticle.pub_date).desc().nulls_last(),
@@ -498,7 +498,7 @@ def _shared_story_count(
             .join(models.substrate, mention_substrate == models.substrate.id)
             .where(
                 substrate_canonical == canonical_id,
-                models.mention.deleted == False,  # noqa: E712
+                models.mention.deleted == false(),
             )
         ).all()
         return {int(row) for row in rows}

@@ -38,6 +38,7 @@ IDEMPOTENCY_CLEANUP_BATCH_SIZE = 100
 INITIAL_POLL_SECONDS = 2
 _OPERATION = "create_run"
 _IDEMPOTENCY_KEY_REGEX = r"^[A-Za-z0-9][A-Za-z0-9._~:/=+\-]{0,127}$"
+_require_runs_trigger = require_scope("runs:trigger")
 _IDEMPOTENCY_KEY_PATTERN = re.compile(_IDEMPOTENCY_KEY_REGEX)
 
 
@@ -214,7 +215,7 @@ def create_public_run(
         pattern=_IDEMPOTENCY_KEY_REGEX,
     ),
     project: BackfieldProject = Depends(get_public_project),
-    _auth: dict[str, Any] = Depends(require_scope("runs:trigger")),
+    _auth: dict[str, Any] = Depends(_require_runs_trigger),
     session: Session = Depends(get_session),
 ) -> PublicRunOut:
     graph = session.get(AgateGraph, body.graph_id.strip())

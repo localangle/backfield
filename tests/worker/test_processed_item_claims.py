@@ -19,7 +19,8 @@ from celery.exceptions import Retry
 from sqlalchemy import event, update
 from sqlmodel import Session, SQLModel, create_engine
 from worker import processed_item_claims as claims
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -305,21 +306,14 @@ def test_claim_miss_releases_orphan_and_reclaims(claim_collision_engine, monkeyp
         session.add(item)
         session.commit()
 
-    monkeypatch.setattr(worker_tasks, "active_execute_processed_item_ids", lambda _app: set())
-    monkeypatch.setattr(
-        worker_tasks,
-        "should_reconcile_orphan_running_items",
-        lambda *_a, **_k: False,
-    )
-    monkeypatch.setattr(worker_tasks, "_reap_stale_running_items_for_run", lambda *_a, **_k: 0)
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_a, **_k: {},
-    )
+    monkeypatch.setattr(run_jobs, "active_execute_processed_item_ids", lambda _app: set())
+    monkeypatch.setattr(run_jobs, "should_reconcile_orphan_running_items", lambda *_a, **_k: False)
+    monkeypatch.setattr(run_jobs, "_reap_stale_running_items_for_run", lambda *_a, **_k: 0)
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(job_module, "merge_project_and_org_llm_api_keys", lambda *_a, **_k: {})
 
     task = _mock_task()
-    worker_tasks._execute_processed_item_impl(task, item_id)
+    run_jobs._execute_processed_item_impl(task, item_id)
 
     task.retry.assert_not_called()
     with Session(engine) as session:
@@ -342,23 +336,15 @@ def test_claim_miss_retries_with_countdown_when_not_orphan(
         session.add(item)
         session.commit()
 
-    monkeypatch.setattr(
-        worker_tasks,
-        "active_execute_processed_item_ids",
-        lambda _app: {item_id},
-    )
-    monkeypatch.setattr(
-        worker_tasks,
-        "should_reconcile_orphan_running_items",
-        lambda *_a, **_k: False,
-    )
-    monkeypatch.setattr(worker_tasks, "_reap_stale_running_items_for_run", lambda *_a, **_k: 0)
+    monkeypatch.setattr(run_jobs, "active_execute_processed_item_ids", lambda _app: {item_id})
+    monkeypatch.setattr(run_jobs, "should_reconcile_orphan_running_items", lambda *_a, **_k: False)
+    monkeypatch.setattr(run_jobs, "_reap_stale_running_items_for_run", lambda *_a, **_k: 0)
 
     task = _mock_task(retries=1)
     with pytest.raises(Retry) as raised:
-        worker_tasks._execute_processed_item_impl(task, item_id)
+        run_jobs._execute_processed_item_impl(task, item_id)
 
-    expected = worker_tasks._claim_collision_countdown(1)
+    expected = run_jobs._claim_collision_countdown(1)
     assert raised.value.when == expected
     task.retry.assert_called_once()
     assert task.retry.call_args.kwargs["countdown"] == expected
@@ -370,7 +356,7 @@ def test_claim_miss_retries_with_countdown_when_not_orphan(
 
 
 def test_claim_collision_countdown_caps() -> None:
-    assert worker_tasks._claim_collision_countdown(0) == 5
-    assert worker_tasks._claim_collision_countdown(1) == 10
-    assert worker_tasks._claim_collision_countdown(2) == 20
-    assert worker_tasks._claim_collision_countdown(10) == 60
+    assert run_jobs._claim_collision_countdown(0) == 5
+    assert run_jobs._claim_collision_countdown(1) == 10
+    assert run_jobs._claim_collision_countdown(2) == 20
+    assert run_jobs._claim_collision_countdown(10) == 60

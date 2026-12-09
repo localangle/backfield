@@ -32,11 +32,15 @@ from backfield_entities.entities.person.types import (
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, exists, literal
+from sqlalchemy import case, exists, false, literal
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
 from stylebook_api.deps import get_auth, get_session
+from stylebook_api.helpers.canonical_evidence_counts import (
+    linked_substrate_counts_by_person_canonical,
+    mention_counts_by_person_canonical,
+)
 from stylebook_api.mention_serialization import article_fields_for_linked_mention
 from stylebook_api.stylebook_permissions import require_stylebook_edit_access
 from stylebook_api.stylebook_scope import (
@@ -145,55 +149,6 @@ class PatchCanonicalPersonBody(BaseModel):
     sort_key: str | None = None
 
 
-def _mention_counts_by_canonical(
-    session: Session, *, project_ids: list[int], canonical_ids: list[str]
-) -> dict[str, int]:
-    if not canonical_ids or not project_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstratePerson.stylebook_person_canonical_id,
-            func.count(col(SubstratePersonMention.id)),
-        )
-        .select_from(SubstratePersonMention)
-        .join(SubstratePerson, SubstratePerson.id == SubstratePersonMention.person_id)
-        .where(
-            col(SubstratePerson.project_id).in_(project_ids),
-            col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
-        )
-        .group_by(SubstratePerson.stylebook_person_canonical_id)
-    ).all()
-    out: dict[str, int] = {}
-    for cid, cnt in rows:
-        if cid is not None:
-            out[str(cid)] = int(cnt)
-    return out
-
-
-def _linked_substrate_counts(
-    session: Session, *, project_ids: list[int], canonical_ids: list[str]
-) -> dict[str, int]:
-    if not canonical_ids or not project_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstratePerson.stylebook_person_canonical_id,
-            func.count(col(SubstratePerson.id)),
-        )
-        .where(
-            col(SubstratePerson.project_id).in_(project_ids),
-            col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-        )
-        .group_by(SubstratePerson.stylebook_person_canonical_id)
-    ).all()
-    out: dict[str, int] = {}
-    for cid, cnt in rows:
-        if cid is not None:
-            out[str(cid)] = int(cnt)
-    return out
-
-
 def _canonical_filters(
     *,
     stylebook_id: int,
@@ -243,7 +198,7 @@ def _canonical_filters(
                     SubstratePerson.stylebook_person_canonical_id == StylebookPersonCanonical.id,
                     col(SubstratePerson.project_id).in_(project_ids),
                     SubstratePersonMention.person_id == SubstratePerson.id,
-                    SubstratePersonMention.deleted == False,  # noqa: E712
+                    SubstratePersonMention.deleted == false(),
                     SubstratePersonMention.nature == nf,
                 )
             )
@@ -258,7 +213,7 @@ def _min_mentions_subquery(*, project_ids: list[int], min_mentions: int) -> Any:
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).is_not(None),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
         .having(func.count(col(SubstratePersonMention.id)) >= min_mentions)
@@ -336,7 +291,7 @@ def _first_occurrence_mention_text_by_person_mention_id(
         select(SubstratePersonMentionOccurrence)
         .where(
             col(SubstratePersonMentionOccurrence.person_mention_id).in_(mention_ids),
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstratePersonMentionOccurrence.person_mention_id),
@@ -463,8 +418,10 @@ def list_canonical_people(
         ).all()
     )
     cids = [str(r.id) for r in rows if r.id is not None]
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=cids)
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=cids)
+    mc = mention_counts_by_person_canonical(session, project_ids=project_ids, canonical_ids=cids)
+    lc = linked_substrate_counts_by_person_canonical(
+        session, project_ids=project_ids, canonical_ids=cids
+    )
     out = [
         CanonicalPersonResponse.from_canonical(
             r,
@@ -529,8 +486,10 @@ def get_canonical_person(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_person_canonical(session, project_ids=project_ids, canonical_ids=[cid])
+    lc = linked_substrate_counts_by_person_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalPersonResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
@@ -590,8 +549,10 @@ def create_canonical_person(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_person_canonical(session, project_ids=project_ids, canonical_ids=[cid])
+    lc = linked_substrate_counts_by_person_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalPersonResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
@@ -665,8 +626,10 @@ def patch_canonical_person(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_person_canonical(session, project_ids=project_ids, canonical_ids=[cid])
+    lc = linked_substrate_counts_by_person_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalPersonResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
@@ -767,9 +730,9 @@ def list_canonical_linked_substrates(
                 .join(SubstrateArticle, SubstrateArticle.id == SubstratePersonMention.article_id)
                 .where(
                     col(SubstratePersonMention.person_id).in_(person_ids),
-                    SubstratePersonMention.deleted == False,  # noqa: E712
+                    SubstratePersonMention.deleted == false(),
                     col(SubstrateArticle.project_id).in_(project_ids),
-                    SubstrateArticle.deleted == False,  # noqa: E712
+                    SubstrateArticle.deleted == false(),
                 )
                 .group_by(col(SubstratePersonMention.person_id))
             ).all()
@@ -834,9 +797,9 @@ def list_canonical_person_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstratePerson.stylebook_person_canonical_id == str(canon.id),
         col(SubstratePerson.project_id).in_(project_ids),
-        SubstratePersonMention.deleted == False,  # noqa: E712
+        SubstratePersonMention.deleted == false(),
         col(SubstrateArticle.project_id).in_(project_ids),
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
     if substrate_person_id is not None:
         base_where.append(col(SubstratePerson.id) == int(substrate_person_id))

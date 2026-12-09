@@ -44,6 +44,7 @@ from backfield_db import (
     SubstrateLocation,
     SubstrateLocationMention,
 )
+from sqlalchemy import false
 from sqlmodel import select
 
 AGATE_API_BASE = os.environ.get("AGATE_API_BASE", "http://localhost:8000")
@@ -212,7 +213,7 @@ def _assert_stylebook_persistence_visible(
                 )
                 .where(
                     SubstrateLocationMention.article_id == article_id,
-                    SubstrateLocationMention.deleted == False,  # noqa: E712
+                    SubstrateLocationMention.deleted == false(),
                 )
             ).all()
         )

@@ -128,7 +128,7 @@ Break the PRD into issues via [`prd-to-issues`](../prd-to-issues/SKILL.md):
 |-------|-------|-----------|
 | **00** | Schema / migration | Persistence gate false |
 | **01** | Runtime + unit tests — `agate_nodes/`, `agate_runtime/nodes/`, `NODE_RUNNERS` | — |
-| **02** | Graph UI — `metadata.json`, `ui/`, `nodePanelTabs`, `npm run sync-nodes`, commit synced output | — |
+| **02** | Graph UI — `metadata.json`, `ui/`, `nodePanelTabs`, `npm run sync-nodes` (output is gitignored) | — |
 | **03** | Run output / viz — Output tab, `VisualizationComponent` | Input; simple pass-through |
 | **04** | Review merge hook — `agate-api` / `agate-ui` review lib | Review tier None or Panel+JSON only |
 | **05** | Smoke / demo graph | — |
@@ -141,7 +141,7 @@ Each slice is a thin vertical path — demoable on its own.
 |-------|------|
 | Node package | `packages/backfield-agate/src/agate_nodes/<snake>/` |
 | Runtime registration | `packages/backfield-agate/src/agate_runtime/nodes/` + `NODE_RUNNERS` |
-| Worker | `apps/worker/src/worker/tasks.py` (uses registry; `DBOutput` special-cased) |
+| Worker | `apps/worker/src/worker/jobs/runs.py` (uses registry; `DBOutput` special-cased) |
 | Graph UI source | `agate_nodes/<snake>/ui/` |
 | Panel tabs (app) | `apps/agate-ui/src/lib/nodePanelTabs.ts` |
 | Sync | `apps/agate-ui/scripts/sync-nodes.js` |

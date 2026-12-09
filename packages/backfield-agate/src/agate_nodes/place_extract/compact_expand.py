@@ -55,7 +55,10 @@ def expand_compact_entry(
     *,
     context: ArticleContext | None = None,
 ) -> dict[str, Any]:
-    """Expand one compact row dict into a full location dict for ``place_from_llm_location_entry``."""
+    """Expand one compact row dict into a full location dict.
+
+    The result is shaped for ``place_from_llm_location_entry``.
+    """
     ctx = context or extract_article_context(article_text)
     location = normalize_journalistic_block_address(str(entry.get("location") or "").strip())
     location_type = str(entry.get("type") or "").strip()

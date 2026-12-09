@@ -16,7 +16,7 @@ from backfield_db import (
 )
 from backfield_db.semantic_indexing import SEMANTIC_EMBEDDING_STATUS_READY
 from pydantic import BaseModel
-from sqlalchemy import func, union_all
+from sqlalchemy import false, func, union_all
 from sqlmodel import Session, col, select
 
 
@@ -45,8 +45,8 @@ def _count_public_mentions(
         .join(SubstrateArticle, SubstrateArticle.id == mention_model.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            mention_model.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            mention_model.deleted == false(),
         )
     ).one()
     return int(value or 0)
@@ -71,8 +71,8 @@ def _embedded_mention_id_subquery(
             doc_model.embedding_status == SEMANTIC_EMBEDDING_STATUS_READY,
             col(doc_model.embedding).isnot(None),
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            mention_model.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            mention_model.deleted == false(),
         )
     )
 
@@ -112,7 +112,7 @@ def _count_articles(session: Session, *, project_id: int) -> int:
         .select_from(SubstrateArticle)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
     ).one()
     return int(value or 0)
@@ -125,7 +125,7 @@ def _count_embedded_articles(session: Session, *, project_id: int) -> int:
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateArticleEmbedding.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             col(SubstrateArticleEmbedding.embedding).isnot(None),
         )
     ).one()
@@ -139,7 +139,7 @@ def _count_images(session: Session, *, project_id: int) -> int:
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateImage.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
     ).one()
     return int(value or 0)
@@ -153,7 +153,7 @@ def _count_embedded_images(session: Session, *, project_id: int) -> int:
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateImage.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             col(SubstrateImageEmbedding.embedding).isnot(None),
         )
     ).one()

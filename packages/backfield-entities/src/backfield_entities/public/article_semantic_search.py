@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from backfield_db import SubstrateArticle, SubstrateArticleEmbedding
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, false, or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.ingest.semantic_indexing.search import (
@@ -56,7 +56,7 @@ def _embedding_rows_for_project(
         )
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             col(SubstrateArticleEmbedding.embedding).isnot(None),
             or_(
                 SubstrateArticleEmbedding.embedding_ai_model_config_id

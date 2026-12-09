@@ -158,20 +158,6 @@ def _direct_upstream_ids(target_id: str, edges: list[Edge], node_ids: set[str]) 
     )
 
 
-def _all_other_nodes_complete(
-    exclude_id: str,
-    *,
-    by_id: dict[str, NodeConfig],
-    completed_ids: set[str],
-) -> bool:
-    required = {
-        node.id
-        for node in by_id.values()
-        if node.id != exclude_id and node.type != "ArraySplitter"
-    }
-    return required <= completed_ids
-
-
 def _transitive_downstream_ids(
     source_id: str,
     edges: list[Edge],
@@ -458,33 +444,6 @@ async def _run_node_async(
     return node.id, result
 
 
-async def _execute_level_async(
-    level_nodes: list[NodeConfig],
-    level_inputs: dict[str, dict[str, Any]],
-    runners: Mapping[str, NodeRunner],
-    *,
-    before_each_node: Callable[[str, str], None] | None,
-    after_each_node: AfterEachNodeHook | None,
-    ctx: AgateEnvContext,
-    async_runners: Mapping[str, AsyncNodeRunner],
-) -> dict[str, dict[str, Any]]:
-    pairs = await asyncio.gather(
-        *[
-            _run_node_async(
-                node,
-                level_inputs[node.id],
-                runners,
-                before_each_node=before_each_node,
-                after_each_node=after_each_node,
-                ctx=ctx,
-                async_runners=async_runners,
-            )
-            for node in level_nodes
-        ]
-    )
-    return dict(pairs)
-
-
 def _execute_graph_sequential(
     spec: GraphSpec,
     runners: Mapping[str, NodeRunner],
@@ -526,66 +485,6 @@ def _execute_graph_sequential(
             _raise_if_guard_holds(
                 node,
                 node_outputs[node.id],
-                by_id=by_id,
-                order=order,
-                node_outputs=node_outputs,
-                continue_past_processing_guard=continue_past_processing_guard,
-            )
-
-    return _remap_outputs_for_json(by_id, order, node_outputs)
-
-
-def _execute_graph_parallel_levels(
-    spec: GraphSpec,
-    runners: Mapping[str, NodeRunner],
-    *,
-    before_each_node: Callable[[str, str], None] | None,
-    after_each_node: AfterEachNodeHook | None = None,
-    async_runners: Mapping[str, AsyncNodeRunner],
-    continue_past_processing_guard: bool = False,
-) -> dict[str, Any]:
-    by_id = {node.id: node for node in spec.nodes}
-    order = _topo_order(spec)
-    node_outputs: dict[str, dict[str, Any]] = {}
-    ctx = default_context()
-
-    for level_ids in build_execution_levels(spec):
-        level_nodes = [by_id[node_id] for node_id in level_ids]
-        if len(level_nodes) == 1:
-            node = level_nodes[0]
-            inputs = _inputs_for_node(
-                node, edges=spec.edges, node_outputs=node_outputs, by_id=by_id
-            )
-            node_outputs[node.id] = _run_sync_node(
-                node, inputs, runners, before_each_node, after_each_node
-            )
-            continue
-
-        level_inputs = {
-            node.id: _inputs_for_node(
-                node, edges=spec.edges, node_outputs=node_outputs, by_id=by_id
-            )
-            for node in level_nodes
-        }
-        level_results = asyncio.run(
-            _execute_level_async(
-                level_nodes,
-                level_inputs,
-                runners,
-                before_each_node=before_each_node,
-                after_each_node=after_each_node,
-                ctx=ctx,
-                async_runners=async_runners,
-            )
-        )
-        node_outputs.update(level_results)
-        for node in level_nodes:
-            output = node_outputs.get(node.id)
-            if output is None:
-                continue
-            _raise_if_guard_holds(
-                node,
-                output,
                 by_id=by_id,
                 order=order,
                 node_outputs=node_outputs,

@@ -1,7 +1,8 @@
 import asyncio
-import json, logging, os
-from typing import Optional
-from pydantic import Field
+import json
+import logging
+import os
+
 from agate_utils.geocoding.geocoding_types import (
     GeocodingResult,
     GeocodingResultData,
@@ -9,6 +10,8 @@ from agate_utils.geocoding.geocoding_types import (
     bbox_west_south_east_north_to_polygon_coordinates,
 )
 from agate_utils.llm import call_llm
+from pydantic import Field
+
 from ...llm_auth import has_llm_auth
 from .area import Area
 
@@ -19,7 +22,7 @@ logger = logging.getLogger(__name__)
 def _load_prompt_template() -> str:
     current_dir = os.path.dirname(os.path.abspath(__file__))
     prompt_path = os.path.join(current_dir, "..", "..", "prompts", "create_region_bbox.md")
-    with open(prompt_path, "r", encoding="utf-8") as handle:
+    with open(prompt_path, encoding="utf-8") as handle:
         return handle.read()
 
 def _is_valid_bbox(bbox) -> bool:
@@ -40,7 +43,7 @@ def _is_valid_bbox(bbox) -> bool:
 class Region(Area):
     """Area model for loosely defined regions estimated via LLM."""
 
-    additional_context: Optional[str] = Field(
+    additional_context: str | None = Field(
         default=None, description="Optional context to include in the LLM prompt."
     )
 
@@ -62,11 +65,11 @@ class Region(Area):
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
         **_: dict,
-    ) -> Optional[GeocodingResult]:
+    ) -> GeocodingResult | None:
         if not has_llm_auth(openai_api_key, self._geographic_estimation_model_config_id()):
             logger.warning("Region geocoding requires LLM auth (API key or model config).")
             return None
@@ -102,7 +105,9 @@ class Region(Area):
 
         try:
             geometry = GeometryPolygon(
-                coordinates=bbox_west_south_east_north_to_polygon_coordinates([west, south, east, north]),
+                coordinates=bbox_west_south_east_north_to_polygon_coordinates(
+                    [west, south, east, north]
+                ),
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("Failed to build polygon for region '%s': %s", self.name, exc)
@@ -130,4 +135,3 @@ class Region(Area):
 
         self.geocoding_result = result
         return result
-

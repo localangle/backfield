@@ -31,7 +31,7 @@ def _patch_endpoints(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
     urls = [f"https://endpoint-{index}.test/api/interpreter" for index in range(count)]
     monkeypatch.setattr(overpass_module, "_overpass_endpoint_urls", lambda: urls)
     monkeypatch.setattr(overpass_module, "_overpass_request_slot", _no_slot)
-    monkeypatch.setattr(overpass_module.time, "sleep", MagicMock())
+    monkeypatch.setattr(time, "sleep", MagicMock())
 
 
 def _mock_client(responses: list[httpx.Response | Exception]) -> MagicMock:
@@ -93,7 +93,7 @@ def test_run_query_retries_transient_error_then_parses_json(
         _no_slot,
     )
     sleep_mock = MagicMock()
-    monkeypatch.setattr(overpass_module.time, "sleep", sleep_mock)
+    monkeypatch.setattr(time, "sleep", sleep_mock)
 
     ok_body = b'{"version": 0.6, "generator": "test", "elements": []}'
     responses = [
@@ -151,7 +151,7 @@ def test_run_query_falls_back_to_mirror(monkeypatch: pytest.MonkeyPatch) -> None
         "_overpass_request_slot",
         _no_slot,
     )
-    monkeypatch.setattr(overpass_module.time, "sleep", MagicMock())
+    monkeypatch.setattr(time, "sleep", MagicMock())
 
     ok_body = b'{"version": 0.6, "generator": "test", "elements": []}'
     responses = [
@@ -214,7 +214,7 @@ def test_run_query_gives_up_instead_of_sleeping_past_the_budget(
 
     assert result is None
     assert mock_client.post.call_count == 1
-    overpass_module.time.sleep.assert_not_called()
+    time.sleep.assert_not_called()
     assert len(_no_redis_cooldown) == 1
 
 

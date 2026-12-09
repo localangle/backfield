@@ -71,12 +71,19 @@ target-version = "py311"
 extend-exclude = [
     "packages/backfield-db/alembic",
     "**/node_modules",
-    "packages/backfield-agate/src/agate_nodes/geocode_agent",
-    "packages/backfield-agate/src/agate_nodes/place_extract",
-    "packages/backfield-agate/src/agate_utils",
-    "packages/backfield-agate/src/agate_runtime/output_node.py",
-    "packages/backfield-agate/src/agate_runtime/runners.py",
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+select = ["B", "E", "F", "I", "RUF100", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Header",
+    "fastapi.Path",
+    "fastapi.Query",
+    "fastapi.Security",
+]

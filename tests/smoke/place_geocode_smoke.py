@@ -40,6 +40,7 @@ from _helpers import (
     log,
     wait_for_terminal_run,
 )
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SMOKE_DIR = Path(__file__).resolve().parent
@@ -111,7 +112,7 @@ def _run_in_process_scenario(
 
     t0 = time.perf_counter()
     extract_out = run_place_extract_runtime(
-        params={"model": row.get("model", "gpt-4o-mini")},
+        params={"model": row.get("model", DEFAULT_LLM_MODEL)},
         input_state={"text": text},
         ctx=ctx,
     )

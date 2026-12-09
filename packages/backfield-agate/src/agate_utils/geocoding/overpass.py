@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import threading
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,7 +41,6 @@ _DEFAULT_OVERPASS_MIRRORS: tuple[str, ...] = (
     "https://lz4.overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 )
-_RETRYABLE_HTTP_STATUSES: frozenset[int] = frozenset({429, 502, 503, 504})
 _DEFAULT_RETRY_DELAY_S = 4.0
 _DEFAULT_LOOKUP_BUDGET_S = 45.0
 _DEFAULT_REQUEST_TIMEOUT_S = 30.0
@@ -143,10 +141,6 @@ def _overpass_request_slot(deadline: float | None = None) -> Iterator[None]:
 def _looks_like_overpass_json(body: bytes) -> bool:
     stripped = body.lstrip()
     return stripped.startswith(b"{") or stripped.startswith(b"[")
-
-
-def _is_retryable_http_status(status_code: int) -> bool:
-    return status_code in _RETRYABLE_HTTP_STATUSES
 
 
 def _response_error_summary(response: httpx.Response) -> str:

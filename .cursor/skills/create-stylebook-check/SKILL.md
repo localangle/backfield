@@ -87,13 +87,17 @@ For the chosen entity type `<E>` (location|person|organization) and kind, copy-t
 | Dismissals | `dismissals.py` | Do not edit. Call `load_dismissed_keys(..., check_id=<id>)` and `filter_dismissed_pairs` (cluster) or filter by `canonical_dismissal_key` (list), exactly like the reference. |
 | Registry | `checks.py` | Add a `CleanupCheckDef` to the matching `*_CLEANUP_CHECKS` tuple with `id`, `title`, `description`, `entity_type`, `kind`, and a `count=lambda session, ctx: <count_fn>(...)` wired from `CleanupCountContext`. **Counts auto-wire here — no router dispatch to edit.** |
 
-### API — `apps/stylebook-api/src/stylebook_api/routers/stylebook_cleanup.py`
+### API — `apps/stylebook-api/src/stylebook_api/`
+
+Check list routes live in `routers/stylebook_cleanup.py`; response models in `cleanup/schemas.py`;
+row hydration helpers in `cleanup/responses.py`. Merge, delete, and dismissal routes are in
+`routers/stylebook_cleanup_actions.py`.
 
 | Layer | Action |
 |-------|--------|
-| Response model | Add a `*Out` Pydantic model + `Paginated*Response` mirroring the reference (subclass `Canonical<E>Response`). |
-| List route | Add `GET /{stylebook_slug}/cleanup/checks/<id>` by copying the reference route; call your finder's `list_*` and the `_<E>_*_responses_with_counts` helper. |
-| Hydration helper | Reuse the existing `_<E>_responses_with_counts` / mismatch helper; add one only if your row shape is new. |
+| Response model | In `cleanup/schemas.py`, add a `*Out` Pydantic model + `Paginated*Response` mirroring the reference (subclass `Canonical<E>Response`). |
+| List route | Add `GET /{stylebook_slug}/cleanup/checks/<id>` by copying the reference route; call your finder's `list_*` and the `<e>_*_responses_with_counts` helper. |
+| Hydration helper | Reuse the existing `<e>_responses_with_counts` / mismatch helper in `cleanup/responses.py`; add one only if your row shape is new. |
 | Counts | **Nothing to add** — the hub `GET …/cleanup/checks` reads `check.count` from the registry. |
 | Cluster only | Merge + delete endpoints already exist per entity type — reuse; don't duplicate. |
 

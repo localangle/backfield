@@ -64,7 +64,7 @@ def check_database(engine: Engine) -> CheckStatus | str:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         return "ok"
-    except Exception as exc:  # noqa: BLE001 — readiness must not raise
+    except Exception as exc:
         return f"error: {exc}"
 
 
@@ -79,7 +79,7 @@ def check_redis(redis_url: str | None = None) -> CheckStatus | str:
         finally:
             client.close()
         return "ok"
-    except Exception as exc:  # noqa: BLE001 — readiness must not raise
+    except Exception as exc:
         return f"error: {exc}"
 
 

@@ -12,6 +12,9 @@ AI_CAPABILITY_DECISION = "decision"
 
 DEFAULT_AI_CURRENCY = "USD"
 
+# LLM used when a node has no model set, no catalog pin, and no ``DEFAULT_MODEL`` env override.
+DEFAULT_LLM_MODEL = "gpt-6-luna"
+
 # ``BackfieldAiCallRecord.cost_estimate_source`` — how ``estimated_cost`` was produced.
 COST_ESTIMATE_SOURCE_LITELLM = "litellm"
 COST_ESTIMATE_SOURCE_MANUAL = "manual"

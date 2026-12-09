@@ -8,7 +8,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from pydantic import BaseModel
-from sqlalchemy import String, and_, cast, exists, func, literal, or_
+from sqlalchemy import String, and_, cast, exists, false, func, literal, or_
 from sqlmodel import Session, col, select
 
 
@@ -63,7 +63,7 @@ def mention_has_quoted_first_occurrence(
         select(occurrence_model.id)
         .where(
             fk_col == mention_id_col,
-            occurrence_model.suppressed == False,  # noqa: E712
+            occurrence_model.suppressed == false(),
         )
         .order_by(
             col(occurrence_model.occurrence_order).asc().nulls_last(),
@@ -135,7 +135,7 @@ def _first_evidence_by_mention_id(
         select(occurrence_model)
         .where(
             col(mention_col).in_(mention_ids),
-            occurrence_model.suppressed == False,  # noqa: E712
+            occurrence_model.suppressed == false(),
         )
         .order_by(
             col(mention_col),
@@ -235,7 +235,7 @@ def occurrences_by_mention_id(
         select(occurrence_model)
         .where(
             mention_col == mention_id,
-            occurrence_model.suppressed == False,  # noqa: E712
+            occurrence_model.suppressed == false(),
         )
         .order_by(
             col(occurrence_model.occurrence_order).asc().nulls_last(),

@@ -13,7 +13,7 @@ from typing import Literal
 
 from backfield_db import BackfieldProject, SubstrateArticle
 from pydantic import BaseModel, Field, JsonValue
-from sqlalchemy import ColumnElement, and_, exists, func, or_
+from sqlalchemy import ColumnElement, and_, exists, false, func, or_, true
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING, CANONICAL_LINK_WAIVED
@@ -195,8 +195,8 @@ def _queue_filters(
         filters.append(
             exists().where(
                 mention_substrate == substrate.id,
-                models.mention.deleted == False,  # noqa: E712
-                models.mention.needs_review == True,  # noqa: E712
+                models.mention.deleted == false(),
+                models.mention.needs_review == true(),
             )
         )
     if date_filters.mentioned_from is not None or date_filters.mentioned_to is not None:

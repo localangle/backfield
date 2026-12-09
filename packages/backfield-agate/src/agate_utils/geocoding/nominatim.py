@@ -17,16 +17,16 @@ from geopy.exc import GeocoderQuotaExceeded, GeocoderServiceError, GeocoderTimed
 from geopy.geocoders import Nominatim
 from geopy.location import Location
 
-from agate_utils.geocoding.nominatim_cache import (
-    get_cached_search,
-    search_cache_key,
-    store_cached_search,
-)
 from agate_utils.geocoding.lookup_budget import (
     new_deadline,
     remaining_s,
     retry_delay_seconds,
     sleep_before_deadline,
+)
+from agate_utils.geocoding.nominatim_cache import (
+    get_cached_search,
+    search_cache_key,
+    store_cached_search,
 )
 from agate_utils.geocoding.provider_health import record_geocoder_http_status
 from agate_utils.geocoding.request_gate import (
@@ -157,32 +157,36 @@ class NominatimGeocoder:
         address_components = raw_data.get('address', {})
         
         return {
-            'country': address_components.get('country'),
-            'state': address_components.get('state') or address_components.get('province'),
-            'city': address_components.get('city') or address_components.get('town') or address_components.get('village'),
-            'postal_code': address_components.get('postcode'),
-            'place_type': address_components.get('type'),
-            'raw_data': raw_data
+            "country": address_components.get("country"),
+            "state": address_components.get("state") or address_components.get("province"),
+            "city": address_components.get("city")
+            or address_components.get("town")
+            or address_components.get("village"),
+            "postal_code": address_components.get("postcode"),
+            "place_type": address_components.get("type"),
+            "raw_data": raw_data,
         }
-    
-    def _location_to_result(self, location: Location, input_str: str, _placetype: str | None = None) -> GeocodingResult:
+
+    def _location_to_result(
+        self, location: Location, input_str: str, _placetype: str | None = None
+    ) -> GeocodingResult:
         """
         Convert a geopy Location object to a standardized GeocodingResult.
-        
+
         Args:
             location: geopy Location object
             input_str: Original input string that was geocoded
-            
+
         Returns:
             Standardized GeocodingResult object with nested structure
         """
-        raw_data = location.raw if hasattr(location, 'raw') else {}
-        
+        raw_data = location.raw if hasattr(location, "raw") else {}
+
         # Extract place_id for the id field
-        place_id = raw_data.get('place_id')
-        
+        place_id = raw_data.get("place_id")
+
         # Determine geometry type based on available data
-        boundingbox = raw_data.get('boundingbox')
+        boundingbox = raw_data.get("boundingbox")
         if boundingbox and len(boundingbox) == 4:
             # Nominatim returns [south, north, west, east]; convert to [west, south, east, north].
             try:
@@ -194,13 +198,17 @@ class NominatimGeocoder:
                 )
             except (ValueError, TypeError):
                 # Fallback to Point if bounding box is invalid
-                geometry = GeometryPoint(coordinates=[location.longitude or 0.0, location.latitude or 0.0])
+                geometry = GeometryPoint(
+                    coordinates=[location.longitude or 0.0, location.latitude or 0.0]
+                )
         else:
             # Create Point geometry from lat/lon
-            geometry = GeometryPoint(coordinates=[location.longitude or 0.0, location.latitude or 0.0])
-        
+            geometry = GeometryPoint(
+                coordinates=[location.longitude or 0.0, location.latitude or 0.0]
+            )
+
         result_id = f"nominatim:{place_id}" if place_id else None
-        
+
         # Create result data
         result_data = GeocodingResultData(
             id=result_id,
@@ -211,13 +219,9 @@ class NominatimGeocoder:
                 "nominatim_type": raw_data.get("type"),
             },
         )
-        
-        return GeocodingResult(
-            geocoder="nominatim",
-            input_str=input_str,
-            result=result_data
-        )
-    
+
+        return GeocodingResult(geocoder="nominatim", input_str=input_str, result=result_data)
+
     def geocode(
         self,
         query: str,
@@ -225,23 +229,23 @@ class NominatimGeocoder:
         country_codes: list[str] | None = None,
         viewbox: tuple[float, float, float, float] | None = None,
         bounded: bool = False,
-        placetype: str | None = None
+        placetype: str | None = None,
     ) -> GeocodingResult | list[GeocodingResult] | None:
         """
         Geocode an address or place name to coordinates.
-        
+
         Args:
             query: Address or place name to geocode
             exactly_one: If True, return single result; if False, return list
             country_codes: List of country codes to limit search (e.g., ['US', 'CA'])
             viewbox: Bounding box as (west, south, east, north) in decimal degrees
             bounded: If True, restrict results to the viewbox
-            
+
         Returns:
             GeocodingResult, list of GeocodingResult, or None if no results
         """
         self._enforce_rate_limit()
-        
+
         geocode_params = {
             "exactly_one": exactly_one,
             "language": "en",
@@ -251,7 +255,7 @@ class NominatimGeocoder:
         if viewbox:
             geocode_params["viewbox"] = viewbox
             geocode_params["bounded"] = bounded
-            
+
         if provider_cooldown_active("nominatim"):
             logger.debug("Nominatim cooling down; skipping geocode")
             return None
@@ -259,22 +263,19 @@ class NominatimGeocoder:
         geocoder = self._get_geocoder()
         for attempt in range(1, _NOMINATIM_MAX_HTTP_RETRIES + 1):
             try:
-                with acquire_geocode_request_slot(
-                    "nominatim", max_wait_s=remaining_s(deadline)
-                ):
+                with acquire_geocode_request_slot("nominatim", max_wait_s=remaining_s(deadline)):
                     results = geocoder.geocode(query, **geocode_params)
-            
+
                 if not results:
                     logger.warning("No Nominatim results")
                     return None
-            
+
                 if exactly_one:
                     return self._location_to_result(results, query, placetype)
                 return [
-                    self._location_to_result(location, query, placetype)
-                    for location in results
+                    self._location_to_result(location, query, placetype) for location in results
                 ]
-            
+
             except GateWaitTimeout:
                 logger.warning("Nominatim geocode gave up waiting for a request slot")
                 return None
@@ -299,7 +300,7 @@ class NominatimGeocoder:
                 logger.error("Unexpected Nominatim geocode error", exc_info=True)
                 return None
         return None
-    
+
     def search_raw(
         self,
         query: str,
@@ -313,7 +314,7 @@ class NominatimGeocoder:
     ) -> list[dict[str, Any]]:
         """
         Retrieve raw Nominatim search results for a query.
-        
+
         Args:
             query: Search text
             limit: Maximum number of results to return
@@ -321,7 +322,7 @@ class NominatimGeocoder:
             extratags: Whether to include additional tags
             namedetails: Whether to include name translations/details
             language: Preferred language for results
-        
+
         Returns:
             List of raw result dictionaries (possibly empty)
         """
@@ -352,9 +353,7 @@ class NominatimGeocoder:
 
         for attempt in range(1, _NOMINATIM_MAX_HTTP_RETRIES + 1):
             try:
-                with acquire_geocode_request_slot(
-                    "nominatim", max_wait_s=remaining_s(deadline)
-                ):
+                with acquire_geocode_request_slot("nominatim", max_wait_s=remaining_s(deadline)):
                     # Another worker may have fetched this query while we waited for the slot.
                     cached = get_cached_search(cache_key)
                     if cached is not None:
@@ -395,24 +394,25 @@ class NominatimGeocoder:
                 logger.error("Unexpected Nominatim search error", exc_info=True)
                 return []
         return []
-    
+
 
 ########## CONVENIENCE FUNCTIONS ##########
+
 
 def geocode_address(
     address: str,
     user_agent: str = "agate/1.0",
     country_codes: list[str] | None = None,
-    placetype: str | None = None
+    placetype: str | None = None,
 ) -> GeocodingResult | None:
     """
     Convenience function to geocode a single address.
-    
+
     Args:
         address: Address to geocode
         user_agent: User agent string for API requests
         country_codes: List of country codes to limit search
-        
+
     Returns:
         GeocodingResult or None if no results
     """
@@ -441,19 +441,15 @@ def search_places(
     )
 
 
-def geocode_address_raw(
-    address: str,
-    user_agent: str = "agate/1.0",
-    limit: int = 20
-) -> str | None:
+def geocode_address_raw(address: str, user_agent: str = "agate/1.0", limit: int = 20) -> str | None:
     """
     Convenience function to geocode an address and return raw JSON data as string.
-    
+
     Args:
         address: Address to geocode
         user_agent: User agent string for API requests
         limit: Maximum number of results to return (up to 10)
-        
+
     Returns:
         JSON string containing raw Nominatim results or None if no results
     """

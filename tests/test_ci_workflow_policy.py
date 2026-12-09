@@ -16,6 +16,10 @@ def test_ci_runs_credential_free_smoke_for_all_events() -> None:
     assert "make smoke-fast" in _CI
 
 
+def test_ci_checks_models_against_migrated_schema() -> None:
+    assert "make migrate-check" in _CI
+
+
 def test_provider_smoke_is_gated_to_canonical_trusted_events() -> None:
     assert "smoke-handoff:" in _CI
     assert "github.repository == 'localangle/backfield'" in _CI

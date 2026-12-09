@@ -11,6 +11,7 @@ from backfield_entities.catalog.canonical_meta import (
     parse_attr_clauses,
     typed_columns_for_value,
 )
+from pydantic import ValidationError
 
 
 def test_normalize_meta_type_slug() -> None:
@@ -25,7 +26,7 @@ def test_typed_columns_and_write() -> None:
     write = CanonicalMetaWrite(meta_type="Population", value_type="number", value=12000)
     assert write.meta_type == "population"
     assert write.value == 12000
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         CanonicalMetaWrite(meta_type="party", value_type="text", value=" ")
 
 

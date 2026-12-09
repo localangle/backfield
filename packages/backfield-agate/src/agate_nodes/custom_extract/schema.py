@@ -168,7 +168,7 @@ class _CustomRecordFieldsBase(BaseModel):
 
 
 def _make_field_coercer(coerce: Any) -> Any:
-    def _validator(cls: type, value: Any) -> Any:  # noqa: ANN401 - dynamic coercion
+    def _validator(cls: type, value: Any) -> Any:
         return coerce(value)
 
     return _validator

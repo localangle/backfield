@@ -283,7 +283,7 @@ def _apply_item(
     )
     geometry_changed = False
     if "geometry" in parsed.model_fields_set:
-        geometry_changed = _set_geometry(session, canonical, getattr(parsed, "geometry"))
+        geometry_changed = _set_geometry(session, canonical, parsed.geometry)
     saved_places: list[SubstrateLocation] = []
     saved_places_before: list[RowJson] = []
     if item.apply_geometry_to_saved_places:

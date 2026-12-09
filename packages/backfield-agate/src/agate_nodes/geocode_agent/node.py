@@ -1,11 +1,10 @@
 """GeocodeAgent node for intelligent geocoding using LLM reasoning."""
 
-import os
 import asyncio
-import time
 import logging
-from typing import List, Dict, Any, Optional, Tuple
-from pydantic import AliasChoices, BaseModel, Field, ConfigDict, model_validator
+import os
+import time
+from typing import Any
 
 from agate_runtime.context import AgateEnvContext
 from agate_runtime.upstream_input import flatten_upstream_inputs
@@ -13,6 +12,7 @@ from agate_utils.geocoding.provider_health import (
     begin_geocoder_health_tracking,
     end_geocoder_health_tracking,
 )
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from .agent import run_advanced_geocoding_agent
 from .location_limits import location_needs_review_entry, split_locations_for_geocoding
@@ -45,7 +45,7 @@ SUPPORTED_LOCATION_TYPES = frozenset(
 )
 
 
-def _flatten_executor_upstream_inputs(state: Dict[str, Any]) -> Dict[str, Any]:
+def _flatten_executor_upstream_inputs(state: dict[str, Any]) -> dict[str, Any]:
     """Hoist per-upstream payloads to top level (parity with PlaceExtract / Backfield executor)."""
     return flatten_upstream_inputs(state)
 
@@ -63,27 +63,31 @@ class GeocodeAgentParams(BaseModel):
         default=200,
         ge=1,
         le=1000,
-        description="Maximum number of locations to process per run (prevents timeouts, default: 200)"
+        description=(
+            "Maximum number of locations to process per run (prevents timeouts, default: 200)"
+        ),
     )
     perLocationTimeout: int = Field(
         default=300,
         ge=30,
         le=1800,
-        description="Timeout in seconds for each individual location (default: 5 minutes)"
+        description="Timeout in seconds for each individual location (default: 5 minutes)",
     )
     useCache: bool = Field(
         default=False,
-        description="Use Stylebook canonical matching and location cache before external geocoding"
+        description="Use Stylebook canonical matching and location cache before external geocoding",
     )
-    stylebookApiUrl: Optional[str] = Field(
+    stylebookApiUrl: str | None = Field(
         default=None,
-        description="Stylebook API URL for canonical matching (defaults to STYLEBOOK_API_URL env var)"
+        description=(
+            "Stylebook API URL for canonical matching (defaults to STYLEBOOK_API_URL env var)"
+        ),
     )
-    projectSlug: Optional[str] = Field(
+    projectSlug: str | None = Field(
         default=None,
-        description="Project slug for canonical matching (defaults to PROJECT_SLUG env var)"
+        description="Project slug for canonical matching (defaults to PROJECT_SLUG env var)",
     )
-    stylebookId: Optional[int] = Field(
+    stylebookId: int | None = Field(
         default=None,
         validation_alias=AliasChoices("stylebookId", "stylebook_id"),
         description="Stylebook id for DB-backed cache (worker: BACKFIELD_PROJECT_ID + useCache)",
@@ -113,19 +117,25 @@ class GeocodeAgentParams(BaseModel):
         default="",
         description="Provider model id for post-cache route_strategy JSON",
     )
-    evaluationAiModelConfigId: Optional[str] = Field(
+    evaluationAiModelConfigId: str | None = Field(
         default=None,
         description="Optional Backfield AI model config id (overrides evaluationModel when set)",
     )
-    geographicReasoningAiModelConfigId: Optional[str] = Field(
+    geographicReasoningAiModelConfigId: str | None = Field(
         default=None,
-        description="Optional Backfield AI model config id (overrides geographicReasoningModel when set)",
+        description=(
+            "Optional Backfield AI model config id "
+            "(overrides geographicReasoningModel when set)"
+        ),
     )
-    geographicEstimationAiModelConfigId: Optional[str] = Field(
+    geographicEstimationAiModelConfigId: str | None = Field(
         default=None,
-        description="Optional Backfield AI model config id (overrides geographicEstimationModel when set)",
+        description=(
+            "Optional Backfield AI model config id "
+            "(overrides geographicEstimationModel when set)"
+        ),
     )
-    routerAiModelConfigId: Optional[str] = Field(
+    routerAiModelConfigId: str | None = Field(
         default=None,
         description="Optional Backfield AI model config id (overrides routerModel when set)",
     )
@@ -167,17 +177,24 @@ class GeocodeAgentParams(BaseModel):
 # This is a simplified Place model that only includes the fields actually used by the geocode_agent
 class Place(BaseModel):
     """Place with optional geocoding data."""
+
     original_text: str = Field(description="Original text mentioning this place")
     description: str = Field(description="Description of the place in context")
-    location: Dict[str, Any] = Field(description="Location information as a dictionary")
-    geocoding: Optional[Dict[str, Any]] = Field(default=None, description="Geocoding data if available")
+    location: dict[str, Any] = Field(description="Location information as a dictionary")
+    geocoding: dict[str, Any] | None = Field(
+        default=None, description="Geocoding data if available"
+    )
+
 
 class GeocodeAgentOutput(BaseModel):
     """Output schema - passes through all state with consolidated places structure."""
-    model_config = ConfigDict(extra='allow')
-    
-    places: Dict[str, Any] = Field(description="Consolidated places structure with areas, points, etc.")
-    geocoder_provider_health: Optional[Dict[str, Dict[str, int]]] = Field(
+
+    model_config = ConfigDict(extra="allow")
+
+    places: dict[str, Any] = Field(
+        description="Consolidated places structure with areas, points, etc."
+    )
+    geocoder_provider_health: dict[str, dict[str, int]] | None = Field(
         default=None,
         description="Per-provider auth/rate-limit/http error counts for this geocode pass",
     )
@@ -204,12 +221,13 @@ async def run_geocode_agent_pipeline(
     *,
     log_label: str = "GeocodeAgent",
 ) -> GeocodeAgentOutput:
-    """Geocode locations using the LangGraph pipeline (cache → route_strategy → external geocode → consolidate)."""
+    """Geocode locations using the LangGraph pipeline.
+
+    Stages: cache, route_strategy, external geocode, consolidate.
+    """
     health_token = begin_geocoder_health_tracking()
     try:
-        return await _run_geocode_agent_pipeline_tracked(
-            inp, params, ctx, log_label=log_label
-        )
+        return await _run_geocode_agent_pipeline_tracked(inp, params, ctx, log_label=log_label)
     finally:
         # Snapshot is attached inside the tracked helper before return; reset context here.
         end_geocoder_health_tracking(health_token)
@@ -267,17 +285,17 @@ async def _run_geocode_agent_pipeline_tracked(
                     "cities": [],
                     "neighborhoods": [],
                     "regions": [],
-                    "other": []
+                    "other": [],
                 },
                 "points": [],
-                "needs_review": []
-            }
+                "needs_review": [],
+            },
         }
         # Include text at root level if found
         if text:
             output_data["text"] = text
         return _finalize(output_data)
-        
+
     # Handle empty locations list
     if not isinstance(locations_data, list) or len(locations_data) == 0:
         _pipe_log("Empty locations list found. Returning empty places structure.")
@@ -290,17 +308,17 @@ async def _run_geocode_agent_pipeline_tracked(
                     "cities": [],
                     "neighborhoods": [],
                     "regions": [],
-                    "other": []
+                    "other": [],
                 },
                 "points": [],
-                "needs_review": []
-            }
+                "needs_review": [],
+            },
         }
         # Include text at root level if found
         if text:
             output_data["text"] = text
         return _finalize(output_data)
-        
+
     # Filter for supported types. Unsupported extractions receive an explicit terminal disposition.
     filtered_locations = [
         loc
@@ -326,13 +344,15 @@ async def _run_geocode_agent_pipeline_tracked(
         )
 
     # Show what types we're processing
-    types_being_processed = set(loc.get('location', {}).get('type', '').lower() for loc in filtered_locations)
+    types_being_processed = set(
+        loc.get("location", {}).get("type", "").lower() for loc in filtered_locations
+    )
     _pipe_log(
         "Processing %s location(s) of type: %s",
         len(filtered_locations),
         ", ".join(types_being_processed),
     )
-        
+
     # Get API keys from context
     pelias_api_key = ctx.get_api_key("PELIAS_API_KEY")
     geocodio_api_key = ctx.get_api_key("GEOCODIO_API_KEY")
@@ -376,12 +396,12 @@ async def _run_geocode_agent_pipeline_tracked(
     cache_resolve = raw_resolve if callable(raw_resolve) else None
     geocode_cache_bundle = meta.get("geocode_cache_bundle")
     cache_bundle = geocode_cache_bundle if isinstance(geocode_cache_bundle, dict) else None
-        
+
     # Configuration for timeout handling
     PER_LOCATION_TIMEOUT = params.perLocationTimeout
     MAX_LOCATIONS = params.maxLocations
     CELERY_TIMEOUT_BUFFER = 300  # Stop 5 minutes before Celery timeout to allow cleanup
-        
+
     # Process each location through the agent and collect consolidated results
     all_consolidated_places = {
         "areas": {
@@ -390,10 +410,10 @@ async def _run_geocode_agent_pipeline_tracked(
             "cities": [],
             "neighborhoods": [],
             "regions": [],
-            "other": []
+            "other": [],
         },
         "points": [],
-        "needs_review": []
+        "needs_review": [],
     }
     for unsupported_loc in unsupported_locations:
         normalized_loc = unsupported_loc if isinstance(unsupported_loc, dict) else {}
@@ -404,13 +424,13 @@ async def _run_geocode_agent_pipeline_tracked(
                 "unsupported_location_type",
             )
         )
-        
+
     # Track processing stats
     start_time = time.time()
     processed_count = 0
     skipped_count = len(unsupported_locations)
     timeout_count = 0
-        
+
     # Limit number of locations to process; overflow goes to needs_review.
     locations_to_process, overflow_locations = split_locations_for_geocoding(
         filtered_locations,
@@ -418,7 +438,8 @@ async def _run_geocode_agent_pipeline_tracked(
     )
     if overflow_locations:
         logger.warning(
-            "Limiting processing to first %s of %s locations; %s overflow row(s) moved to needs_review",
+            "Limiting processing to first %s of %s locations; "
+            "%s overflow row(s) moved to needs_review",
             MAX_LOCATIONS,
             len(filtered_locations),
             len(overflow_locations),
@@ -435,17 +456,17 @@ async def _run_geocode_agent_pipeline_tracked(
 
     # Concurrency limit for parallel processing (default: 5 concurrent geocoding requests)
     MAX_CONCURRENT = int(os.getenv("GEOCODE_MAX_CONCURRENT", "10"))
-        
-    async def process_single_location(loc: dict, idx: int) -> Tuple[dict, Optional[dict], Optional[str]]:
+
+    async def process_single_location(loc: dict, idx: int) -> tuple[dict, dict | None, str | None]:
         """
         Process a single location and return (location_dict, result, error).
-            
+
         Returns:
             (loc, consolidated_result, error_message)
         """
-        location_info = loc.get('location', {})
-        location_name = location_info.get('full', '')
-            
+        location_info = loc.get("location", {})
+        location_name = location_info.get("full", "")
+
         try:
             _pipe_log(
                 "Processing [%s/%s]: %s (type: %s)",
@@ -454,25 +475,24 @@ async def _run_geocode_agent_pipeline_tracked(
                 location_name,
                 location_info.get("type", ""),
             )
-                
+
             # Extract extra fields (everything except nested location + verbatim quote).
             extra_fields = {
-                key: value
-                for key, value in loc.items()
-                if key not in ("location", "original_text")
+                key: value for key, value in loc.items() if key not in ("location", "original_text")
             }
-            # ``components`` live under ``location`` in PlaceExtract output; copy for DBOutput persistence.
+            # ``components`` live under ``location`` in PlaceExtract output; copy for DBOutput
+            # persistence.
             if isinstance(location_info, dict):
                 comps = location_info.get("components")
                 if isinstance(comps, dict):
                     extra_fields = {**extra_fields, "components": comps}
-                
+
             consolidated_result = await asyncio.wait_for(
                 run_advanced_geocoding_agent(
                     location_text=location_name,
-                    location_type=location_info.get('type', ''),
-                    location_components=location_info.get('components', {}),
-                    original_text=loc.get('original_text', ''),
+                    location_type=location_info.get("type", ""),
+                    location_components=location_info.get("components", {}),
+                    original_text=loc.get("original_text", ""),
                     extra_fields=extra_fields,
                     pelias_api_key=pelias_api_key,
                     brave_search_api_key=brave_search_api_key,
@@ -498,27 +518,28 @@ async def _run_geocode_agent_pipeline_tracked(
                 ),
                 timeout=PER_LOCATION_TIMEOUT,
             )
-                
+
             return (loc, consolidated_result, None)
-                
-        except asyncio.TimeoutError:
+
+        except TimeoutError:
             logger.warning(
                 f"Location {location_name} exceeded {PER_LOCATION_TIMEOUT}s timeout. "
                 f"Skipping and adding to needs_review."
             )
             return (loc, None, f"Geocoding timeout after {PER_LOCATION_TIMEOUT}s")
-                
+
         except Exception as e:
             logger.error(f"Error geocoding {location_name}: {str(e)}")
             return (loc, None, str(e))
-        
+
     # Check timeout before starting parallel processing
     elapsed_time = time.time() - start_time
     remaining_time = TASK_SOFT_TIME_LIMIT - elapsed_time
-        
+
     if remaining_time < CELERY_TIMEOUT_BUFFER:
         logger.warning(
-            f"Approaching Celery timeout before starting (elapsed: {elapsed_time:.1f}s, remaining: {remaining_time:.1f}s). "
+            f"Approaching Celery timeout before starting (elapsed: {elapsed_time:.1f}s, "
+            f"remaining: {remaining_time:.1f}s). "
             f"Skipping all {len(locations_to_process)} locations."
         )
         skipped_count += len(locations_to_process)
@@ -534,22 +555,19 @@ async def _run_geocode_agent_pipeline_tracked(
     else:
         # Process locations in parallel with concurrency limit
         semaphore = asyncio.Semaphore(MAX_CONCURRENT)
-            
+
         async def process_with_semaphore(loc: dict, idx: int):
             """Process a location with semaphore to limit concurrency."""
             async with semaphore:
                 return await process_single_location(loc, idx)
-            
+
         # Create tasks for all locations (semaphore will limit concurrent execution)
-        tasks = [
-            process_with_semaphore(loc, idx)
-            for idx, loc in enumerate(locations_to_process)
-        ]
-            
+        tasks = [process_with_semaphore(loc, idx) for idx, loc in enumerate(locations_to_process)]
+
         # Process all tasks in parallel (semaphore ensures max concurrency)
         # Use return_exceptions=True so one failure doesn't stop others
         results = await asyncio.gather(*tasks, return_exceptions=True)
-            
+
         # Process results
         for loc_for_result, result in zip(locations_to_process, results, strict=True):
             if isinstance(result, Exception):
@@ -563,11 +581,11 @@ async def _run_geocode_agent_pipeline_tracked(
                 )
                 processed_count += 1
                 continue
-                
+
             loc, consolidated_result, error_msg = result
-            location_info = loc.get('location', {})
-            location_name = location_info.get('full', '')
-                
+            location_info = loc.get("location", {})
+            location_name = location_info.get("full", "")
+
             if error_msg:
                 # Handle timeout or error
                 if "timeout" in error_msg.lower():
@@ -582,27 +600,37 @@ async def _run_geocode_agent_pipeline_tracked(
                     )
                 )
                 processed_count += 1
-            elif (
-                consolidated_result
-                and _places_have_terminal_output(consolidated_result.get("places"))
+            elif consolidated_result and _places_have_terminal_output(
+                consolidated_result.get("places")
             ):
                 places = consolidated_result["places"]
-                    
+
                 # Merge the consolidated results with deduplication
-                for area_type in ["states", "counties", "cities", "neighborhoods", "regions", "other"]:
+                for area_type in [
+                    "states",
+                    "counties",
+                    "cities",
+                    "neighborhoods",
+                    "regions",
+                    "other",
+                ]:
                     if places.get("areas", {}).get(area_type):
                         # Get existing IDs to avoid duplicates
-                        existing_ids = {item.get("id") for item in all_consolidated_places["areas"][area_type] if item.get("id")}
-                            
+                        existing_ids = {
+                            item.get("id")
+                            for item in all_consolidated_places["areas"][area_type]
+                            if item.get("id")
+                        }
+
                         # Only add items that don't already exist
                         for item in places["areas"][area_type]:
                             if item.get("id") not in existing_ids:
                                 all_consolidated_places["areas"][area_type].append(item)
                                 existing_ids.add(item.get("id"))
-                    
+
                 if places.get("points"):
                     all_consolidated_places["points"].extend(places["points"])
-                    
+
                 if places.get("needs_review"):
                     for review_entry in places["needs_review"]:
                         if isinstance(review_entry, dict) and not review_entry.get("reason_code"):
@@ -612,7 +640,7 @@ async def _run_geocode_agent_pipeline_tracked(
                                 or "geocoding_needs_review",
                             }
                         all_consolidated_places["needs_review"].append(review_entry)
-                    
+
                 _pipe_log("Success: %s", location_name)
                 processed_count += 1
             else:
@@ -625,7 +653,7 @@ async def _run_geocode_agent_pipeline_tracked(
                     )
                 )
                 processed_count += 1
-        
+
     total_time = time.time() - start_time
     logger.info(
         f"{log_label} completed: {processed_count} processed, {timeout_count} timed out, "
@@ -646,6 +674,7 @@ async def _run_geocode_agent_pipeline_tracked(
 
 
 ########## AGENT NODE ##########
+
 
 class GeocodeAgent:
     """

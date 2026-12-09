@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from agate_utils.geocoding.geocoding_types import (
     GeocodingResult,
@@ -207,7 +207,7 @@ class StreetRoad(Area):
 
     def __init__(self, name: str, city: str = "", state: str = "", country: str = "US", **kwargs):
         super().__init__(name=name, city=city, state_abbr=state, country=country, **kwargs)
-        self._geocode_hints: Optional[str] = None
+        self._geocode_hints: str | None = None
 
     ########## PRIVATE/HELPER METHODS ##########
 
@@ -250,7 +250,7 @@ class StreetRoad(Area):
 
     def _union_pelias_street_bboxes(
         self, candidates: list[GeocodingResult]
-    ) -> Optional[GeocodingResult]:
+    ) -> GeocodingResult | None:
         accepted = [c for c in candidates if self._candidate_accepted(c)]
         if not accepted:
             return None
@@ -260,12 +260,21 @@ class StreetRoad(Area):
         east_values: list[float] = []
         north_values: list[float] = []
         for cand in accepted:
-            conf = cand.result.confidence if cand.result and isinstance(cand.result.confidence, dict) else {}
+            conf = (
+                cand.result.confidence
+                if cand.result and isinstance(cand.result.confidence, dict)
+                else {}
+            )
             bbox = conf.get("pelias_bbox")
             if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
                 continue
             try:
-                west, south, east, north = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+                west, south, east, north = (
+                    float(bbox[0]),
+                    float(bbox[1]),
+                    float(bbox[2]),
+                    float(bbox[3]),
+                )
             except (TypeError, ValueError):
                 continue
             if not _validate_bbox(west, south, east, north):
@@ -287,7 +296,9 @@ class StreetRoad(Area):
 
         geometry = GeometryPolygon(
             type="Polygon",
-            coordinates=bbox_west_south_east_north_to_polygon_coordinates([west, south, east, north]),
+            coordinates=bbox_west_south_east_north_to_polygon_coordinates(
+                [west, south, east, north]
+            ),
         )
         label = f"{self.name}, {self.city}, {self.state_abbr}".strip(", ")
         result_data = GeocodingResultData(
@@ -306,7 +317,7 @@ class StreetRoad(Area):
             result=result_data,
         )
 
-    async def _geocode_pelias_street(self, pelias_api_key: str) -> Optional[GeocodingResult]:
+    async def _geocode_pelias_street(self, pelias_api_key: str) -> GeocodingResult | None:
         query_names = [self.name, *_route_aliases(self.name)]
         # Preserve insertion order while de-duplicating.
         seen: set[str] = set()
@@ -343,7 +354,7 @@ class StreetRoad(Area):
 
     async def _create_llm_bounding_box(
         self, raw_json: str, original_text: str, openai_api_key: str
-    ) -> Optional[GeocodingResult]:
+    ) -> GeocodingResult | None:
         try:
             geocode_hints = (self._geocode_hints or "").strip() or "(none)"
             prompt = _load_prompt().format(
@@ -402,14 +413,14 @@ class StreetRoad(Area):
             logger.error("Error creating LLM bounding box from raw JSON: %s", exc)
             return None
 
-    def _create_bbox_from_raw_data(self, raw_data: List[Dict]) -> Optional[GeocodingResult]:
+    def _create_bbox_from_raw_data(self, raw_data: list[dict]) -> GeocodingResult | None:
         if not raw_data:
             return None
 
-        west_values: List[float] = []
-        south_values: List[float] = []
-        east_values: List[float] = []
-        north_values: List[float] = []
+        west_values: list[float] = []
+        south_values: list[float] = []
+        east_values: list[float] = []
+        north_values: list[float] = []
 
         for segment in raw_data:
             bbox = segment.get("boundingbox", [])
@@ -456,11 +467,11 @@ class StreetRoad(Area):
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
-        original_text: Optional[str] = None,
-    ) -> Optional[GeocodingResult]:
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
+        original_text: str | None = None,
+    ) -> GeocodingResult | None:
         del geocodio_api_key  # unused — street spans use Pelias/Nominatim only
         logger.info("Geocoding street/road: %s in %s, %s", self.name, self.city, self.state_abbr)
 
@@ -486,7 +497,9 @@ class StreetRoad(Area):
                     if alias == self.name:
                         continue
                     alt_query = _query_string(alias, city_for_query, self.state_abbr, self.country)
-                    raw_json = geocode_address_raw(address=alt_query, user_agent="agate/1.0", limit=20)
+                    raw_json = geocode_address_raw(
+                        address=alt_query, user_agent="agate/1.0", limit=20
+                    )
                     if raw_json:
                         query = alt_query
                         break

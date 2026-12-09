@@ -56,16 +56,24 @@ class SubstratePersonSemanticDocument(SQLModel, table=True):
             "active",
             "stale",
         ),
+        Index("ix_substrate_person_sem_doc_project_id", "project_id"),
+        Index("ix_substrate_person_sem_doc_article_id", "article_id"),
+        Index("ix_substrate_person_sem_doc_person_id", "person_id"),
+        Index("ix_substrate_person_sem_doc_person_mention_id", "person_mention_id"),
+        Index(
+            "ix_substrate_person_sem_doc_person_mention_occurrence_id",
+            "person_mention_occurrence_id",
+        ),
+        Index("ix_substrate_person_sem_doc_source_hash", "source_hash"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    person_id: int = Field(foreign_key="substrate_person.id", index=True)
-    person_mention_id: int = Field(foreign_key="substrate_person_mention.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id")
+    article_id: int = Field(foreign_key="substrate_article.id")
+    person_id: int = Field(foreign_key="substrate_person.id")
+    person_mention_id: int = Field(foreign_key="substrate_person_mention.id")
     person_mention_occurrence_id: int = Field(
         foreign_key="substrate_person_mention_occurrence.id",
-        index=True,
     )
     document_kind: str = Field(
         default=SEMANTIC_DOCUMENT_KIND_MENTION_OCCURRENCE,
@@ -76,7 +84,7 @@ class SubstratePersonSemanticDocument(SQLModel, table=True):
         ),
     )
     search_text: str = Field(sa_column=Column(Text, nullable=False))
-    source_hash: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    source_hash: str = Field(sa_column=Column(Text, nullable=False))
     active: bool = Field(
         default=True,
         sa_column=Column(Boolean, nullable=False, server_default="true"),
@@ -141,19 +149,25 @@ class SubstrateOrganizationSemanticDocument(SQLModel, table=True):
             "active",
             "stale",
         ),
+        Index("ix_substrate_organization_sem_doc_project_id", "project_id"),
+        Index("ix_substrate_organization_sem_doc_article_id", "article_id"),
+        Index("ix_substrate_organization_sem_doc_organization_id", "organization_id"),
+        Index(
+            "ix_substrate_organization_sem_doc_organization_mention_id", "organization_mention_id"
+        ),
+        Index("ix_sub_org_sem_doc_org_mention_occ_id", "organization_mention_occurrence_id"),
+        Index("ix_substrate_organization_sem_doc_source_hash", "source_hash"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    organization_id: int = Field(foreign_key="substrate_organization.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id")
+    article_id: int = Field(foreign_key="substrate_article.id")
+    organization_id: int = Field(foreign_key="substrate_organization.id")
     organization_mention_id: int = Field(
         foreign_key="substrate_organization_mention.id",
-        index=True,
     )
     organization_mention_occurrence_id: int = Field(
         foreign_key="substrate_organization_mention_occurrence.id",
-        index=True,
     )
     document_kind: str = Field(
         default=SEMANTIC_DOCUMENT_KIND_MENTION_OCCURRENCE,
@@ -164,7 +178,7 @@ class SubstrateOrganizationSemanticDocument(SQLModel, table=True):
         ),
     )
     search_text: str = Field(sa_column=Column(Text, nullable=False))
-    source_hash: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    source_hash: str = Field(sa_column=Column(Text, nullable=False))
     active: bool = Field(
         default=True,
         sa_column=Column(Boolean, nullable=False, server_default="true"),
@@ -229,16 +243,24 @@ class SubstrateLocationSemanticDocument(SQLModel, table=True):
             "active",
             "stale",
         ),
+        Index("ix_substrate_location_sem_doc_project_id", "project_id"),
+        Index("ix_substrate_location_sem_doc_article_id", "article_id"),
+        Index("ix_substrate_location_sem_doc_location_id", "location_id"),
+        Index("ix_substrate_location_sem_doc_location_mention_id", "location_mention_id"),
+        Index(
+            "ix_substrate_location_sem_doc_location_mention_occurrence_id",
+            "location_mention_occurrence_id",
+        ),
+        Index("ix_substrate_location_sem_doc_source_hash", "source_hash"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    location_id: int = Field(foreign_key="substrate_location.id", index=True)
-    location_mention_id: int = Field(foreign_key="substrate_location_mention.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id")
+    article_id: int = Field(foreign_key="substrate_article.id")
+    location_id: int = Field(foreign_key="substrate_location.id")
+    location_mention_id: int = Field(foreign_key="substrate_location_mention.id")
     location_mention_occurrence_id: int = Field(
         foreign_key="substrate_location_mention_occurrence.id",
-        index=True,
     )
     document_kind: str = Field(
         default=SEMANTIC_DOCUMENT_KIND_MENTION_OCCURRENCE,
@@ -249,7 +271,7 @@ class SubstrateLocationSemanticDocument(SQLModel, table=True):
         ),
     )
     search_text: str = Field(sa_column=Column(Text, nullable=False))
-    source_hash: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    source_hash: str = Field(sa_column=Column(Text, nullable=False))
     active: bool = Field(
         default=True,
         sa_column=Column(Boolean, nullable=False, server_default="true"),

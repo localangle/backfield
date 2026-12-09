@@ -417,7 +417,11 @@ def _has_address_number(tagged: dict[str, str]) -> bool:
 
 def _parenthetical_segments(text: str) -> list[str]:
     """Return non-empty parenthetical interiors from ``text``."""
-    return [match.group(1).strip() for match in _PARENTHETICAL_RE.finditer(text) if match.group(1).strip()]
+    return [
+        match.group(1).strip()
+        for match in _PARENTHETICAL_RE.finditer(text)
+        if match.group(1).strip()
+    ]
 
 
 def _is_mailing_street_candidate(value: str) -> bool:

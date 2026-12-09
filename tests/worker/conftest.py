@@ -14,7 +14,11 @@ from backfield_db import (
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from backfield_entities.ingest.db_output_settings import DbOutputCanonicalSettings
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker import celery_app as worker_celery
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
+from worker.jobs import stylebook as stylebook_jobs
+from worker.jobs import webhooks as webhook_jobs
 
 from tests.worker.s3_batch_helpers import spec_with_s3
 
@@ -52,10 +56,11 @@ def batch_engine(tmp_path, monkeypatch):
 
     engine = create_engine(url, connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(worker_tasks, "get_engine", lambda: engine)
+    for job_module in (run_jobs, s3_jobs, stylebook_jobs, webhook_jobs):
+        monkeypatch.setattr(job_module, "get_engine", lambda: engine)
 
-    worker_tasks.celery_app.conf.task_always_eager = True
-    worker_tasks.celery_app.conf.task_eager_propagates = True
+    worker_celery.celery_app.conf.task_always_eager = True
+    worker_celery.celery_app.conf.task_eager_propagates = True
 
     with Session(engine) as session:
         org = BackfieldOrganization(name="O", slug="o-s3")
@@ -91,6 +96,6 @@ def batch_engine(tmp_path, monkeypatch):
 
     yield engine, gid
 
-    worker_tasks.celery_app.conf.task_always_eager = False
-    worker_tasks.celery_app.conf.task_eager_propagates = False
+    worker_celery.celery_app.conf.task_always_eager = False
+    worker_celery.celery_app.conf.task_eager_propagates = False
     db_session._engine = None

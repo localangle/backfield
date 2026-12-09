@@ -34,7 +34,7 @@ from backfield_entities.entities.linking.shortlist import substrate_match_shortl
 from backfield_entities.entities.person.recall import person_other_names
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, or_
+from sqlalchemy import exists, false, or_, true
 from sqlmodel import Session, col, func, select
 
 from stylebook_api.catalog_scope import StylebookSlugQuery
@@ -114,8 +114,8 @@ def open_candidate_filters(
         filters.append(
             exists().where(
                 SubstratePersonMention.person_id == SubstratePerson.id,
-                SubstratePersonMention.deleted == False,  # noqa: E712
-                SubstratePersonMention.needs_review == True,  # noqa: E712
+                SubstratePersonMention.deleted == false(),
+                SubstratePersonMention.needs_review == true(),
             )
         )
     return filters
@@ -409,7 +409,7 @@ def _first_occurrence_text_by_mention_id(
         select(SubstratePersonMentionOccurrence)
         .where(
             col(SubstratePersonMentionOccurrence.person_mention_id).in_(mention_ids),
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstratePersonMentionOccurrence.person_mention_id),
@@ -459,9 +459,9 @@ def candidate_context(
             .join(SubstrateArticle, SubstrateArticle.id == SubstratePersonMention.article_id)
             .where(
                 SubstratePersonMention.person_id == int(substrate_person_id),
-                SubstratePersonMention.deleted == False,  # noqa: E712
+                SubstratePersonMention.deleted == false(),
                 SubstrateArticle.project_id == int(proj.id),
-                SubstrateArticle.deleted == False,  # noqa: E712
+                SubstrateArticle.deleted == false(),
             )
             .order_by(col(SubstratePersonMention.updated_at).desc())
             .limit(limit)

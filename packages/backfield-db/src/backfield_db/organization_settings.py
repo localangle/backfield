@@ -22,7 +22,7 @@ class MapDefaultViewport(BaseModel):
             out = float(value)
         except (TypeError, ValueError) as err:
             raise ValueError("must be a number") from err
-        if not (out == out) or out in (float("inf"), float("-inf")):  # noqa: PLR0124
+        if not (out == out) or out in (float("inf"), float("-inf")):
             raise ValueError("must be a finite number")
         return out
 

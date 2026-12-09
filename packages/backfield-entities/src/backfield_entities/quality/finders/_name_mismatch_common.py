@@ -11,9 +11,6 @@ MAX_MISMATCH_EXAMPLES = 3
 LOCATION_NAME_MISMATCH_CHECK_ID = "mismatched-locations"
 PERSON_NAME_MISMATCH_CHECK_ID = "mismatched-people"
 ORGANIZATION_NAME_MISMATCH_CHECK_ID = "mismatched-organizations"
-ORG_TRIGRAM_CANDIDATE_FLOOR = 0.30
-
-
 @dataclass
 class CanonicalMismatchAgg:
     count: int = 0

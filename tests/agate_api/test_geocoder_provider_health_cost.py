@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 
-from api.routers.runs import (
-    _geocoder_health_from_node_outputs,
-    _geocoder_provider_health_for_run,
+from api.runs.ai_costs import (
     _merge_geocoder_health_maps,
+    geocoder_provider_health_for_run,
 )
 
 
@@ -25,22 +24,8 @@ def test_merge_geocoder_health_maps_sums_counts() -> None:
     assert merged["pelias"]["rate_limit"] == 2
 
 
-def test_geocoder_health_from_node_outputs_reads_geocode_agent_contribution() -> None:
-    from_outputs = _geocoder_health_from_node_outputs(
-        {
-            "geo": {
-                "places": {},
-                "geocoder_provider_health": {
-                    "pelias": {"auth_error": 5, "rate_limit": 0, "http_error": 0}
-                },
-            }
-        }
-    )
-    assert from_outputs["pelias"]["auth_error"] == 5
-
-
 def test_geocoder_health_for_run_reads_the_run_result_only() -> None:
-    rows, degraded = _geocoder_provider_health_for_run(
+    rows, degraded = geocoder_provider_health_for_run(
         json.dumps(
             {
                 "geo": {

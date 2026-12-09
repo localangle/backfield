@@ -28,6 +28,8 @@ make ui-build
 `ui-typecheck` and `ui-test` install locked dependencies in `packages/backfield-ui` and each app,
 then run TypeScript checks and the package/app test suites. For `apps/agate-ui`, both targets run
 `npm run sync-nodes` first so the gitignored node registry exists before `tsc` or tests.
+`ui-typecheck` also runs ESLint on `apps/agate-ui` (`npm run lint`): React hook rule violations
+fail the check; hook dependency warnings are reported without failing it.
 The UI build targets install locked dependencies before running the production build.
 
 ## Test layout

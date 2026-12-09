@@ -553,7 +553,7 @@ function GuidedFlowCanvasInner({
 
   const modelNodes = useMemo(
     () => buildModelNodes(scaffoldModel, inputNode, outputNode, exitingNodeIds),
-    [exitingNodeIds, inputNode, outputNode, nodesLayoutKey, scaffoldModel],
+    [exitingNodeIds, inputNode, outputNode, scaffoldModel],
   )
 
   const [nodes, setNodes, onNodesChange] = useNodesState(modelNodes)

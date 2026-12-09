@@ -39,11 +39,6 @@ def stylebook_slugs_by_id(session: Session, stylebook_ids: set[int]) -> dict[int
     return {int(row.id): str(row.slug) for row in rows if row.id is not None}
 
 
-def resolve_public_stylebook_slug(session: Session, project: BackfieldProject) -> str | None:
-    stylebook_id = resolve_public_stylebook_id(session, project)
-    return stylebook_slugs_by_id(session, {stylebook_id}).get(stylebook_id)
-
-
 def get_public_person_canonical(
     session: Session,
     *,

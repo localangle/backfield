@@ -11,7 +11,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from api.routers import runs as run_routes
+from api.runs import run_state
 from backfield_db import (
     AgateGraph,
     AgateProcessedItem,
@@ -21,7 +21,7 @@ from backfield_db import (
 )
 from sqlalchemy import delete
 from sqlmodel import Session, create_engine, select
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -98,10 +98,10 @@ def test_cancel_wins_before_worker_stores_completion() -> None:
                 ).one()
                 now = datetime.now(UTC)
                 run.status = "failed"
-                run.error_message = run_routes._RUN_CANCELLED_MESSAGE
+                run.error_message = run_state.RUN_CANCELLED_MESSAGE
                 run.updated_at = now
                 session.add(run)
-                run_routes._cancel_processed_items(session, run_id, now=now)
+                run_state.cancel_processed_items(session, run_id, now=now)
                 session.flush()
                 cancellation_applied.set()
                 assert allow_cancellation_commit.wait(timeout=10)
@@ -112,7 +112,7 @@ def test_cancel_wins_before_worker_stores_completion() -> None:
             assert item_id is not None
             assert claimed_at is not None
             with Session(engine) as session:
-                stored = worker_tasks._update_processed_item_outcome_if_active(
+                stored = run_jobs._update_processed_item_outcome_if_active(
                     session,
                     item_id=item_id,
                     run_id=run_id,
@@ -145,9 +145,9 @@ def test_cancel_wins_before_worker_stores_completion() -> None:
             assert run is not None
             assert item is not None
             assert run.status == "failed"
-            assert run.error_message == run_routes._RUN_CANCELLED_MESSAGE
+            assert run.error_message == run_state.RUN_CANCELLED_MESSAGE
             assert item.status == "failed"
-            assert item.error_message == run_routes._RUN_CANCELLED_MESSAGE + " (was running)"
+            assert item.error_message == run_state.RUN_CANCELLED_MESSAGE + " (was running)"
             assert item.result_json is None
     finally:
         allow_cancellation_commit.set()

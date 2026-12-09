@@ -18,7 +18,6 @@ from backfield_entities.geo.geometry_bind import (
     geometry_is_geography_safe,
     normalize_geojson_type,
 )
-from backfield_entities.geo.rebind_postgis import rebind_missing_location_postgis_geometry
 from sqlmodel import Session, SQLModel, create_engine
 
 ROUTE_W_MULTIPOLYGON: dict = {
@@ -163,65 +162,6 @@ def test_assign_geojson_geometry_rejects_unconvertible_shape() -> None:
         session.refresh(row)
         assert row.geometry is not None
         assert row.geometry_json == {"type": "Point", "coordinates": [0, 0]}
-
-
-def test_rebind_missing_postgis_from_geometry_json() -> None:
-    engine = create_engine("sqlite://", echo=False)
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        sb_id, project_id = _seed_project(session, slug_suffix="rebind")
-        canon = StylebookLocationCanonical(
-            stylebook_id=sb_id,
-            label="Route W",
-            slug="route-w",
-            location_type="street_road",
-            primary_substrate_location_id=None,
-            status="active",
-            geometry_json=ROUTE_W_MULTIPOLYGON,
-            geometry_type="MultiPolygon",
-            geometry=None,
-            h3_cell="8826550d37fffff",
-            h3_resolution=8,
-        )
-        session.add(canon)
-        session.commit()
-        session.refresh(canon)
-
-        loc = SubstrateLocation(
-            project_id=project_id,
-            name="Route W",
-            normalized_name="route w",
-            location_type="street_road",
-            identity_fingerprint="fp-route-w-rebind",
-            stylebook_location_canonical_id=str(canon.id),
-            geometry_json=ROUTE_W_MULTIPOLYGON,
-            geometry_type="MultiPolygon",
-            geometry=None,
-            h3_cell="8826550d37fffff",
-            h3_resolution=8,
-        )
-        session.add(loc)
-        session.commit()
-        session.refresh(loc)
-        sid = int(loc.id)  # type: ignore[arg-type]
-        cid = str(canon.id)
-
-        dry = rebind_missing_location_postgis_geometry(session, dry_run=True)
-        assert dry.rebound_count == 2
-        assert cid in dry.canonical_ids
-        assert sid in dry.substrate_ids
-        session.refresh(loc)
-        assert loc.geometry is None
-
-        applied = rebind_missing_location_postgis_geometry(session, dry_run=False)
-        session.commit()
-        assert applied.rebound_count == 2
-        session.refresh(loc)
-        session.refresh(canon)
-        assert loc.geometry is not None
-        assert str(loc.geometry).startswith("MULTIPOLYGON")
-        assert canon.geometry is not None
-        assert str(canon.geometry).startswith("MULTIPOLYGON")
 
 
 WORLD_BOX_POLYGON: dict = {

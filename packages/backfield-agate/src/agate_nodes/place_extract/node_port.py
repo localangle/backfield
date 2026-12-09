@@ -22,6 +22,7 @@ from agate_runtime.context import AgateEnvContext
 from agate_runtime.upstream_input import flatten_upstream_inputs
 from agate_utils.llm import call_llm
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.extraction.chunked_entity_extract import (
@@ -71,8 +72,8 @@ class PlaceExtractParams(BaseModel):
     """Parameters for PlaceExtract node."""
 
     model: str = Field(
-        default="gpt-4o-mini",
-        description="LLM model to use (e.g., gpt-4o-mini, gpt-5, claude-haiku-4-5-20251001)",
+        default=DEFAULT_LLM_MODEL,
+        description="LLM model to use (e.g., gpt-6-luna, gpt-6-sol, claude-haiku-4-5-20251001)",
     )
     aiModelConfigId: str | None = Field(
         default=None,
@@ -106,7 +107,7 @@ class PlaceExtractParams(BaseModel):
     def _coerce_empty_model_string(self) -> PlaceExtractParams:
         """Saved graphs may persist ``model: \"\"`` which overrides the Field default."""
         if not (self.model or "").strip():
-            return self.model_copy(update={"model": "gpt-4o-mini"})
+            return self.model_copy(update={"model": DEFAULT_LLM_MODEL})
         return self
 
 

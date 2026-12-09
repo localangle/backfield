@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from backfield_ai.constants import DEFAULT_LLM_MODEL
+
 logger = logging.getLogger(__name__)
 
 # When LiteLLM has no context metadata for a model, assume a large modern window
@@ -53,7 +55,7 @@ def resolve_model_context_limits(litellm_model: str) -> ModelContextLimits:
         import litellm
 
         info = litellm.get_model_info(model)
-    except Exception as exc:  # noqa: BLE001 - provider metadata is best-effort
+    except Exception as exc:
         logger.debug("LiteLLM get_model_info failed for %s: %s", model, exc)
         info = None
 
@@ -82,14 +84,14 @@ def resolve_model_context_limits(litellm_model: str) -> ModelContextLimits:
 
 def count_message_tokens(litellm_model: str, messages: list[dict[str, str]]) -> int:
     """Count tokens for chat messages; fall back to char approximation."""
-    model = (litellm_model or "").strip() or "gpt-4o-mini"
+    model = (litellm_model or "").strip() or DEFAULT_LLM_MODEL
     try:
         import litellm
 
         counted = litellm.token_counter(model=model, messages=messages)
         if isinstance(counted, int) and counted >= 0:
             return counted
-    except Exception as exc:  # noqa: BLE001 - best-effort counter
+    except Exception as exc:
         logger.debug("LiteLLM token_counter failed for %s: %s", model, exc)
 
     total_chars = sum(len(str(message.get("content", ""))) for message in messages)

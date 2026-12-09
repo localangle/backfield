@@ -1,6 +1,7 @@
 """LangGraph agent for intelligent geocoding with fallback strategies."""
 
-from typing import Any, Optional
+from typing import Any
+
 from langgraph.graph import END, StateGraph  # type: ignore
 
 from .nodes import (
@@ -65,29 +66,29 @@ async def run_geocoding_agent(
     location_type: str,
     location_components: dict,
     original_text: str,
-    extra_fields: Optional[dict] = None,
-    pelias_api_key: Optional[str] = None,
-    geocodio_api_key: Optional[str] = None,
-    openai_api_key: Optional[str] = None,
-    brave_search_api_key: Optional[str] = None,
+    extra_fields: dict | None = None,
+    pelias_api_key: str | None = None,
+    geocodio_api_key: str | None = None,
+    openai_api_key: str | None = None,
+    brave_search_api_key: str | None = None,
     use_cache: bool = False,
-    stylebook_api_url: Optional[str] = None,
-    project_slug: Optional[str] = None,
-    organization_id: Optional[int] = None,
-    service_api_token: Optional[str] = None,
-    cache_resolve: Optional[CacheResolveFn] = None,
-    geocode_cache_bundle: Optional[dict[str, Any]] = None,
+    stylebook_api_url: str | None = None,
+    project_slug: str | None = None,
+    organization_id: int | None = None,
+    service_api_token: str | None = None,
+    cache_resolve: CacheResolveFn | None = None,
+    geocode_cache_bundle: dict[str, Any] | None = None,
     use_cache_llm_ambiguous_sanity: bool = True,
     use_cache_llm_miss_recall: bool = False,
-    evaluation_llm_model: Optional[str] = None,
-    router_llm_model: Optional[str] = None,
-    geographic_reasoning_llm_model: Optional[str] = None,
-    geographic_estimation_llm_model: Optional[str] = None,
-    evaluation_ai_model_config_id: Optional[str] = None,
-    router_ai_model_config_id: Optional[str] = None,
-    geographic_reasoning_ai_model_config_id: Optional[str] = None,
-    geographic_estimation_ai_model_config_id: Optional[str] = None,
-) -> Optional[dict]:
+    evaluation_llm_model: str | None = None,
+    router_llm_model: str | None = None,
+    geographic_reasoning_llm_model: str | None = None,
+    geographic_estimation_llm_model: str | None = None,
+    evaluation_ai_model_config_id: str | None = None,
+    router_ai_model_config_id: str | None = None,
+    geographic_reasoning_ai_model_config_id: str | None = None,
+    geographic_estimation_ai_model_config_id: str | None = None,
+) -> dict | None:
     """
     Run the geocoding agent workflow for a single location.
     
@@ -158,29 +159,29 @@ async def run_advanced_geocoding_agent(
     location_type: str,
     location_components: dict,
     original_text: str,
-    extra_fields: Optional[dict] = None,
-    pelias_api_key: Optional[str] = None,
-    geocodio_api_key: Optional[str] = None,
-    openai_api_key: Optional[str] = None,
-    brave_search_api_key: Optional[str] = None,
+    extra_fields: dict | None = None,
+    pelias_api_key: str | None = None,
+    geocodio_api_key: str | None = None,
+    openai_api_key: str | None = None,
+    brave_search_api_key: str | None = None,
     use_cache: bool = False,
-    stylebook_api_url: Optional[str] = None,
-    project_slug: Optional[str] = None,
-    organization_id: Optional[int] = None,
-    service_api_token: Optional[str] = None,
-    cache_resolve: Optional[CacheResolveFn] = None,
-    geocode_cache_bundle: Optional[dict[str, Any]] = None,
+    stylebook_api_url: str | None = None,
+    project_slug: str | None = None,
+    organization_id: int | None = None,
+    service_api_token: str | None = None,
+    cache_resolve: CacheResolveFn | None = None,
+    geocode_cache_bundle: dict[str, Any] | None = None,
     use_cache_llm_ambiguous_sanity: bool = True,
     use_cache_llm_miss_recall: bool = False,
-    evaluation_llm_model: Optional[str] = None,
-    router_llm_model: Optional[str] = None,
-    geographic_reasoning_llm_model: Optional[str] = None,
-    geographic_estimation_llm_model: Optional[str] = None,
-    evaluation_ai_model_config_id: Optional[str] = None,
-    router_ai_model_config_id: Optional[str] = None,
-    geographic_reasoning_ai_model_config_id: Optional[str] = None,
-    geographic_estimation_ai_model_config_id: Optional[str] = None,
-) -> Optional[dict]:
+    evaluation_llm_model: str | None = None,
+    router_llm_model: str | None = None,
+    geographic_reasoning_llm_model: str | None = None,
+    geographic_estimation_llm_model: str | None = None,
+    evaluation_ai_model_config_id: str | None = None,
+    router_ai_model_config_id: str | None = None,
+    geographic_reasoning_ai_model_config_id: str | None = None,
+    geographic_estimation_ai_model_config_id: str | None = None,
+) -> dict | None:
     """Same IO as ``run_geocoding_agent`` but uses the Advanced graph (router + quieter INFO)."""
     agent = create_advanced_geocoding_agent()
     ef = extra_fields or {}

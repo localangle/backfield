@@ -19,7 +19,7 @@ class SubstrateArticleEmbedding(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
+    article_id: int = Field(foreign_key="substrate_article.id", index=True, unique=True)
     embedded_text: str = Field(sa_column=Column(Text, nullable=False))
     embedding_model: str = Field(sa_column=Column(Text, nullable=False, index=True))
     embedding_dimensions: int
