@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backfield_db.models import SubstrateArticle
+from backfield_db.substrate_models import (
+    SubstrateArticle,
+)
 from sqlmodel import Session
 
 

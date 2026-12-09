@@ -6,46 +6,43 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
-from sqlmodel import SQLModel
-
-from backfield_db.article_embedding_models import SubstrateArticleEmbedding  # noqa: F401
-from backfield_db.image_embedding_models import SubstrateImageEmbedding  # noqa: F401
-from backfield_db.article_meta_models import SubstrateArticleMeta  # noqa: F401
-from backfield_db.custom_record_models import SubstrateCustomRecord  # noqa: F401
-from backfield_db.models import (  # noqa: F401
+from backfield_db.agate_models import (  # noqa: F401
     AgateGraph,
     AgateRun,
     AgateTemplate,
+)
+from backfield_db.ai_models import (  # noqa: F401
     BackfieldAiCallRecord,
     BackfieldAiDefaultModelRole,
     BackfieldAiModelConfig,
     BackfieldAiProjectModelOverride,
-    BackfieldApiCredential,
-    BackfieldOrganization,
-    BackfieldOrganizationIntegrationSecret,
-    BackfieldOrganizationMembership,
-    BackfieldProject,
-    BackfieldProjectMembership,
-    BackfieldProjectSecret,
-    BackfieldUser,
-    BackfieldWorkspace,
-    BackfieldWorkspaceMembership,
+)
+from backfield_db.article_embedding_models import SubstrateArticleEmbedding  # noqa: F401
+from backfield_db.article_meta_models import SubstrateArticleMeta  # noqa: F401
+from backfield_db.custom_record_models import SubstrateCustomRecord  # noqa: F401
+from backfield_db.image_embedding_models import SubstrateImageEmbedding  # noqa: F401
+from backfield_db.semantic_document_models import (  # noqa: F401
+    SubstrateLocationSemanticDocument,
+    SubstratePersonSemanticDocument,
+)
+from backfield_db.stylebook_models import (  # noqa: F401
     Stylebook,
     StylebookBundleJob,
     StylebookCleanupCheckResult,
     StylebookCleanupCheckRun,
-    StylebookReviewRun,
-    StylebookReviewVerdict,
     StylebookCleanupDismissal,
-    StylebookMembership,
     StylebookConnection,
     StylebookLocationAlias,
     StylebookLocationCanonical,
     StylebookLocationMeta,
+    StylebookMembership,
     StylebookPersonAlias,
     StylebookPersonCanonical,
     StylebookPersonMeta,
+    StylebookReviewRun,
+    StylebookReviewVerdict,
+)
+from backfield_db.substrate_models import (  # noqa: F401
     SubstrateArticle,
     SubstrateImage,
     SubstrateLocation,
@@ -56,10 +53,20 @@ from backfield_db.models import (  # noqa: F401
     SubstratePersonMention,
     SubstratePersonMentionOccurrence,
 )
-from backfield_db.semantic_document_models import (  # noqa: F401
-    SubstrateLocationSemanticDocument,
-    SubstratePersonSemanticDocument,
+from backfield_db.tenancy_models import (  # noqa: F401
+    BackfieldApiCredential,
+    BackfieldOrganization,
+    BackfieldOrganizationIntegrationSecret,
+    BackfieldOrganizationMembership,
+    BackfieldProject,
+    BackfieldProjectMembership,
+    BackfieldProjectSecret,
+    BackfieldUser,
+    BackfieldWorkspace,
+    BackfieldWorkspaceMembership,
 )
+from sqlalchemy import engine_from_config, pool
+from sqlmodel import SQLModel
 
 config = context.config
 if config.config_file_name is not None:

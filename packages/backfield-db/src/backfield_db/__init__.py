@@ -1,8 +1,4 @@
-from backfield_db.article_embedding_models import SubstrateArticleEmbedding
-from backfield_db.article_meta_models import SubstrateArticleMeta
-from backfield_db.custom_record_models import SubstrateCustomRecord
-from backfield_db.image_embedding_models import SubstrateImageEmbedding
-from backfield_db.models import (
+from backfield_db.agate_models import (
     AgateGraph,
     AgateNodeTiming,
     AgateProcessedItem,
@@ -10,26 +6,37 @@ from backfield_db.models import (
     AgateRunOutputArticle,
     AgateS3IngestionLedger,
     AgateTemplate,
+)
+from backfield_db.ai_models import (
     BackfieldAiCallRecord,
     BackfieldAiDefaultModelRole,
     BackfieldAiModelConfig,
     BackfieldAiProjectModelOverride,
-    BackfieldApiCredential,
+)
+from backfield_db.article_embedding_models import SubstrateArticleEmbedding
+from backfield_db.article_meta_models import SubstrateArticleMeta
+from backfield_db.custom_record_models import SubstrateCustomRecord
+from backfield_db.event_models import (
     BackfieldEvent,
-    BackfieldOrganization,
-    BackfieldOrganizationIntegrationSecret,
-    BackfieldOrganizationMembership,
-    BackfieldProject,
-    BackfieldProjectMembership,
-    BackfieldProjectSecret,
-    BackfieldPublicIdempotencyRecord,
-    BackfieldUser,
     BackfieldWebhookDelivery,
     BackfieldWebhookDeliveryAttempt,
     BackfieldWebhookEndpoint,
     BackfieldWebhookSubscription,
-    BackfieldWorkspace,
-    BackfieldWorkspaceMembership,
+)
+from backfield_db.image_embedding_models import SubstrateImageEmbedding
+from backfield_db.semantic_document_models import (
+    SubstrateLocationSemanticDocument,
+    SubstrateOrganizationSemanticDocument,
+    SubstratePersonSemanticDocument,
+)
+from backfield_db.session import (
+    get_engine,
+    get_session_factory,
+    get_session_generator,
+    init_db,
+    null_pool_session,
+)
+from backfield_db.stylebook_models import (
     Stylebook,
     StylebookActivity,
     StylebookBundleJob,
@@ -55,6 +62,8 @@ from backfield_db.models import (
     StylebookReviewRun,
     StylebookReviewVerdict,
     StylebookSlugRedirect,
+)
+from backfield_db.substrate_models import (
     SubstrateArticle,
     SubstrateImage,
     SubstrateLocation,
@@ -68,17 +77,18 @@ from backfield_db.models import (
     SubstratePersonMention,
     SubstratePersonMentionOccurrence,
 )
-from backfield_db.semantic_document_models import (
-    SubstrateLocationSemanticDocument,
-    SubstrateOrganizationSemanticDocument,
-    SubstratePersonSemanticDocument,
-)
-from backfield_db.session import (
-    get_engine,
-    get_session_factory,
-    get_session_generator,
-    init_db,
-    null_pool_session,
+from backfield_db.tenancy_models import (
+    BackfieldApiCredential,
+    BackfieldOrganization,
+    BackfieldOrganizationIntegrationSecret,
+    BackfieldOrganizationMembership,
+    BackfieldProject,
+    BackfieldProjectMembership,
+    BackfieldProjectSecret,
+    BackfieldPublicIdempotencyRecord,
+    BackfieldUser,
+    BackfieldWorkspace,
+    BackfieldWorkspaceMembership,
 )
 
 __all__ = [

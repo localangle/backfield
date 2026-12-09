@@ -17,18 +17,22 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from backfield_db.curated_ai_models import CuratedAiModelTemplate
-from backfield_db.models import (
+from backfield_db.ai_models import (
     BackfieldAiModelConfig,
+)
+from backfield_db.curated_ai_models import CuratedAiModelTemplate
+from backfield_db.passwords import hash_password, validate_password_strength
+from backfield_db.session import create_direct_engine
+from backfield_db.stylebook_models import (
+    Stylebook,
+)
+from backfield_db.tenancy_models import (
     BackfieldOrganization,
     BackfieldOrganizationMembership,
     BackfieldProject,
     BackfieldUser,
     BackfieldWorkspace,
-    Stylebook,
 )
-from backfield_db.passwords import hash_password, validate_password_strength
-from backfield_db.session import create_direct_engine
 from backfield_db.users import normalize_user_email, users_by_normalized_email
 
 ORG_ADMIN_ROLE = "org_admin"

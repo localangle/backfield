@@ -9,15 +9,17 @@ from dataclasses import asdict, dataclass
 
 from sqlmodel import Session, select
 
-from backfield_db.models import (
-    BackfieldOrganization,
-    BackfieldOrganizationMembership,
-    BackfieldUser,
-    Stylebook,
-)
 from backfield_db.passwords import hash_password
 from backfield_db.session import get_engine
 from backfield_db.slugify import slugify_display_name
+from backfield_db.stylebook_models import (
+    Stylebook,
+)
+from backfield_db.tenancy_models import (
+    BackfieldOrganization,
+    BackfieldOrganizationMembership,
+    BackfieldUser,
+)
 
 logger = logging.getLogger(__name__)
 

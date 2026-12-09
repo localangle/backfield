@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from backfield_db.models import (
+from backfield_db.stylebook_models import (
     StylebookLocationCanonical,
+)
+from backfield_db.substrate_models import (
     SubstrateLocation,
     SubstrateLocationMention,
     SubstrateLocationMentionOccurrence,

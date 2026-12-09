@@ -10,16 +10,22 @@ from pydantic import BaseModel, Field
 from sqlalchemy import inspect, text
 from sqlmodel import Session, select
 
-from backfield_db.models import (
+from backfield_db.agate_models import (
     AgateGraph,
-    BackfieldWorkspace,
+)
+from backfield_db.stylebook_models import (
     Stylebook,
     StylebookLocationCanonical,
     StylebookOrganizationCanonical,
     StylebookPersonCanonical,
+)
+from backfield_db.substrate_models import (
     SubstrateLocation,
     SubstrateOrganization,
     SubstratePerson,
+)
+from backfield_db.tenancy_models import (
+    BackfieldWorkspace,
 )
 
 
