@@ -2,8 +2,9 @@
 
 Creates six lookup indexes the models declare but no migration created, drops the duplicate
 unique constraints on organization slug and user email (the ``ix_*`` unique indexes remain),
-and makes ``backfield_project.workspace_id`` RESTRICT on delete: the column is NOT NULL, so
-SET NULL could never apply.
+makes ``backfield_project.workspace_id`` RESTRICT on delete (the column is NOT NULL, so
+SET NULL could never apply), and makes ``backfield_ai_call_record.model_config_id`` SET NULL on
+delete so call history outlives a deleted model configuration.
 """
 
 from __future__ import annotations
@@ -44,6 +45,22 @@ _DUPLICATE_UNIQUE_CONSTRAINTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def _recreate_call_record_model_config_fk(ondelete: str | None) -> None:
+    op.drop_constraint(
+        "backfield_ai_call_record_model_config_id_fkey",
+        "backfield_ai_call_record",
+        type_="foreignkey",
+    )
+    op.create_foreign_key(
+        "backfield_ai_call_record_model_config_id_fkey",
+        "backfield_ai_call_record",
+        "backfield_ai_model_config",
+        ["model_config_id"],
+        ["id"],
+        ondelete=ondelete,
+    )
+
+
 def _recreate_project_workspace_fk(ondelete: str) -> None:
     op.drop_constraint("fk_backfield_project_workspace", "backfield_project", type_="foreignkey")
     op.create_foreign_key(
@@ -65,9 +82,11 @@ def upgrade() -> None:
         # Not every older database has the implicit `<table>_<column>_key` constraint.
         op.execute(f'ALTER TABLE "{table}" DROP CONSTRAINT IF EXISTS "{name}"')
     _recreate_project_workspace_fk("RESTRICT")
+    _recreate_call_record_model_config_fk("SET NULL")
 
 
 def downgrade() -> None:
+    _recreate_call_record_model_config_fk(None)
     _recreate_project_workspace_fk("SET NULL")
     for name, table, column in _DUPLICATE_UNIQUE_CONSTRAINTS:
         op.create_unique_constraint(name, table, [column])
