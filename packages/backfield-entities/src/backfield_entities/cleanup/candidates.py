@@ -95,7 +95,10 @@ class CatalogMatch(BaseModel):
     )
     channels: list[MatchChannel] = Field(
         default_factory=list,
-        description="Signals that surfaced the match (exact name, fuzzy text, semantic, nearby).",
+        description=(
+            "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby, "
+            "or another name the article gives)."
+        ),
     )
 
 

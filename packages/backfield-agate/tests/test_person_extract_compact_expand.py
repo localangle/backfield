@@ -201,3 +201,30 @@ def test_compact_person_review_parity() -> None:
     full_person = person_from_llm_entry(full_entry)
     compact_person = person_from_llm_entry(expand_compact_person_row(compact_row))
     assert full_person.model_dump() == compact_person.model_dump()
+
+
+def test_expand_compact_person_row_keeps_article_stated_other_names() -> None:
+    entry = expand_compact_person_row(
+        [
+            "Blaxican",
+            "",
+            "",
+            0,
+            "cj",
+            "Rapper charged in the case",
+            "su",
+            [["Blaxican, whose real name is Eric Jaglicic, was charged.", 0]],
+            {"aka": ["Eric Jaglicic", "Blaxican", " Eric  Jaglicic "]},
+        ]
+    )
+    person = person_from_llm_entry(entry)
+    assert person.name == "Blaxican"
+    assert person.also_known_as == ["Eric Jaglicic"]
+
+
+def test_person_without_other_names_has_empty_also_known_as() -> None:
+    entry = expand_compact_person_row(
+        ["Pat Lee", "", "", 0, "un", "Mentioned", "ot", [["Pat Lee was there.", 0]]]
+    )
+    assert "also_known_as" not in entry
+    assert person_from_llm_entry(entry).also_known_as == []

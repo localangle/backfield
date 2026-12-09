@@ -55,6 +55,10 @@ If a borderline row must be emitted anyway, set `review_handling`: `auto_defer`,
 
 The fullest personal name form used in the article, as a flat string (`"Jane Doe"`). Strip honorifics and post-nominals (`Gov.`, `Dr.`, `Mr.`, `Rev.`, `Sen.`, `Jr.`, `Ph.D.`, …): `"Gov. J.B. Pritzker"` → `"JB Pritzker"` with `title`: `Governor`. Write initials **without periods** (`"PT Barnum"`, `"JB Pritzker"`). If the article uses only a surname after introduction, use the fullest form established earlier.
 
+### also_known_as
+
+Other names **this article itself** gives for the same person: a legal name alongside a stage name (`Blaxican`, "whose real name is Eric Jaglicic"), a nickname the story introduces, or a former or maiden name. Keep `name` as the name the article mainly uses and list the others here. Never add names from general knowledge, and never list surname-only, title, or pronoun references. Omit the field when the article gives no other name.
+
 ### title
 
 The role or position **only** — official (Mayor, Police Chief) or informal (shortstop, spokesperson, store owner). Never include the organization name: "owner of Billiards on Broadway" → `title`: `Owner`, `affiliation`: `Billiards on Broadway`.

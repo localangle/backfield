@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 MatchEntityType = Literal["person", "organization", "location"]
-MatchChannel = Literal["alias_exact", "fuzzy_text", "semantic", "proximity"]
+MatchChannel = Literal["alias_exact", "fuzzy_text", "semantic", "proximity", "article_alias"]
 
 MATCHER_ALGORITHM_VERSION = "matcher-v1"
 

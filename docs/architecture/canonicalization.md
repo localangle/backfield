@@ -49,7 +49,9 @@ and `channels`. Retrieval channels:
   candidates (usually the fuzzy pool) and promotes close ones. There is no whole-catalog vector
   search, so Stylebooks without semantic indexing still match;
 - proximity (`proximity`, locations only): point canonicals within 50 m of a point location.
-  Polygons and containment never count, and proximity alone is never `strong`.
+  Polygons and containment never count, and proximity alone is never `strong`;
+- article alias (`article_alias`, people): exact and fuzzy lookups on up to three other names the
+  article gives for the mention (`also_known_as`). These entries are never `strong`.
 
 `strong` means rules alone treat the entry as the same entity. The per-type rules below still
 decide; the matcher only replaces how candidates are found, so recall no longer scans the whole
@@ -122,6 +124,12 @@ clear recall so unrelated peers who share an employer do not drown exact-name ca
 recall returns no candidates, policy creates a canonical unless extraction review signals block
 materialization. Ambiguous recall, descriptive pseudonyms, first-name-only identities, children,
 animals, and non-person extractions defer according to their review metadata.
+
+A match found only through another name the article gives (`Blaxican`, whose real name is `Eric
+Jaglicic`) never links on its own. Policy defers with a `matched_other_name` reason that suggests
+the entry, and when the AI review picks such a candidate the plan still defers with that
+suggestion. Children, animals, and non-person extractions skip this lookup. Once an editor accepts,
+the mention's own name becomes an alias on the entry, so later mentions match exactly.
 
 AI-assisted person adjudication can select only from recalled canonicals and must meet the shared
 0.9 link-confidence threshold. If it declines every recalled candidate, a new canonical is allowed

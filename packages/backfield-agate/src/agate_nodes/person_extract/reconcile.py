@@ -10,6 +10,7 @@ from backfield_entities.entities.person.name_mismatch import (
     person_given_names_conflict,
 )
 from backfield_entities.entities.person.types import normalize_person_text, person_match_key
+from backfield_entities.text.other_names import merge_other_names
 
 from agate_nodes.extraction.grounding import ChunkCandidate, union_mentions
 
@@ -44,6 +45,13 @@ def _merge_person_dicts(base: dict[str, Any], other: dict[str, Any]) -> dict[str
         _mention_dicts(merged),
         _mention_dicts(other),
     )
+    other_names = merge_other_names(
+        str(merged.get("name") or ""),
+        base.get("also_known_as"),
+        other.get("also_known_as"),
+    )
+    if other_names:
+        merged["also_known_as"] = other_names
     return merged
 
 

@@ -915,13 +915,14 @@
             "type": "string"
           },
           "channels": {
-            "description": "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby).",
+            "description": "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby, or another name the article gives).",
             "items": {
               "enum": [
                 "alias_exact",
                 "fuzzy_text",
                 "semantic",
-                "proximity"
+                "proximity",
+                "article_alias"
               ],
               "type": "string"
             },

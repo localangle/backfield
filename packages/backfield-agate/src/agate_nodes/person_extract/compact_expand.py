@@ -80,6 +80,7 @@ nature (column 6):
 extras (optional trailing object; omit when empty):
   st — array of nature codes for nature_secondary_tags
   si — 1 when surname_inferred_from_relative is true
+  aka — array of other names the article gives for this person (also_known_as)
   review — {"handling","reason_code","message"} when review_handling != "none"
 """
 
@@ -128,6 +129,10 @@ def _apply_person_extras(entry: dict[str, Any], extras: dict[str, Any]) -> None:
 
     if coerce_bool_flag(extras.get("si")):
         entry["surname_inferred_from_relative"] = True
+
+    other_names = extras.get("aka")
+    if isinstance(other_names, list):
+        entry["also_known_as"] = other_names
 
     review = extras.get("review")
     if isinstance(review, dict):

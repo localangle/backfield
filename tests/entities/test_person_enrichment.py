@@ -294,3 +294,37 @@ def test_upsert_stores_links_and_keeps_them_when_a_later_entry_omits_them() -> N
         assert isinstance(kept, dict)
         assert kept["wikidata_id"] == "Q295584"
         assert kept["wikipedia_url"] == "https://en.wikipedia.org/wiki/Harold_Washington"
+
+
+def test_upsert_stores_other_names_and_combines_them_across_articles() -> None:
+    engine = _engine()
+    with Session(engine) as session:
+        _sb_id, pid = _seed(session)
+        first = _upsert_person(
+            session,
+            project_id=pid,
+            bucket="ready",
+            entry={"name": "Blaxican", "also_known_as": ["Eric Jaglicic"]},
+            run_id="run-1",
+            graph_id="graph-1",
+        )
+        assert first is not None
+        session.commit()
+        assert first.person.source_details_json["also_known_as"] == ["Eric Jaglicic"]
+
+        again = _upsert_person(
+            session,
+            project_id=pid,
+            bucket="ready",
+            entry={"name": "Blaxican", "also_known_as": ["Eric J. Jaglicic"]},
+            run_id="run-2",
+            graph_id="graph-1",
+            update_existing=True,
+        )
+        assert again is not None
+        session.commit()
+        session.refresh(again.person)
+        assert again.person.source_details_json["also_known_as"] == [
+            "Eric J. Jaglicic",
+            "Eric Jaglicic",
+        ]

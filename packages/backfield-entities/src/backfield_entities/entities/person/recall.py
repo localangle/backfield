@@ -18,12 +18,15 @@ from backfield_entities.matching.semantic import (
     SEMANTIC_PROMOTE_SIMILARITY,
     semantic_similarity_by_canonical,
 )
+from backfield_entities.text.other_names import other_names_from_details
 
 # Recall-biased floor: include weak name overlap for LLM adjudication (cap applied after sort).
 PERSON_RECALL_MIN_SCORE = 20
 PERSON_RECALL_DEFAULT_LIMIT = 24
 # Fuzzy pool scored before the floor/limit apply (wider than the shortlist on purpose).
 PERSON_FUZZY_POOL = 60
+# Shortlist score for a canonical found only through an article-stated other name.
+PERSON_OTHER_NAME_SCORE = 90.0
 
 
 def canonical_ids_from_person_name_keys(
@@ -173,9 +176,13 @@ def _score_canonical_for_person(
     if score == 0:
         if person_names_match(query_display, str(canon.label)):
             score = 100
-        elif norm and person_match_key(str(canon.label)) and (
-            norm in normalize_person_text(canon.label)
-            or normalize_person_text(canon.label) in norm
+        elif (
+            norm
+            and person_match_key(str(canon.label))
+            and (
+                norm in normalize_person_text(canon.label)
+                or normalize_person_text(canon.label) in norm
+            )
         ):
             score = 40
     name_score = score
@@ -205,6 +212,92 @@ def _active_person_canonicals(
             )
         ).all()
     )
+
+
+def person_other_names(person: SubstratePerson) -> list[str]:
+    """Other names the article gives for this person (``also_known_as``)."""
+    return other_names_from_details(
+        person.source_details_json, primary_name=_person_display_name(person)
+    )
+
+
+def _other_name_canonicals(
+    session: Session, *, stylebook_id: int, person: SubstratePerson
+) -> list[StylebookPersonCanonical]:
+    """Active canonicals whose label or alias names the person by an article-stated other name."""
+    found: dict[str, StylebookPersonCanonical] = {}
+    for other_name in person_other_names(person):
+        norm = normalize_person_text(other_name)
+        if not norm:
+            continue
+        exact_ids = set(
+            canonical_ids_from_person_name_keys(
+                session, stylebook_id=stylebook_id, name_or_norm=norm
+            )
+        )
+        fuzzy = fuzzy_canonical_ids(
+            session,
+            entity_type="person",
+            stylebook_id=stylebook_id,
+            queries=[norm, person_match_key(other_name), other_name],
+            limit=PERSON_FUZZY_POOL,
+        )
+        canonicals = _active_person_canonicals(
+            session,
+            stylebook_id=stylebook_id,
+            canonical_ids=exact_ids | {cid for cid, _sim in fuzzy},
+        )
+        aliases_by_id = _alias_texts_by_canonical(
+            session, canonical_ids=[str(c.id) for c in canonicals if c.id is not None]
+        )
+        for canon in canonicals:
+            cid = str(canon.id)
+            if cid in exact_ids or _person_names_match_any(
+                other_name, str(canon.label), aliases_by_id.get(cid, [])
+            ):
+                found.setdefault(cid, canon)
+    return sorted(found.values(), key=lambda canon: (str(canon.label).lower(), str(canon.id)))
+
+
+def person_canonical_ids_for_other_names(
+    session: Session, *, stylebook_id: int, person: SubstratePerson
+) -> list[str]:
+    """Canonicals that one of the article's other names for this person matches."""
+    return [
+        str(canon.id)
+        for canon in _other_name_canonicals(session, stylebook_id=stylebook_id, person=person)
+    ]
+
+
+def person_canonical_ids_only_via_other_names(
+    session: Session, *, stylebook_id: int, person: SubstratePerson
+) -> set[str]:
+    """Shortlisted canonicals that no lookup on the person's own name surfaced."""
+    if not person_other_names(person):
+        return set()
+    shortlist = person_match_shortlist(session, stylebook_id=stylebook_id, person=person)
+    return {
+        entry.canonical_id for entry in shortlist.entries if entry.channels == ["article_alias"]
+    }
+
+
+def _add_other_name_entries(
+    session: Session,
+    *,
+    stylebook_id: int,
+    person: SubstratePerson,
+    entries: list[MatchEntry],
+) -> None:
+    by_id = {entry.canonical_id: entry for entry in entries}
+    for canon in _other_name_canonicals(session, stylebook_id=stylebook_id, person=person):
+        cid = str(canon.id)
+        entry = by_id.get(cid)
+        if entry is None:
+            entry = MatchEntry(canonical_id=cid, label=str(canon.label), score=0.0)
+            entries.append(entry)
+            by_id[cid] = entry
+        entry.score = max(entry.score, PERSON_OTHER_NAME_SCORE)
+        merge_channel(entry, "article_alias", "article_other_name")
 
 
 def person_match_shortlist(
@@ -284,6 +377,7 @@ def person_match_shortlist(
             merge_channel(entry, "semantic", "similar_mention_context")
         entries.append(entry)
 
+    _add_other_name_entries(session, stylebook_id=stylebook_id, person=person, entries=entries)
     entries.sort(key=lambda entry: (-entry.score, entry.label.lower(), entry.canonical_id))
     shortlist.entries = entries[:limit]
     return shortlist

@@ -40,6 +40,7 @@ Rules for compact output:
 - Put review routing in extras.review only when review_handling is not "none".
 - Put nature_secondary_tags in extras.st only when non-empty.
 - Put surname_inferred_from_relative in extras.si as 1 only when true.
+- Put also_known_as in extras.aka only when the article itself gives another name for the person.
 - **Mentions point at numbered units; they never contain article text.** The article is
   shown as numbered units (`[12] Some sentence.`). This replaces any earlier description
   in this prompt of copying sentences or writing mention objects. Each mention is

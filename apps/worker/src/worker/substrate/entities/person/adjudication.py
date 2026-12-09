@@ -14,12 +14,17 @@ from backfield_entities.canonical.plan_types import (
     ADJUDICATION_LINK_MIN_CONFIDENCE,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
+    other_name_defer_plan,
 )
 from backfield_entities.entities.person.policy import (
     AMBIGUOUS_PERSON_CANONICAL_MATCH,
     person_may_materialize_canonical_after_recall,
 )
-from backfield_entities.entities.person.recall import alias_texts_for_canonical
+from backfield_entities.entities.person.recall import (
+    alias_texts_for_canonical,
+    person_canonical_ids_only_via_other_names,
+    person_other_names,
+)
 from sqlmodel import Session, select
 
 from worker.substrate.canonical.adjudication_result import (
@@ -100,9 +105,7 @@ def _format_candidate_lines(
             if len(aliases) > 8:
                 shown += f", ... ({len(aliases)} total)"
             alias_part = f" aliases=[{shown}]"
-        lines.append(
-            f"- id={cid} label={label!r} title={title!r} affiliation={aff!r}{alias_part}"
-        )
+        lines.append(f"- id={cid} label={label!r} title={title!r} affiliation={aff!r}{alias_part}")
     return "\n".join(lines)
 
 
@@ -177,6 +180,10 @@ def prepare_person_adjudication(
     context_block = ""
     if snippet:
         context_block = f"\nArticle context (mention neighborhood):\n{snippet!r}\n"
+    other_names = person_other_names(person)
+    other_names_line = (
+        f"Other names the article gives for this person: {other_names!r}\n" if other_names else ""
+    )
 
     prompt = (
         "You decide whether exactly ONE canonical row denotes the SAME real-world person as "
@@ -185,19 +192,23 @@ def prepare_person_adjudication(
         f"Normalized name: {person.normalized_name!r}\n"
         f"Title: {(person.title or '')!r}\n"
         f"Affiliation: {(person.affiliation or '')!r}\n"
+        f"{other_names_line}"
         f"Person type: {person_type!r}\n"
         f"Public figure: {public_figure}\n"
         f"{context_block}\n"
         "Candidates (at most one id may be chosen):\n"
         f"{lines}\n\n"
         "Rules:\n"
-        "- Choose decision=\"link_existing\" only when the candidate is the SAME individual "
+        '- Choose decision="link_existing" only when the candidate is the SAME individual '
         "the substrate row represents (same person despite minor spelling or accent variants).\n"
         "- For recurring public figures and athletes, team (affiliation) and position (title) "
         "change over time — a different team or role does NOT by itself mean a different person. "
         "Use article context (e.g. former, traded, ex-) plus name/alias overlap to decide.\n"
+        "- A candidate whose name matches one of the article's other names for this person "
+        "(for example a legal name behind a stage name) can be the same person; check the "
+        "article context before choosing it.\n"
         "- When the candidate is a true namesake (different individual with a similar name), "
-        "or given names match but family names differ, set decision=\"no_match\", "
+        'or given names match but family names differ, set decision="no_match", '
         "canonical_id=null, same_identity=false, conflicting_identity_evidence=true.\n"
         "- Prefer no_match / uncertain over a stretched link between genuine namesakes.\n"
         f"- Use confidence {floor} or higher only for definitive same-person identity; "
@@ -284,9 +295,7 @@ def resolve_person_adjudication_plan(
             resolution_reasons=merged,
         )
 
-    if not adjudication_allows_link(
-        parsed, min_confidence=ADJUDICATION_LINK_MIN_CONFIDENCE
-    ):
+    if not adjudication_allows_link(parsed, min_confidence=ADJUDICATION_LINK_MIN_CONFIDENCE):
         return _reject_link()
 
     chosen = str(parsed.canonical_id)
@@ -297,6 +306,20 @@ def resolve_person_adjudication_plan(
         "min_confidence_for_link": ADJUDICATION_LINK_MIN_CONFIDENCE,
     }
     merged = tuple(list(plan.resolution_reasons) + [extra])
+    if (
+        session is not None
+        and stylebook_id is not None
+        and chosen
+        in person_canonical_ids_only_via_other_names(
+            session, stylebook_id=stylebook_id, person=person
+        )
+    ):
+        return other_name_defer_plan(
+            other_names=person_other_names(person),
+            canonical_ids=[chosen],
+            kind="person",
+            leading_reasons=merged,
+        )
     linked = CanonicalPersistPlan(
         decision=CanonicalPersistDecision.LINK_EXISTING,
         existing_canonical_id=chosen,

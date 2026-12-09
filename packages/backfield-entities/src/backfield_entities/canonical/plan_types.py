@@ -47,6 +47,34 @@ UNCONFIRMED_ADJUDICATION_OUTCOMES: frozenset[str] = frozenset(
 
 # A create deferred because matching never offered a same-name canonical (type or consistency).
 SAME_NAME_UNMATCHED_CODE = "same_name_unmatched"
+# A deferral whose only matches came through another name the article gives for the entity.
+MATCHED_OTHER_NAME_CODE = "matched_other_name"
+SUGGESTED_CANONICAL_REASON_CODES: frozenset[str] = frozenset(
+    {SAME_NAME_UNMATCHED_CODE, MATCHED_OTHER_NAME_CODE}
+)
+
+
+def other_name_defer_plan(
+    *,
+    other_names: list[str],
+    canonical_ids: list[str],
+    kind: str,
+    leading_reasons: tuple[dict[str, Any], ...] = (),
+) -> CanonicalPersistPlan:
+    """Defer and suggest the entry an article-stated other name matched; never link outright."""
+    reason: dict[str, Any] = {
+        "code": MATCHED_OTHER_NAME_CODE,
+        "canonical_ids": canonical_ids,
+        "other_names": other_names,
+        "message": (
+            f"The article also calls this {kind} {', '.join(other_names)}, which matches an "
+            "existing Stylebook entry. Check that it is the same before linking."
+        ),
+    }
+    return CanonicalPersistPlan(
+        decision=CanonicalPersistDecision.DEFER,
+        resolution_reasons=(*leading_reasons, reason),
+    )
 
 
 def unconfirmed_link_canonical_id(plan: CanonicalPersistPlan) -> str | None:
@@ -57,9 +85,9 @@ def unconfirmed_link_canonical_id(plan: CanonicalPersistPlan) -> str | None:
         if not isinstance(reason, dict):
             continue
         code = str(reason.get("code") or "")
-        if code == SAME_NAME_UNMATCHED_CODE:
-            hidden = reason.get("canonical_ids") or []
-            return str(hidden[0]) if hidden else None
+        if code in SUGGESTED_CANONICAL_REASON_CODES:
+            suggested = reason.get("canonical_ids") or []
+            return str(suggested[0]) if suggested else None
         if code == SYNC_LINK_COMMIT_VETO_CODE:
             if str(reason.get("veto_code") or "") not in UNCONFIRMED_SYNC_VETO_CODES:
                 return None
