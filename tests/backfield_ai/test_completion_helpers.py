@@ -158,8 +158,9 @@ def test_completion_text_sync_omits_temperature_for_gpt5(
 @pytest.mark.parametrize(
     ("temperature", "reasoning_effort", "expected_temperature", "expected_effort"),
     [
-        # GPT-6 defaults to reasoning_effort=none, so caller temperature is sent.
-        (0.0, None, 0.0, "none"),
+        # GPT-6 defaults to reasoning_effort=none but still omits temperature unless the
+        # caller asked for ``none``: temperature 0 at the default often returns empty JSON.
+        (0.0, None, None, "none"),
         (0.0, "none", 0.0, "none"),
         # Explicit non-none effort keeps temperature omitted unless it is 1.
         (0.0, "low", None, "low"),
@@ -545,7 +546,7 @@ def test_completion_text_sync_gpt6_defaults_and_retries_truncated_json(
     assert calls[0]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
     assert calls[1]["max_tokens"] == _GPT56_DEFAULT_MAX_COMPLETION_TOKENS
     assert calls[0]["reasoning_effort"] == "none"
-    assert calls[0]["temperature"] == 0.0
+    assert "temperature" not in calls[0]
 
 
 def test_completion_text_sync_gpt6_grows_the_budget_after_a_length_cutoff(

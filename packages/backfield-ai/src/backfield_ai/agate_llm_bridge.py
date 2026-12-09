@@ -1,4 +1,4 @@
-"""Tracked LiteLLM completion path for Agate worker runs (invoked from ``agate_utils.llm``)."""
+"""Tracked LiteLLM completion path behind ``agate_utils.llm.call_llm``."""
 
 from __future__ import annotations
 
@@ -89,7 +89,8 @@ def call_llm_tracked_sync(
     track_ctx = current_llm_tracking_context()
     catalog_api_key: str | None = None
     catalog_api_base: str | None = None
-    if track_ctx and mc_norm:
+    # Catalog pins are per project; Stylebook review runs resolve their model and keys upstream.
+    if track_ctx and track_ctx.project_id is not None and mc_norm:
         from backfield_db.session import get_engine
         from sqlmodel import Session
 
@@ -133,14 +134,6 @@ def call_llm_tracked_sync(
             "Azure OpenAI needs a resource endpoint URL in organization AI integrations."
         )
 
-    from backfield_ai.completion import _litellm_completion_temperature
-
-    temp_arg = _litellm_completion_temperature(
-        lm_model,
-        float(temperature),
-        reasoning_effort=reasoning_effort,
-    )
-
     sys_chars = len(system_message or "")
     prompt_chars = len(prompt)
 
@@ -166,7 +159,7 @@ def call_llm_tracked_sync(
                 api_key=api_key,
                 api_base=api_base,
                 max_tokens=max_tokens,
-                temperature=temp_arg,
+                temperature=float(temperature),
                 timeout=float(timeout),
                 force_json_response=bool(force_json),
                 allow_max_tokens_bump=allow_max_tokens_bump,

@@ -412,11 +412,12 @@ def completion_text_sync(
         # An explicit caller choice wins over the "lowest supported" default below.
         kwargs["reasoning_effort"] = reasoning_effort
     _apply_gpt5_litellm_kwargs(litellm_model, kwargs)
-    resolved_effort = kwargs.get("reasoning_effort")
+    # Judge temperature by the caller's effort, not the visible-text default chosen above:
+    # GPT-6 at the default ``none`` effort with temperature 0 often returns empty JSON.
     effective_temperature = _litellm_completion_temperature(
         litellm_model,
         temperature,
-        reasoning_effort=resolved_effort if isinstance(resolved_effort, str) else None,
+        reasoning_effort=reasoning_effort,
     )
     if effective_temperature is not None:
         kwargs["temperature"] = effective_temperature

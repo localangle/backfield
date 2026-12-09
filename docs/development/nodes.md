@@ -408,10 +408,13 @@ does not support it. Place, Person, and Organization Extract send
 `reasoning_effort=low` to the original GPT-5 family (`gpt-5`, `gpt-5-mini`,
 `gpt-5-nano`): at `minimal`, nano answers the extract prompt with an empty list for
 articles full of entities. Other GPT-5 calls still pick the lowest LiteLLM-supported
-effort (`none`, then `minimal`). GPT-6 and later omit temperature while reasoning
-is on, including when no effort is set. `reasoning_effort=none` may still send
-the caller's temperature. There is no GPT-6 effort default. Stylebook review calls go
-through the same completion helper when they invoke `call_llm` without an Agate run id. Models that LiteLLM's model map flags `supports_sampling_params: false`, such as
+effort (`none`, then `minimal`). GPT-6 and later also default to `reasoning_effort=none`,
+but omit temperature unless the caller explicitly requests `reasoning_effort=none`: at the
+default, temperature 0 often makes GPT-6 return an empty JSON list. Every `call_llm` call (Agate nodes, Stylebook review, worker adjudication) goes
+through LiteLLM and this completion helper, and each attempt is recorded as an AI call record
+whenever a tracking context is attached: Agate runs and Stylebook review runs. Outside Agate
+runs, missing provider keys fall back to environment variables such as `OPENAI_API_KEY`.
+Models that LiteLLM's model map flags `supports_sampling_params: false`, such as
 Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, also omit temperature, because
 Anthropic's API rejects the parameter for them.
 
