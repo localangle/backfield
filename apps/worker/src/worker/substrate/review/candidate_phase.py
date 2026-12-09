@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from backfield_db import StylebookReviewRun
+from backfield_entities.canonical.plan_types import unconfirmed_link_canonical_id
 from backfield_entities.review.candidate_queue import (
     CANDIDATE_ENTITY_TYPES,
     CandidateEntityType,
@@ -53,6 +54,9 @@ def candidate_unchanged(
     named = set(prepared.question_canonical_ids)
     if prepared.plan.existing_canonical_id:
         named.add(prepared.plan.existing_canonical_id)
+    suggested = unconfirmed_link_canonical_id(prepared.plan)
+    if suggested:
+        named.add(suggested)
     return not (named & touched_canonical_ids)
 
 

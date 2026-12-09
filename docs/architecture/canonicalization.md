@@ -163,7 +163,8 @@ one worker job (`worker.substrate.review.run`), in order: candidates, questionab
 duplicates, mismatches, and geography. Rules settle what they can; the model chosen when the review
 started (by default, the previous review's model) answers the rest, batched about ten questions per prompt, and the closed-list and confidence rules
 above still apply to its answers. Later reviews skip candidates whose canonicals have not changed
-and questions whose shortlist fingerprint already has a cached verdict. Duplicate locations also
+(including an entry suggested through another name the article gives, which is part of the
+question) and questions whose shortlist fingerprint already has a cached verdict. Duplicate locations also
 include point canonicals at the same spot under different names.
 
 Every recommendation carries an action, a tier, and a source (`review_run`, `ingest`, or

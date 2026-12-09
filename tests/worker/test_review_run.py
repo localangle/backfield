@@ -18,7 +18,11 @@ from backfield_db import (
 )
 from backfield_entities.canonical.candidate_review import merge_review_recommendation_reasons
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
-from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
+from backfield_entities.canonical.plan_types import (
+    CanonicalPersistDecision,
+    CanonicalPersistPlan,
+    other_name_defer_plan,
+)
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from backfield_entities.matching.spatial import isolated_point_pairs
 from backfield_entities.quality.cluster_partition import (
@@ -45,6 +49,7 @@ from worker.substrate.review.candidate_phase import candidate_unchanged
 from worker.substrate.review.candidate_recommendations import (
     CandidateReviewPrepared,
     adjudication_answer_from_prior,
+    candidate_question_fingerprint,
     review_recommendation_fields,
 )
 from worker.substrate.review.llm_auth import ReviewLlmContext
@@ -268,6 +273,38 @@ def test_candidate_skipped_only_when_question_and_canonicals_are_unchanged() -> 
     assert candidate_unchanged(same, touched_canonical_ids=None) is False
     changed = _prepared(fingerprint="new", prior=prior, question_ids=("c1",))
     assert candidate_unchanged(changed, touched_canonical_ids=set()) is False
+
+
+def test_a_new_other_name_suggestion_is_a_new_question() -> None:
+    plain = CanonicalPersistPlan(decision=CanonicalPersistDecision.DEFER)
+    suggesting = other_name_defer_plan(
+        other_names=["Eric Jaglicic"], canonical_ids=["c9"], kind="person"
+    )
+
+    def fingerprint(plan: CanonicalPersistPlan) -> str:
+        return candidate_question_fingerprint(
+            entity_type="person",
+            normalized_name="blaxican",
+            candidate_type=None,
+            plan=plan,
+            question_canonical_ids=(),
+        )
+
+    assert fingerprint(plain) != fingerprint(suggesting)
+
+    prior = Recommendation(
+        action="defer", tier="needs_review", source="review_run", fingerprint="fp"
+    )
+    prepared = CandidateReviewPrepared(
+        entity_type="person",
+        candidate_id=1,
+        plan=suggesting,
+        adjudication=None,
+        fingerprint="fp",
+        question_canonical_ids=(),
+        prior=prior,
+    )
+    assert candidate_unchanged(prepared, touched_canonical_ids={"c9"}) is False
 
 
 def test_prior_link_reused_only_when_target_is_still_offered() -> None:

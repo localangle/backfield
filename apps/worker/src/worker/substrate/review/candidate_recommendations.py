@@ -21,7 +21,11 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
-from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
+from backfield_entities.canonical.plan_types import (
+    CanonicalPersistDecision,
+    CanonicalPersistPlan,
+    unconfirmed_link_canonical_id,
+)
 from backfield_entities.entities.location.persist import (
     apply_candidate_review_recommendation as apply_location_candidate_review,
 )
@@ -74,7 +78,7 @@ from worker.substrate.review.batched_adjudication import AdjudicationPrepared
 CandidateEntityType = Literal["person", "organization", "location"]
 CandidateRow = SubstratePerson | SubstrateOrganization | SubstrateLocation
 
-CANDIDATE_QUESTION_VERSION = "candidate-question-v8"
+CANDIDATE_QUESTION_VERSION = "candidate-question-v9"
 
 _ROW_MODELS: dict[CandidateEntityType, type[CandidateRow]] = {
     "person": SubstratePerson,
@@ -136,6 +140,7 @@ def candidate_question_fingerprint(
             "type": (candidate_type or "").strip().casefold(),
             "decision": str(plan.decision),
             "target": plan.existing_canonical_id,
+            "suggested": unconfirmed_link_canonical_id(plan),
             "candidates": sorted(set(question_canonical_ids)),
         },
         sort_keys=True,
