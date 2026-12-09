@@ -7,7 +7,7 @@ from collections import defaultdict
 
 from backfield_db import StylebookLocationAlias, StylebookLocationCanonical
 from sqlalchemy import text
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 from backfield_entities.entities.location.catalog_provenance import (
     is_location_alias_trusted_for_link_checks,
@@ -15,13 +15,6 @@ from backfield_entities.entities.location.catalog_provenance import (
 from backfield_entities.entities.location.recall import location_alias_lookup_keys
 from backfield_entities.quality.dismissals import filter_dismissed_pairs, load_dismissed_keys
 from backfield_entities.quality.finders._clustering import cluster_ids_from_pairs
-from backfield_entities.quality.finders._duplicate_labels import (
-    _all_member_ids,
-    filter_duplicate_label_clusters_by_query,
-    load_canonical_labels,
-    sort_duplicate_label_clusters,
-)
-from backfield_entities.quality.types import CleanupLocationCanonicalRow
 
 # Near-duplicates must share the same primary name (pre-comma head) and pass full-label similarity.
 DEFAULT_FULL_SIMILARITY_THRESHOLD: float = 0.72
@@ -309,35 +302,6 @@ def count_duplicate_location_clusters(
     )
 
 
-def paginate_duplicate_location_clusters(
-    session: Session,
-    *,
-    stylebook_id: int,
-    limit: int,
-    offset: int,
-    full_threshold: float = DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    head_threshold: float = DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-    query: str | None = None,
-) -> tuple[list[list[str]], int]:
-    clusters = duplicate_location_cluster_ids(
-        session,
-        stylebook_id=stylebook_id,
-        full_threshold=full_threshold,
-        head_threshold=head_threshold,
-    )
-    if clusters:
-        labels_by_id = load_canonical_labels(
-            session,
-            StylebookLocationCanonical,
-            _all_member_ids(clusters),
-        )
-        clusters = sort_duplicate_label_clusters(clusters, labels_by_id)
-        clusters = filter_duplicate_label_clusters_by_query(clusters, labels_by_id, query)
-    total = len(clusters)
-    page = clusters[offset : offset + limit]
-    return page, total
-
-
 def cluster_display_label(labels: list[str]) -> str:
     if not labels:
         return "Duplicate locations"
@@ -350,27 +314,3 @@ def cluster_display_label(labels: list[str]) -> str:
     return "Similar locations"
 
 
-def load_cleanup_location_rows(
-    session: Session,
-    *,
-    canonical_ids: list[str],
-) -> dict[str, CleanupLocationCanonicalRow]:
-    if not canonical_ids:
-        return {}
-    rows = session.exec(
-        select(StylebookLocationCanonical).where(
-            col(StylebookLocationCanonical.id).in_(canonical_ids)
-        )
-    ).all()
-    out: dict[str, CleanupLocationCanonicalRow] = {}
-    for row in rows:
-        if row.id is None:
-            continue
-        out[str(row.id)] = CleanupLocationCanonicalRow(
-            id=str(row.id),
-            slug=str(row.slug),
-            label=str(row.label),
-            location_type=str(row.location_type) if row.location_type else None,
-            status=str(row.status),
-        )
-    return out

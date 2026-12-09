@@ -495,12 +495,6 @@ _SUBSTANTIVE_REASON_PREFIXES: tuple[str, ...] = (
     "high_token_overlap",
 )
 
-_STRONG_IDENTITY_PREFIXES: tuple[str, ...] = (
-    "exact_normalized_name",
-    "shared_variant:",
-    "name_variant:",
-)
-
 _NON_SUBSTANTIVE_REASONS: frozenset[str] = frozenset(
     {
         "generic_group_label",
