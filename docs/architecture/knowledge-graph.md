@@ -259,9 +259,8 @@ first; customs optional in editor flows.
 Applies to Phase A only (connections). Storylines are additive — no backfill of historical
 packages required for v1.
 
-Retained-environment remaps for Phase A were a one-shot offline cutover (library:
-`backfield_entities.connections.migrate_kg_phase_a`). That operator CLI entrypoint is retired;
-new environments take `077` / `078` through normal migrate. Prefer: schema migration
+Retained-environment remaps for Phase A were a one-shot offline cutover; that remap code has
+been removed, and new environments take `077` / `078` through normal migrate. Prefer: schema migration
 `077_conn_kg_phase_a` (additive) → data remap where still needed → cutover uniqueness + drop
 `evidence_json` → reinforce writer.
 
