@@ -96,6 +96,9 @@ Provider-shaped environment keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI
 `BRAVE_SEARCH_API_KEY`) remain a **CI / operator fallback** when Settings is empty—not the normal
 credential-management path. Local bootstrap does **not** copy them into project secrets.
 
+An extraction node with no model set, and no catalog pin, uses `gpt-6-luna` (previously
+`gpt-4o-mini`). The worker's `DEFAULT_MODEL` environment value overrides that fallback.
+
 The Settings preset dropdown is generated from LiteLLM's model cost map at process start. LiteLLM
 fetches that map from GitHub unless `LITELLM_LOCAL_MODEL_COST_MAP=true`, which forces the JSON
 bundled in the installed package. `STYLEBOOK_API_URL` and `SERVICE_API_TOKEN` enable worker/node

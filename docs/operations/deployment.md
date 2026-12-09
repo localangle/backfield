@@ -197,6 +197,10 @@ This sequence assumes migrations are safe to apply before the new application st
 that still need to cross Alembic revisions `068`–`072` must deploy organization-qualified readers
 and writers before applying `071`; see the historical notes in [migrations](migrations.md).
 
+Extraction nodes without an explicit model now fall back to `gpt-6-luna` instead of
+`gpt-4o-mini`. Before upgrading, confirm each organization's OpenAI credentials can call it, or set
+`DEFAULT_MODEL` on the worker; see [runtime configuration](runtime-configuration.md).
+
 `backfield seed` is idempotent: it ensures the organization and administrator exist, but re-runs do
 not change an existing administrator's password or role.
 Complete organization provisioning is also idempotent for an exact input and fails atomically on
