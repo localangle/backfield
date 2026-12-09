@@ -220,11 +220,6 @@ def _without_middle_initials(tokens: tuple[str, ...]) -> tuple[str, ...]:
     return (tokens[0], *kept, tokens[-1])
 
 
-def core_person_name_tokens(tokens: tuple[str, ...]) -> tuple[str, ...]:
-    """Return identity-bearing tokens with titles stripped and suffix removed."""
-    return _split_suffix(_strip_titles(tokens))[0]
-
-
 def build_person_variants(label: str) -> frozenset[str]:
     """Produce equivalent-form label variants used for exact-variant matching."""
     base = normalize_person_label(label)

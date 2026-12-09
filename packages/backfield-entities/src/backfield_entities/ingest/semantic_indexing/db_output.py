@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session
 
@@ -124,36 +123,3 @@ def combined_semantic_indexing_status(
     return sync_status
 
 
-def run_semantic_indexing_for_db_output(
-    session: Session,
-    *,
-    project_id: int,
-    article_id: int,
-    consolidated_domain_keys: tuple[str, ...],
-    embedding: EmbeddingRunSummary | dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Run semantic sync after substrate persistence; warn instead of raising."""
-    try:
-        sync_result = sync_semantic_documents_after_db_output(
-            session,
-            project_id=project_id,
-            article_id=article_id,
-            consolidated_domain_keys=consolidated_domain_keys,
-        )
-    except Exception as exc:
-        # SAVEPOINT isolates sync; expire so later outer-session work is clean.
-        if isinstance(exc, SQLAlchemyError):
-            session.expire_all()
-        logger.warning(
-            "Semantic indexing failed for project_id=%s article_id=%s: %s",
-            project_id,
-            article_id,
-            exc,
-            exc_info=True,
-        )
-        return build_semantic_indexing_summary(enabled=True, error=str(exc))
-    return build_semantic_indexing_summary(
-        enabled=True,
-        sync_result=sync_result,
-        embedding=embedding,
-    )

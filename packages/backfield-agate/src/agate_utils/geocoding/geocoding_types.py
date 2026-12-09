@@ -196,24 +196,6 @@ class GeocodingError:
                 f"service='{self.service}')")
 
 
-# Common error types
-class GeocodingErrorTypes:
-    """Constants for common geocoding error types."""
-    TIMEOUT = "timeout"
-    SERVICE_ERROR = "service_error"
-    QUOTA_EXCEEDED = "quota_exceeded"
-    INVALID_QUERY = "invalid_query"
-    NO_RESULTS = "no_results"
-    NETWORK_ERROR = "network_error"
-    AUTHENTICATION_ERROR = "authentication_error"
-    RATE_LIMIT_EXCEEDED = "rate_limit_exceeded"
-
-
-# Type aliases for better code readability
-GeocodingResults = list[GeocodingResult]
-GeocodingErrors = list[GeocodingError]
-
-
 def cache_match_to_geocoding_result(
     cache_match: Dict[str, Any],
     original_query: str

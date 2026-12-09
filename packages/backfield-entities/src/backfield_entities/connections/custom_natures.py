@@ -94,21 +94,6 @@ def get_custom_nature(
     ).first()
 
 
-def is_known_nature_slug(
-    session: Session,
-    *,
-    stylebook_id: int,
-    slug: str | None,
-) -> bool:
-    if slug is None:
-        return True
-    normalized = normalize_preferred_nature_slug(slug) or _normalize_slug(slug)
-    preferred_slugs = {n.slug for n in all_preferred_natures()}
-    if normalized in preferred_slugs:
-        return True
-    return get_custom_nature(session, stylebook_id=stylebook_id, slug=normalized) is not None
-
-
 def upsert_custom_nature(
     session: Session,
     *,

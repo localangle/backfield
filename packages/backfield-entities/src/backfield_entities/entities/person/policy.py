@@ -90,25 +90,6 @@ def person_strong_identity_matches_canonical(
     )
 
 
-def person_title_affiliation_match(
-    person: SubstratePerson,
-    canon: StylebookPersonCanonical,
-) -> bool:
-    return normalize_person_text(canon.title) == normalize_person_text(
-        person.title
-    ) and normalize_person_text(canon.affiliation) == normalize_person_text(person.affiliation)
-
-
-def person_identity_matches_canonical(
-    person: SubstratePerson,
-    canon: StylebookPersonCanonical,
-) -> bool:
-    """Full identity including title (used where stricter matching is required)."""
-    if not person_name_matches_canonical(person, canon):
-        return False
-    return person_title_affiliation_match(person, canon)
-
-
 def find_existing_person_canonical_id_by_strong_identity(
     session: Session,
     *,
@@ -204,30 +185,6 @@ def rank_person_canonical_recall_matches(
         person=person,
         limit=limit,
     )
-
-
-def _pick_link_canonical_id(
-    session: Session,
-    *,
-    stylebook_id: int,
-    person: SubstratePerson,
-    candidate_ids: list[str] | None = None,
-) -> str | None:
-    """Best ranked canonical id for a link suggestion, optionally limited to candidates."""
-    allowed = set(candidate_ids) if candidate_ids else None
-    ranked = rank_person_canonical_recall_matches(
-        session,
-        stylebook_id=stylebook_id,
-        person=person,
-        limit=PERSON_RECALL_DEFAULT_LIMIT,
-    )
-    for cid, _label in ranked:
-        if allowed is not None and cid not in allowed:
-            continue
-        return cid
-    if allowed and candidate_ids:
-        return candidate_ids[0]
-    return None
 
 
 def _defer_review_reason_for_person(

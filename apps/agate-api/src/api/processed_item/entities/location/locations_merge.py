@@ -132,16 +132,6 @@ def _iter_rows_from_places_node(
     return rows
 
 
-def _iter_rows_from_places(output: dict[str, Any] | None) -> list[BaselineRow]:
-    """``places`` rows from the canonical geocoded node only (if any)."""
-    if not output or not isinstance(output, dict):
-        return []
-    node_id = _select_geocoded_places_node_id(output)
-    if not node_id:
-        return []
-    return _iter_rows_from_places_node(output, node_id)
-
-
 def _merge_baseline_place_rows(output: dict[str, Any] | None) -> list[BaselineRow]:
     """Build review baseline from geocoded ``places`` only (points, areas, needs_review).
 

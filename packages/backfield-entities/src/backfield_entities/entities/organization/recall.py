@@ -135,10 +135,6 @@ def canonical_ids_from_organization_name_keys(
     return out
 
 
-def _organization_name_norm(organization: SubstrateOrganization) -> str:
-    return normalize_organization_text(organization.normalized_name or organization.name)
-
-
 def _organization_type_norm(organization: SubstrateOrganization) -> str | None:
     return normalize_organization_type(organization.organization_type)
 

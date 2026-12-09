@@ -692,18 +692,6 @@ def entry_people_bucket(entry: dict[str, Any]) -> str:
     return "ready"
 
 
-def plan_includes_person_review_defer(
-    plan_reasons: tuple[dict[str, Any], ...] | list[dict[str, Any]],
-) -> bool:
-    for r in plan_reasons:
-        if not isinstance(r, dict):
-            continue
-        code = str(r.get("code") or "")
-        if code in _VALID_REASON_CODES:
-            return True
-    return False
-
-
 def plan_includes_auto_waive_person_review(
     plan_reasons: tuple[dict[str, Any], ...] | list[dict[str, Any]],
 ) -> bool:
@@ -748,10 +736,6 @@ def person_source_details(person: Any) -> dict[str, Any]:
 def person_review_reason_code_from_source(details: dict[str, Any]) -> str | None:
     _handling, code, _message = review_context_from_source_details(details)
     return code
-
-
-def person_surname_inferred_from_source(person: Any) -> bool:
-    return person_inferred_surname_from_details(person_source_details(person))
 
 
 def person_review_recommends_defer_only(

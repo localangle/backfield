@@ -62,23 +62,6 @@ def linked_substrate_counts_by_location_canonical(
     return out
 
 
-def attach_location_canonical_evidence_counts(
-    session: Session,
-    *,
-    project_ids: list[int],
-    rows: list,
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Return (mention_counts, linked_substrate_counts) keyed by canonical id."""
-    cids = [str(row.id) for row in rows if getattr(row, "id", None) is not None]
-    mention = mention_counts_by_location_canonical(
-        session, project_ids=project_ids, canonical_ids=cids
-    )
-    linked = linked_substrate_counts_by_location_canonical(
-        session, project_ids=project_ids, canonical_ids=cids
-    )
-    return mention, linked
-
-
 def mention_counts_by_person_canonical(
     session: Session, *, project_ids: list[int], canonical_ids: list[str]
 ) -> dict[str, int]:

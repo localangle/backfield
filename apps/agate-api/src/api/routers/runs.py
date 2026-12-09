@@ -748,22 +748,6 @@ def _total_ai_cost_from_rollup(
     return total, incomplete
 
 
-def _total_ai_cost_from_call_rows(rows: list[BackfieldAiCallRecord]) -> tuple[Decimal, bool, str]:
-    """Same totals as ``_rollup_ai_costs_for_run``, built from raw rows (batched list queries)."""
-    total = Decimal("0")
-    incomplete = False
-    currency = DEFAULT_AI_COST_CURRENCY
-    for row in rows:
-        if row.currency:
-            currency = str(row.currency)
-        raw_cost = row.estimated_cost
-        inc_piece = bool(row.cost_estimate_incomplete) or raw_cost is None
-        add_amt = raw_cost if raw_cost is not None else Decimal("0")
-        total += add_amt
-        incomplete = incomplete or inc_piece
-    return total, incomplete, currency
-
-
 def _rollup_ai_cost_totals_for_run_ids(
     session: Session, run_ids: list[str]
 ) -> dict[str, tuple[Decimal, bool, str]]:
@@ -2935,21 +2919,6 @@ def _merge_geocoder_health_maps(
                 bucket[key] += int(counts.get(key) or 0)
             except (TypeError, ValueError):
                 continue
-
-
-def _geocoder_health_from_node_outputs(node_outputs: object) -> dict[str, dict[str, int]]:
-    """Collect ``geocoder_provider_health`` from a run/item result_json dict."""
-    out: dict[str, dict[str, int]] = {}
-    if not isinstance(node_outputs, dict):
-        return out
-    # Run-level aggregate (optional) or GeocodeAgent contribution under any node id.
-    top = node_outputs.get("geocoder_provider_health")
-    _merge_geocoder_health_maps(out, top)
-    for value in node_outputs.values():
-        if not isinstance(value, dict):
-            continue
-        _merge_geocoder_health_maps(out, value.get("geocoder_provider_health"))
-    return out
 
 
 def _geocoder_provider_health_for_run(

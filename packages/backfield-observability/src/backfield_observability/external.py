@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
-from collections.abc import Callable
 from typing import TypeVar
 
 from backfield_observability.identity import read_runtime_identity
@@ -74,42 +72,6 @@ def emit_external_request(
             "error_type": error_type,
         },
     )
-
-
-def timed_external_call(
-    *,
-    operation: str,
-    provider: str,
-    service: str = "worker",
-    call: Callable[[], T],
-    is_failure: Callable[[T], bool] | None = None,
-) -> T:
-    """Run ``call``, emit metrics, and re-raise transport exceptions as failures."""
-    started = time.perf_counter()
-    try:
-        result = call()
-    except Exception as exc:
-        emit_external_request(
-            operation=operation,
-            duration_seconds=time.perf_counter() - started,
-            failed=True,
-            service=service,
-            provider=provider,
-            error_type=type(exc).__name__,
-            outcome="exception",
-        )
-        raise
-    failed = bool(is_failure(result)) if is_failure is not None else False
-    emit_external_request(
-        operation=operation,
-        duration_seconds=time.perf_counter() - started,
-        failed=failed,
-        service=service,
-        provider=provider,
-        error_type="provider_error" if failed else None,
-        outcome="failure" if failed else "success",
-    )
-    return result
 
 
 def sanitize_error_message(message: str | None, *, limit: int = 200) -> str | None:

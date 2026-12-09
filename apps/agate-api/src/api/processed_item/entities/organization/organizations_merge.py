@@ -7,7 +7,6 @@ from typing import Any
 
 from api.processed_item.mention_occurrences import (
     build_mention_occurrences_for_row,
-    occurrences_from_place_dict,
 )
 
 BaselineRow = tuple[str, str, int, dict[str, Any]]
@@ -259,6 +258,3 @@ def select_organizations_node_id(output: dict[str, Any] | None) -> str | None:
     return _select_organizations_node_id(output)
 
 
-def occurrences_from_organization_dict(organization: dict[str, Any]) -> list[dict[str, Any]]:
-    """Reuse place occurrence builder (organization rows use the same ``mentions`` shape)."""
-    return occurrences_from_place_dict(organization)

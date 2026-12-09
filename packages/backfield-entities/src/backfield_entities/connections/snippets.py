@@ -127,20 +127,3 @@ def collect_pair_snippets(
     return tuple(snippets)
 
 
-def quote_is_supported(
-    quote: str,
-    *,
-    article_text: str,
-    from_entity: LinkedEntitySnapshot,
-    to_entity: LinkedEntitySnapshot,
-    pair_snippets: tuple[str, ...],
-) -> bool:
-    q = quote.strip()
-    if not q:
-        return False
-    if q in article_text:
-        return True
-    for snippet in (*pair_snippets, *from_entity.snippets, *to_entity.snippets):
-        if q in snippet:
-            return True
-    return False

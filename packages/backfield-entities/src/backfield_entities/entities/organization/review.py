@@ -52,10 +52,6 @@ def organization_boundary_short_name(boundary: str) -> str | None:
     return _BOUNDARY_SHORT_BY_VALUE.get(boundary)
 
 
-def entry_has_borderline_organization_boundary(entry: dict[str, Any]) -> bool:
-    return parse_organization_boundary_from_entry(entry) is not None
-
-
 def organization_boundary_recommends_defer_only(boundary: str | None) -> bool:
     """Brand/platform and event/competition mentions should defer canonical linking."""
     if not isinstance(boundary, str):
