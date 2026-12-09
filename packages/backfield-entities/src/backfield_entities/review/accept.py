@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session
 
 from backfield_entities.cleanup.apply_merge import ReindexEntity
+from backfield_entities.cleanup.candidates import stylebook_project_ids
 from backfield_entities.cleanup.decision_items import (
     DecisionApplyItem,
     DecisionRequestBody,
@@ -158,6 +159,9 @@ class _Acceptor:
         self.cleanup_run_id = cleanup_run_id
         self.caller = caller
         self.reindex = reindex
+        self.project_ids = stylebook_project_ids(
+            session, stylebook_id=stylebook_id, organization_id=organization_id
+        )
 
     def _decide(self, entity: EntityName, items: list[DecisionApplyItem]) -> list[ItemResult]:
         response = apply_decision_items(
@@ -174,12 +178,23 @@ class _Acceptor:
     def _candidate_recommendation(self, entity: EntityName, candidate_id: int) -> Recommendation:
         models = cleanup_entity_models(entity)
         row = self.session.get(models.substrate, candidate_id)
-        if row is None:
-            raise _Refusal(REASON_NOT_FOUND, "This candidate no longer exists.")
+        if row is None or int(row.project_id) not in self.project_ids:
+            raise _Refusal(REASON_NOT_FOUND, "This candidate is not in this Stylebook.")
         recommendation = candidate_recommendation_from_reasons(row.canonical_review_reasons_json)
         if recommendation is None:
             raise _Refusal(REASON_ALREADY_RESOLVED, "This candidate has no recommendation.")
         return recommendation
+
+    def _require_unchanged_group(
+        self, entity: EntityName, peer_ids: list[int], fingerprint: str
+    ) -> None:
+        """Grouped candidates must still share the accepted recommendation."""
+        for peer_id in peer_ids:
+            if self._candidate_recommendation(entity, peer_id).fingerprint != fingerprint:
+                raise _Refusal(
+                    REASON_RECOMMENDATION_CHANGED,
+                    "Another candidate in this group changed; reload and try again.",
+                )
 
     def accept_candidate(self, item: RecommendationAcceptItem) -> RecommendationAcceptResult:
         if item.entity is None or item.candidate_id is None:
@@ -202,6 +217,7 @@ class _Acceptor:
                     REASON_CHANGED_SINCE_REVIEW, "The suggested record changed after the review."
                 )
         others = [cid for cid in item.group_candidate_ids if cid != item.candidate_id]
+        self._require_unchanged_group(item.entity, others, recommendation.fingerprint)
         if recommendation.action == "defer":
             return _sub_results_to_item(
                 item.item_id,

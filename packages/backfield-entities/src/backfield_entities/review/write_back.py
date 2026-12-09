@@ -11,11 +11,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from backfield_db import StylebookCleanupCheckResult
+from backfield_db import Stylebook, StylebookCleanupCheckResult
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from backfield_entities.canonical.candidate_review import merge_review_recommendation_reasons
+from backfield_entities.cleanup.candidates import stylebook_project_ids
 from backfield_entities.cleanup.entity_models import EntityName, cleanup_entity_models
 from backfield_entities.cleanup.envelope import (
     MAX_ITEM_ID_LENGTH,
@@ -96,7 +97,13 @@ def _require_fingerprint(current: Recommendation | None, fingerprint: str) -> No
         )
 
 
-def _write_candidate(session: Session, *, stylebook_id: int, item: RecommendationWriteItem) -> None:
+def _write_candidate(
+    session: Session,
+    *,
+    stylebook_id: int,
+    project_ids: list[int],
+    item: RecommendationWriteItem,
+) -> None:
     if item.entity is None or item.candidate_id is None:
         raise _Refusal(REASON_INVALID_ITEM, "Candidates need `entity` and `candidate_id`.")
     suggested_action = _CANDIDATE_ACTIONS.get(item.action)
@@ -104,8 +111,8 @@ def _write_candidate(session: Session, *, stylebook_id: int, item: Recommendatio
         raise _Refusal(REASON_INVALID_ITEM, "Candidates take `link`, `create`, or `defer`.")
     models = cleanup_entity_models(item.entity)
     row = session.get(models.substrate, item.candidate_id)
-    if row is None:
-        raise _Refusal(REASON_NOT_FOUND, "This candidate no longer exists.")
+    if row is None or int(row.project_id) not in project_ids:
+        raise _Refusal(REASON_NOT_FOUND, "This candidate is not in this Stylebook.")
     current = candidate_recommendation_from_reasons(row.canonical_review_reasons_json)
     _require_fingerprint(current, item.fingerprint)
     link_key = f"stylebook_{models.singular}_canonical_id"
@@ -192,11 +199,21 @@ def write_recommendations(
     session: Session, *, stylebook_id: int, body: RecommendationWriteRequest
 ) -> RecommendationWriteResponse:
     """Store each item's recommendation when its fingerprint is current; per-item results."""
+    stylebook = session.get(Stylebook, stylebook_id)
+    project_ids = (
+        stylebook_project_ids(
+            session, stylebook_id=stylebook_id, organization_id=int(stylebook.organization_id)
+        )
+        if stylebook is not None
+        else []
+    )
     results: list[ItemResult] = []
     for item in body.items:
         try:
             if item.kind == "candidate":
-                _write_candidate(session, stylebook_id=stylebook_id, item=item)
+                _write_candidate(
+                    session, stylebook_id=stylebook_id, project_ids=project_ids, item=item
+                )
             else:
                 _write_check_result(session, stylebook_id=stylebook_id, item=item)
             session.commit()

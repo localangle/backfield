@@ -35,6 +35,7 @@ from tests.core_api.cleanup_fixtures import (
     CLEANUP_BASE,
     create_cleanup_key,
     seed_entity,
+    seed_foreign_project,
     seed_substrate,
 )
 
@@ -272,6 +273,45 @@ def test_tool_write_back_lands_only_on_the_current_question(
     assert recommendation["target_canonical_id"] == second
     assert recommendation["tier"] == "confident"
     assert recommendation["fingerprint"] == "fp-1"
+
+
+def test_tool_write_back_refuses_a_candidate_in_another_organization(
+    cleanup_client, cleanup_world, cleanup_session, apply_headers
+) -> None:
+    target = _person(cleanup_session, cleanup_world, "Ada Lovelace")
+    foreign = seed_substrate(
+        cleanup_session,
+        "people",
+        canonical_id=None,
+        project_id=seed_foreign_project(cleanup_session, cleanup_world),
+        name="A. Lovelace",
+        kind="individual",
+        link_status="pending",
+        review_reasons=[_suggestion(target)],
+    )
+
+    response = cleanup_client.post(
+        f"{CLEANUP_BASE}/recommendations",
+        headers=apply_headers,
+        json={
+            "items": [
+                {
+                    "item_id": "w1",
+                    "kind": "candidate",
+                    "entity": "people",
+                    "candidate_id": foreign,
+                    "fingerprint": "fp-1",
+                    "action": "defer",
+                }
+            ]
+        },
+    ).json()
+
+    assert response["items"][0]["reason"] == "not_found"
+    cleanup_session.expire_all()
+    row = cleanup_session.get(SubstratePerson, foreign)
+    assert row is not None
+    assert row.canonical_review_reasons_json == [_suggestion(target)]
 
 
 def test_tool_write_back_validates_cluster_groups(

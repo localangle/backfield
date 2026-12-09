@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from backfield_db import StylebookCleanupCheckResult, StylebookCleanupCheckRun
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
+from backfield_entities.cleanup.envelope import REASON_NOT_FOUND
 from backfield_entities.cleanup.ledger import ActionCaller
 from backfield_entities.review.accept import (
     REASON_ALREADY_RESOLVED,
@@ -16,7 +17,7 @@ from backfield_entities.review.accept import (
 from backfield_entities.review.recommendation import Recommendation, RecommendationGroup
 from backfield_entities.review.staleness import candidate_reviews, reviewed_item_state
 
-from tests.core_api.cleanup_fixtures import seed_entity, seed_substrate
+from tests.core_api.cleanup_fixtures import seed_entity, seed_foreign_project, seed_substrate
 
 CALLER = ActionCaller(credential_id=None, credential_label="editor@example.com", actor_user_id=1)
 
@@ -83,7 +84,9 @@ def test_create_recommendation_makes_one_record_and_links_the_group(
     first = _pending(
         cleanup_session, cleanup_world, "Ada Lovelace", [_suggestion("materialize_new")]
     )
-    second = _pending(cleanup_session, cleanup_world, "Ada Lovelace")
+    second = _pending(
+        cleanup_session, cleanup_world, "Ada Lovelace", [_suggestion("materialize_new")]
+    )
 
     response = _accept(
         cleanup_session,
@@ -104,6 +107,68 @@ def test_create_recommendation_makes_one_record_and_links_the_group(
     created = _linked_canonical(cleanup_session, first)
     assert created is not None
     assert _linked_canonical(cleanup_session, second) == created
+
+
+def test_group_with_a_changed_peer_is_refused_without_changes(
+    cleanup_session, cleanup_world
+) -> None:
+    first = _pending(
+        cleanup_session, cleanup_world, "Ada Lovelace", [_suggestion("materialize_new")]
+    )
+    relinked = _pending(
+        cleanup_session,
+        cleanup_world,
+        "Ada Lovelace",
+        [_suggestion("materialize_new", fingerprint="fp-newer")],
+    )
+
+    response = _accept(
+        cleanup_session,
+        cleanup_world,
+        RecommendationAcceptItem(
+            item_id="c1",
+            kind="candidate",
+            entity="people",
+            candidate_id=first,
+            group_candidate_ids=[relinked],
+            fingerprint="fp-1",
+        ),
+    )
+
+    [result] = response.items
+    assert result.status == "error"
+    assert result.reason == REASON_RECOMMENDATION_CHANGED
+    assert _linked_canonical(cleanup_session, first) is None
+    assert _linked_canonical(cleanup_session, relinked) is None
+
+
+def test_candidate_in_another_organization_is_not_found(cleanup_session, cleanup_world) -> None:
+    foreign = seed_substrate(
+        cleanup_session,
+        "people",
+        canonical_id=None,
+        project_id=seed_foreign_project(cleanup_session, cleanup_world),
+        name="Grace Hopper",
+        kind="individual",
+        link_status="pending",
+        review_reasons=[_suggestion("defer")],
+    )
+
+    response = _accept(
+        cleanup_session,
+        cleanup_world,
+        RecommendationAcceptItem(
+            item_id="c1",
+            kind="candidate",
+            entity="people",
+            candidate_id=foreign,
+            fingerprint="fp-1",
+        ),
+    )
+
+    [result] = response.items
+    assert result.status == "error"
+    assert result.reason == REASON_NOT_FOUND
 
 
 def test_stale_fingerprint_is_refused_without_changes(cleanup_session, cleanup_world) -> None:
