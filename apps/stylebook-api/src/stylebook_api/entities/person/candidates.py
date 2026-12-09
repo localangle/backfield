@@ -31,6 +31,7 @@ from backfield_entities.cleanup.decision_ops import (
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
+from backfield_entities.entities.person.recall import person_other_names
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import exists, or_
@@ -219,6 +220,7 @@ def serialize_candidate(person: SubstratePerson) -> dict[str, Any]:
         "suggested_title": (person.title or "").strip() or None,
         "suggested_affiliation": (person.affiliation or "").strip() or None,
         "suggested_public_figure": bool(person.public_figure),
+        "other_names": person_other_names(person),
         "created_at": (
             person.created_at.isoformat() if isinstance(person.created_at, datetime) else None
         ),

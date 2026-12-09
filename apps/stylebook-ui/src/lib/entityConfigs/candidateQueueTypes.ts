@@ -14,6 +14,8 @@ export type QueueCandidateBase = {
   note?: string | null
   canonical_review_lines?: string[] | null
   defer_display_message?: string | null
+  /** Other names the article gives for this person or organization. */
+  other_names?: string[] | null
   canonical_suggestion?: {
     suggested_action?: string | null
   } | null

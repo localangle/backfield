@@ -31,6 +31,7 @@ from backfield_entities.cleanup.decision_ops import (
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
+from backfield_entities.entities.organization.recall import organization_other_names
 from backfield_entities.entities.organization.review import BORDERLINE_ORGANIZATION_BOUNDARY_CODE
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -226,6 +227,7 @@ def serialize_candidate(organization: SubstrateOrganization) -> dict[str, Any]:
         "project_id": int(organization.project_id),
         "suggested_name": str(organization.name),
         "suggested_type": organization.organization_type or "",
+        "other_names": organization_other_names(organization),
         "created_at": (
             organization.created_at.isoformat()
             if isinstance(organization.created_at, datetime)

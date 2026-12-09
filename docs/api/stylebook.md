@@ -80,7 +80,8 @@ Location clustering is available in addition to the flat location queue.
 Each candidate in a Stylebook-scoped inbox carries `recommendation` (the shared shape described
 in [`cleanup.md`](cleanup.md#reviews-and-recommendations)), `changed_since_review`, and
 `review_group`: the open candidates recommended for the same new record, so accepting one creates
-it once and links the rest. Suggested-canonical responses mark a match `strong` when automatic
+it once and links the rest. Person and organization candidates also carry `other_names`, the
+other names the article gives for them (empty when it gives none). Suggested-canonical responses mark a match `strong` when automatic
 matching would link to it without asking; the create dialog's "link instead" prompt uses that flag.
 Recommendations come from ingest and from Stylebook reviews and change nothing until accepted.
 

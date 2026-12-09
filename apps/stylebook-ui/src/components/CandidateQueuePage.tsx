@@ -452,6 +452,11 @@ export function CandidateQueuePage<TCandidate extends QueueCandidateBase>({
                                   />
                                 ) : null}
                               </div>
+                              {c.other_names && c.other_names.length > 0 ? (
+                                <p className="pl-10 text-xs text-muted-foreground">
+                                  Also called in the article: {c.other_names.join(", ")}
+                                </p>
+                              ) : null}
                               {c.recommendation && rowSugLabel ? (
                                 <RecommendationSummary
                                   className="pl-10"

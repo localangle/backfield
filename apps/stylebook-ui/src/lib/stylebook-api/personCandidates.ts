@@ -26,6 +26,8 @@ export interface PersonCandidate {
   defer_display_message?: string | null
   /** Human-readable ingest/policy context (open and deferred queues). */
   canonical_review_lines?: string[] | null
+  /** Other names the article gives for this person. */
+  other_names?: string[] | null
   canonical_suggestion?: PersonCanonicalSuggestion | null
 }
 
