@@ -10,6 +10,10 @@ from backfield_entities.entities.organization.review_display import (
     borderline_organization_boundary_display_message,
     organization_canonical_type_mismatch_display_message,
 )
+from backfield_entities.review.candidate_groups import create_recommendation_groups
+from backfield_entities.review.recommendation import candidate_recommendation_from_reasons
+from backfield_entities.review.staleness import candidate_reviews
+from sqlmodel import Session
 
 _SKIP_LIST_DISPLAY_CODES: frozenset[str] = frozenset(
     {
@@ -66,12 +70,19 @@ def _line_for_reason(item: dict[str, Any]) -> str | None:
 
     if code == "canonical_adjudication":
         outcome = str(item.get("outcome") or "").strip()
+        if item.get("specific_entity") is False:
+            return "This mention is not a specific place, person, or organization."
         # Gate coerces keep the LLM rationale for audit, but editors should see the
         # structured outcome — otherwise a vetoed link reads like a create recommendation.
+        if outcome == "content_unconfirmed_coerced":
+            return (
+                "The name matches an existing Stylebook entry, but its details could not be "
+                "confirmed — check before linking."
+            )
         if outcome == "content_sanity_coerced":
             return (
-                "A possible Stylebook match was blocked by a content check — "
-                "confirm before linking or creating a new entry."
+                "The review matched this to an existing Stylebook entry, but the names differ "
+                "— check before linking."
             )
         if outcome == "district_kind_mismatch_coerced":
             return "District kind does not match the recalled Stylebook entry."
@@ -101,9 +112,15 @@ def _line_for_reason(item: dict[str, Any]) -> str | None:
 def format_candidate_review_lines(
     raw: list[Any] | dict[str, Any] | None,
 ) -> list[str]:
-    """Ordered, de-duplicated display lines for Stylebook candidate queue rows."""
+    """Ordered, de-duplicated display lines for Stylebook candidate queue rows.
+
+    The recommendation already shows its rationale, so the same text is not repeated here.
+    """
     lines: list[str] = []
     seen: set[str] = set()
+    recommendation = candidate_recommendation_from_reasons(raw)
+    if recommendation is not None and recommendation.rationale:
+        seen.add(recommendation.rationale.strip())
     for item in parse_review_reason_items(raw):
         line = _line_for_reason(item)
         if not line or line in seen:
@@ -118,3 +135,38 @@ def first_candidate_review_line(
 ) -> str | None:
     lines = format_candidate_review_lines(raw)
     return lines[0] if lines else None
+
+
+def attach_candidate_reviews(
+    session: Session,
+    *,
+    stylebook_id: int | None,
+    entity_type: str,
+    project_ids: list[int],
+    rows: list[Any],
+    candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add ``recommendation``, ``changed_since_review``, and ``review_group`` to candidate rows.
+
+    ``review_group`` lists the open candidates (this one included) that ask the same question
+    and are all recommended for a new record; accepting one creates it once for all of them.
+    """
+    if stylebook_id is None:
+        return candidates
+    reviews = candidate_reviews(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type=entity_type,
+        reasons=[row.canonical_review_reasons_json for row in rows],
+    )
+    for candidate, (recommendation, changed) in zip(candidates, reviews, strict=True):
+        candidate["recommendation"] = (
+            recommendation.model_dump(mode="json") if recommendation is not None else None
+        )
+        candidate["changed_since_review"] = changed
+    groups = create_recommendation_groups(
+        session, entity_type=entity_type, project_ids=project_ids, rows=rows
+    )
+    for candidate, row in zip(candidates, rows, strict=True):
+        candidate["review_group"] = groups.get(int(row.id), [])
+    return candidates

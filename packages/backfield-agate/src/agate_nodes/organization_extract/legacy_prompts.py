@@ -27,5 +27,6 @@ LEGACY_ORGANIZATION_PROMPT_FINGERPRINTS: frozenset[str] = frozenset(
         "fe2bb7a4aecc262b2af5058700066e37947b416eb4dd53c6351856e7cb5700d9",  # 4ebd915a
         "43d3add365f57e3320dc98f54b43bc9cc82a49fc81bf70256df7b47ef80be25f",  # 736bedad
         "b410226d65efb4cf0d7f1710373ad188c4ec76410b957bb7d874772c9b41fc08",  # 8fa4c5aa
+        "10473a1c13e2cabbe72b6d7acca67697857d76101ec0313abecce33dc941e113",  # 7192e5df
     }
 )

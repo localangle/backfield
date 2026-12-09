@@ -11,7 +11,10 @@ import pycountry
 import usaddress
 
 from agate_nodes.place_extract.article_context import ArticleContext
-from agate_nodes.place_extract.location_utils import split_location_parts
+from agate_nodes.place_extract.location_utils import (
+    US_STATE_ABBR_BY_NAME,
+    split_location_parts,
+)
 
 SPAN_BETWEEN_RE = re.compile(
     r"^(?P<street>.+?)\s+between\s+(?P<start>.+?)\s+and\s+(?P<end>.+)$",
@@ -75,6 +78,22 @@ _COUNTRY_ALIASES = {
     "ivory coast": "CI",
     "czechia": "CZ",
     "czech republic": "CZ",
+    "vatican": "VA",
+    "vatican city": "VA",
+    "gaza": "PS",
+    "gaza strip": "PS",
+    "west bank": "PS",
+    "palestinian territories": "PS",
+    "palestinian territory": "PS",
+    "brunei": "BN",
+    "burma": "MM",
+    "swaziland": "SZ",
+    "macedonia": "MK",
+    "east timor": "TL",
+    "uae": "AE",
+    "u.a.e.": "AE",
+    "macau": "MO",
+    "cape verde": "CV",
 }
 
 
@@ -132,6 +151,36 @@ def _empty_components() -> dict[str, Any]:
     }
 
 
+def _country_name_key(value: str) -> str:
+    key = re.sub(r"\s+", " ", value.strip().casefold())
+    key = re.sub(r"^the ", "", key)
+    return re.sub(r"\bst\.? ", "saint ", key)
+
+
+def _everyday_country_names(official: str) -> list[str]:
+    """Shorter names newsrooms use for ISO entries like ``Holy See (Vatican City State)``."""
+    names = [official]
+    without_note = re.sub(r"\s*\([^)]*\)", "", official).strip()
+    names.append(without_note)
+    if ", " in without_note:
+        head, tail = without_note.split(", ", 1)
+        names.extend([head, f"{tail} {head}"])
+    return names
+
+
+@lru_cache(maxsize=1)
+def _country_codes_by_everyday_name() -> dict[str, str]:
+    codes_by_name: dict[str, set[str]] = {}
+    for record in pycountry.countries:
+        abbr = str(getattr(record, "alpha_2", "")).strip().upper()
+        for attr in ("name", "common_name", "official_name"):
+            for name in _everyday_country_names(str(getattr(record, attr, "") or "")):
+                if name:
+                    codes_by_name.setdefault(_country_name_key(name), set()).add(abbr)
+    # ``Korea`` or ``Virgin Islands`` alone could mean two countries; leave those unresolved.
+    return {name: next(iter(codes)) for name, codes in codes_by_name.items() if len(codes) == 1}
+
+
 @lru_cache(maxsize=256)
 def _lookup_country(value: str) -> _Country | None:
     token = value.strip()
@@ -141,6 +190,11 @@ def _lookup_country(value: str) -> _Country | None:
     try:
         record = pycountry.countries.lookup(lookup_value)
     except LookupError:
+        everyday_code = _country_codes_by_everyday_name().get(_country_name_key(token))
+        if everyday_code is None:
+            return None
+        record = pycountry.countries.get(alpha_2=everyday_code)
+    if record is None:
         return None
     name = str(getattr(record, "common_name", "") or getattr(record, "name", "")).strip()
     abbr = str(getattr(record, "alpha_2", "")).strip().upper()
@@ -298,7 +352,9 @@ def _parse_location_parts(
         raise RuntimeError("ISO country data does not include the United States")
 
     if subdivision is None and not explicit_country and not jurisdiction_must_be_explicit:
-        inferred_abbr = context.state_for_city(city) if city else context.anchor_state_abbr
+        inferred_abbr = _state_leading_district_name(location, location_type)
+        if not inferred_abbr:
+            inferred_abbr = context.state_for_city(city) if city else context.anchor_state_abbr
         subdivision = _lookup_subdivision(inferred_abbr, "US")
 
     return _ParsedLocation(
@@ -310,6 +366,17 @@ def _parse_location_parts(
         postal_code=postal_code,
         country_was_explicit=explicit_country is not None,
     )
+
+
+def _state_leading_district_name(location: str, location_type: str) -> str:
+    """State abbreviation from ``Illinois' 9th Congressional District``-style names."""
+    if location_type != "political_district":
+        return ""
+    head = location.strip().casefold()
+    for state_name, abbr in US_STATE_ABBR_BY_NAME.items():
+        if re.match(rf"{re.escape(state_name.casefold())}(?:'s|'|’s|’)?\s", head):
+            return abbr
+    return ""
 
 
 def _usaddress_tag(location: str) -> tuple[dict[str, str], str]:

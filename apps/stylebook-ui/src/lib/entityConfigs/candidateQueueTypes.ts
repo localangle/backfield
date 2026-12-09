@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from "react"
-import type { CandidateAiReviewEntityType } from "@/lib/stylebook-api/candidateAiReview"
 import type { LinkPickTableRow } from "@/components/LinkPickTable"
+import type { CandidateReviewFields } from "@/lib/stylebook-api/review"
 
 /** Base candidate shape both entity types satisfy for queue behavior. */
 export type QueueCandidateBase = {
@@ -14,10 +14,12 @@ export type QueueCandidateBase = {
   note?: string | null
   canonical_review_lines?: string[] | null
   defer_display_message?: string | null
+  /** Other names the article gives for this person or organization. */
+  other_names?: string[] | null
   canonical_suggestion?: {
     suggested_action?: string | null
   } | null
-}
+} & CandidateReviewFields
 
 export type CandidateQueueStatus = "open" | "deferred"
 
@@ -88,7 +90,9 @@ export type CandidateQueueApiAdapter<TCandidate extends QueueCandidateBase> = {
     projectSlug: string,
     candidateId: number,
     limit: number,
-  ) => Promise<{ suggestions: Array<{ canonical_id: string; label: string }> }>
+  ) => Promise<{
+    suggestions: Array<{ canonical_id: string; label: string; strong?: boolean }>
+  }>
   getCanonicalLabel: (canonicalId: string, stylebookSlug: string, projectSlug: string) => Promise<string>
 
   acceptCreateNew: (
@@ -175,7 +179,6 @@ export type CandidateQueueCreateDialogConfig<TCandidate extends QueueCandidateBa
 
 export type CandidateQueuePageConfig<TCandidate extends QueueCandidateBase> = {
   entitySlug: "locations" | "people" | "organizations"
-  aiReviewEntityType?: CandidateAiReviewEntityType
 
   copy: {
     pageTitle: string

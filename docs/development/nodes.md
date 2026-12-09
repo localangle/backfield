@@ -115,6 +115,17 @@ Decide explicitly whether output is:
 Use Pydantic models for structured boundaries and test output shape and failures.
 LLM work must flow through the existing call and usage tracking paths.
 
+### Other names (Person and Organization Extract)
+
+Person Extract and Organization Extract keep `name` as the name the article mainly uses and list
+any other names the article itself gives for the same entity in `also_known_as`: a legal name
+behind a stage name or a nickname the story introduces for people, an acronym beside its full name
+or a former name for organizations. In the compact format the list rides in the extras object as
+`aka`. Names never come from general knowledge. When Organization Extract stitches an acronym to
+its full name across chunks, it keeps the other form in `also_known_as`. Ingest stores up to three
+on the row's `source_details_json`, combined across articles, and matching uses them as described
+in [canonicalization](../architecture/canonicalization.md).
+
 ### Person Enrich
 
 Person Enrich reads the `people` list from Person Extract and passes that same list
@@ -184,8 +195,14 @@ Dispatch trusts extract **type**: `place` always attempts POI geocoding (parks,
 zoos, plazas, conservatories included); `natural` is reserved for true geographic
 features (rivers, lakes, mountains). Deterministic component building must not
 reinterpret `type: place` as natural from name tokens like park or river.
-When extract co-mentions a named venue with its street (comma or parenthetical),
-PlaceExtract emits one `place` row and attaches the street on
+Component building reads everyday country names (`Vatican City`, `Gaza`, `Burma`,
+`The Netherlands`) as countries. It fills in a missing US state only from the article: the state
+the article pairs with that city, the state at the start of a political district name, or the
+article's anchor state for rows with no city. A city the article never pairs with a state gets no
+guessed state, so `Jerusalem` is never filed under the newsroom's state.
+When extract co-mentions a named venue with its street (comma or parenthetical), or
+a listing item gives a venue name immediately followed by its address (never paired
+across items), PlaceExtract emits one `place` row and attaches the street on
 `components.address`; compact expansion peels house-number parentheticals out of
 the place name. Independently extracted address and place rows still remain
 separate in GeocodeAgent reconciliation even when they share coordinates.
@@ -373,10 +390,9 @@ A flow saves a prompt only when someone edits it. New nodes start with none and 
 bundled prompt. The panel says the prompt "has been changed from its default" and offers "Reset to
 default" to drop a saved copy. Older flows saved a copy of the bundled prompt when the node was
 added; those copies resolve to the bundled prompt at run time when they match a version listed in
-the node's `legacy_prompts.py`. When you change `extract.md` for Person or Organization Extract,
-add the fingerprint of the version it replaces (`prompt_fingerprint` in
-`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update. Place Extract
-resolves saved copies only against the current bundled prompt.
+the node's `legacy_prompts.py`. When you change `extract.md` for Place, Person, or Organization
+Extract, add the fingerprint of the version it replaces (`prompt_fingerprint` in
+`agate_nodes/place_extract/prompt_template.py`) so existing flows follow the update.
 
 Embed Text input limit: the embedding model (`text-embedding-3-small`) rejects inputs over 8,192
 tokens, so the composed input (headline, body, then metadata) is capped at 8,000 real tokens
@@ -394,9 +410,8 @@ does not support it. Place, Person, and Organization Extract send
 articles full of entities. Other GPT-5 calls still pick the lowest LiteLLM-supported
 effort (`none`, then `minimal`). GPT-6 and later omit temperature while reasoning
 is on, including when no effort is set. `reasoning_effort=none` may still send
-the caller's temperature. There is no GPT-6 effort default. Stylebook candidate and
-cleanup AI review calls go through the same completion helper when they invoke
-`call_llm` without an Agate run id. Models that LiteLLM's model map flags `supports_sampling_params: false`, such as
+the caller's temperature. There is no GPT-6 effort default. Stylebook review calls go
+through the same completion helper when they invoke `call_llm` without an Agate run id. Models that LiteLLM's model map flags `supports_sampling_params: false`, such as
 Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, also omit temperature, because
 Anthropic's API rejects the parameter for them.
 

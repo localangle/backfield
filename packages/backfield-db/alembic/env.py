@@ -33,11 +33,10 @@ from backfield_db.models import (  # noqa: F401
     BackfieldWorkspaceMembership,
     Stylebook,
     StylebookBundleJob,
-    StylebookCleanupAiProposal,
-    StylebookCleanupAiReview,
     StylebookCleanupCheckResult,
     StylebookCleanupCheckRun,
-    StylebookCandidateAiReview,
+    StylebookReviewRun,
+    StylebookReviewVerdict,
     StylebookCleanupDismissal,
     StylebookMembership,
     StylebookConnection,
@@ -74,10 +73,7 @@ def get_url() -> str:
         "BACKFIELD_DATABASE_URL_DIRECT",
         os.environ.get(
             "BACKFIELD_DATABASE_URL",
-            os.environ.get(
-                "DATABASE_URL",
-                "postgresql+psycopg://postgres:postgres@localhost:5433/backfield",
-            ),
+            "postgresql+psycopg://postgres:postgres@localhost:5433/backfield",
         ),
     )
 

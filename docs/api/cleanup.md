@@ -2,14 +2,15 @@
 
 A keyed read surface for outside Stylebook cleanup tools. A tool with no database access can pull the
 catalog, ask for evidence, read the check queues and candidate queues, and report on the catalog's
-own consistency. Backfield provides the reads; the tool decides what to do with them.
+own consistency. Backfield provides the reads; the tool decides what to do with them. A tool can
+also start a Stylebook review and write its own recommendations back for editors to accept.
 
 This is a **preview**. It is tagged `cleanup-preview`, so it is left out of `/public/v1/openapi.json`
 and [`public.openapi.json`](public.openapi.json). The API Playground lists the read operations under
 **Cleanup (preview)**, with a Stylebook dropdown next to the project; opening runs, closing runs,
-and apply routes are not offered there. The contract can change between
-versions: check `contract_version` in `capabilities`. The design is in the Stylebook cleanup API plan
-under `docs/plan/`; this page describes what is built.
+starting reviews, writing recommendations, and apply routes are not offered there. The contract can change between
+versions: check `contract_version` in `capabilities` (currently `preview-2`). This page is the source of truth for what is
+built.
 
 You can apply merges, edits, aliases, dismissals, retirements, deletions, and candidate decisions
 so far. `capabilities.operations` lists what
@@ -44,17 +45,67 @@ committed as
 | `POST /{entity}/evidence` | The same for up to 25 ids. A POST only because of the id list; it changes nothing. Ids not found are listed in `missing_ids`. |
 | `GET /{entity}/{id}/compare/{other_id}` | Evidence for both sides plus shared aliases, shared stories, whether they are directly connected, and whether their kinds match. |
 | `GET /{entity}/integrity` | Counts and a list of inconsistencies (see below). |
-| `GET /checks` | Every check with its algorithm version, latest status, and open count. |
-| `GET /checks/{check_id}/results` | Open results from the last finished run, with the run id, algorithm version, and finish time. |
-| `POST /checks/{check_id}/runs` | Start a run for the scope, or return the one already in flight. |
-| `GET /checks/{check_id}/runs/latest` | Status of the newest run for the scope. `404` if there has not been one. |
-| `GET /candidates/{entity}` | The candidate queue. Also `/count` (per project) and `/types` (kinds for filtering). |
+| `GET /checks` | Every check with its algorithm version, latest status, open count, `changed_count`, and open results by recommendation tier (`tiers`). |
+| `GET /checks/{check_id}/results` | Open results from the last finished review of this check, each with `result_id`, `recommendation`, and `changed_since_review`, plus the run id, algorithm version, and finish time. |
+| `GET /review-runs/estimate` | What a review would cost right now: the review model, questions and AI calls per phase, and the estimated dollar cost. |
+| `GET /review-runs/latest` | The newest review with phase progress, AI calls made, and actual cost. `404` before the first one. |
+| `POST /review-runs` | Start a review of the whole Stylebook. Needs `cleanup:apply`. See [Reviews and recommendations](#reviews-and-recommendations). |
+| `POST /recommendations` | Write your own recommendations onto candidates and check results. Needs `cleanup:apply`. |
+| `GET /candidates/{entity}` | The candidate queue; each candidate carries its `recommendation` and `changed_since_review`. Also `/count` (per project) and `/types` (kinds for filtering). |
 | `GET /candidates/{entity}/{candidate_id}/evidence` | Article snippets and ranked catalog matches for one candidate. |
 | `GET /dismissals` | Issues set aside, optionally for one `check_id`, with the reason and run when a cleanup run set them aside. |
 | `GET /{entity}/{id}/resolution` | Where a merged-away id went, or that a cleanup run deleted it (`deleted`). A live id resolves to itself. |
 | `GET /runs`, `GET /runs/{run_id}` | Runs in this Stylebook, newest first, with applied counts by operation. |
 | `GET /runs/{run_id}/actions` | What was applied in a run, oldest first. Read it after a crash to see what landed. |
 | `GET /actions/{action_id}` | One applied action with the records as they were before the change. |
+
+The per-check run routes from `preview-1` (`POST /checks/{check_id}/runs` and
+`GET /checks/{check_id}/runs/latest`) answer `410` with the code `check_runs_replaced`: checks now run
+only as part of a review.
+
+## Reviews and recommendations
+
+A **review** works through one Stylebook in a fixed order: candidates, then questionable records,
+possible duplicates, mismatched links, and geography. Rules decide what they can; the
+review model answers the rest, and an answer is reused until the question changes.
+It is the same review the Stylebook app's Review page runs, and only one runs per Stylebook at a
+time.
+
+**Starting a review.** `POST /review-runs` with `{"confirm": false}`. When the estimate is above
+`BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS` AI calls (default 5,000), the answer is `409` with
+`error.details.reason` `confirmation_required` and the estimate in `error.details.estimate`; send
+`confirm: true` to start anyway. A review already in flight is `409` with reason `review_running`.
+The review uses the model of the Stylebook's previous review, else the organization's default
+or only generative model. Before the first review, pick a model by running one from the Stylebook's
+Review page; otherwise `422` asks you to. A `503` means the review could not be queued
+(it is marked failed). Follow progress with `GET /review-runs/latest`.
+
+**A recommendation** is what the review (or a tool) suggests for one candidate or check result:
+`action`, `target_canonical_id` (candidate links), `groups` (duplicate clusters: each group becomes one
+record, `keeper_id` survives), `tier`, `source`, `model`, `model_confidence`, `fingerprint`,
+`rationale`, `review_run_id`, and `created_at`.
+
+- Actions: candidates `link`, `create`, or `defer`; duplicate clusters `merge`, `split` (merge some
+  groups and keep the rest apart), or `keep_separate`; list checks `flag` or `keep`.
+- `tier` is set by the server. `confident` when rules decide or the model's confidence is at least
+  0.9, `likely` from 0.7, otherwise `needs_review`. Matches based only on being nearby, and
+  anything without a fingerprint, are always `needs_review`.
+- `source` is `review_run`, `ingest` (set while processing new mentions), or `cleanup_tool`.
+- `changed_since_review` is true when a record involved changed after the review: for check results,
+  any member edited after the review's check started; for candidates, a link target retired or
+  edited after the recommendation was made. Records that are no longer active drop out of a result,
+  and a cluster left with fewer than two active records is hidden.
+
+**Writing recommendations back.** `POST /recommendations` takes up to 100 `items`, each with your
+`item_id`, `kind` (`candidate` with `entity` and `candidate_id`, or `check_result` with `result_id`),
+the `fingerprint` you read, `action`, and optionally `target_canonical_id` (for `link`, an active
+record), `groups` (for `merge` and `split`: groups of at least two of the result's own members, no
+record in two groups), `model`, `model_confidence`, and `rationale`. A write lands only while the
+fingerprint is still the current one; otherwise the item is refused with `recommendation_changed`.
+The newest write wins and shows `source: "cleanup_tool"`, with a tier from `model_confidence`. Later
+reviews keep a tool's answer for as long as the question is unchanged. Writing a recommendation
+changes no records; editors accept it in the Stylebook app, or a tool applies the change itself
+through the apply routes below.
 
 ## Applying changes
 
@@ -154,9 +205,9 @@ not linked to a record yet; candidates in any project of this Stylebook can be d
 
 **The ledger.** Every applied item writes one action in the same transaction as the change. If the
 action cannot be written, the change is undone and the item reports `ledger_failed`. An action holds
-the request, the result, and the records as they were before (see
-[the ledger design note](../plan/stylebook-cleanup-api-ledger.md)). Dry runs, no-ops, and refused
-items write nothing. There is no undo route yet.
+the request, the result, and the records as they were before (table
+`stylebook_cleanup_action`). Dry runs, no-ops, and refused items write nothing. There is no undo
+route yet.
 
 **Limits.** An operator sets how many actions of each kind one run may apply
 (`capabilities.limits.run_ceilings`). Past it, items return `ceiling_reached`; open a new run to
@@ -172,16 +223,18 @@ not a position.
 
 **Errors.** The same JSON error body as the rest of `/public/v1`. `400` for bad cursors or a pair of
 identical ids, `403` for a missing scope, `404` for an unknown Stylebook, canonical, candidate, or
-check, `422` for a bad parameter, `429` when rate limited, and `503` when a check run could not be
-queued.
+check, `409` when a review needs confirmation or is already running, `410` for the retired
+per-check run routes, `422` for a bad parameter, `429` when rate limited, and `503` when a review
+could not be queued.
 
-**Project scope for queues.** Check results and candidate queues cover the key's own project by
-default (`scope=project`). `scope=stylebook` covers every project assigned to the Stylebook and needs
-a service key (`403` otherwise). Evidence is Stylebook-wide and each snippet carries its
+**Project scope for queues.** Candidate queues and check reads cover the key's own project by
+default (`scope=project`). Checks always run over the whole Stylebook; with `scope=project`, check
+reads keep the results with at least one record linked from the key's project. `scope=stylebook`
+covers every project assigned to the Stylebook and needs a service key (`403` otherwise). Evidence is Stylebook-wide and each snippet carries its
 `project_slug`, because a merge affects every project's mentions. This is deliberate: a key bound
 to one project can read snippets, mention text, and counts from the other projects assigned to the
-same Stylebook. Only issue cleanup keys to people who may see that material. Checks run for a scope are cached and
-shared with the Stylebook UI when the scope and similarity thresholds match.
+same Stylebook. Only issue cleanup keys to people who may see that material. Check results are the
+same ones the Stylebook app shows.
 
 **Candidate filters.** `needs_review=true` applies to the open queue only. `q` matches names as
 plain text (`%` and `_` have no special meaning). `kind` is an exact match.
@@ -203,9 +256,8 @@ instance caps the length with `BACKFIELD_CLEANUP_SNIPPET_MAX_CHARS` (default 500
 snippet text while still returning mention text and article references). The effective cap is in
 `capabilities.limits`.
 
-**Rate limits.** The export has its own bucket (`BACKFIELD_PUBLIC_RATE_LIMIT_CLEANUP_EXPORT_PER_MINUTE`,
-default 30). Everything else, including starting a check run, uses the standard read bucket.
-Starting a run returns the run already in flight for the same scope rather than queuing another. See
+**Rate limits.** The export has its own bucket (`cleanup_export` in `BACKFIELD_PUBLIC_RATE_LIMITS`,
+default 30). Everything else, including starting a review, uses the standard read bucket. See
 [runtime configuration](../operations/runtime-configuration.md).
 
 ## Integrity report

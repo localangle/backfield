@@ -82,6 +82,7 @@ def get_cleanup_candidates(
         return list_candidates(
             session,
             cleanup_entity_models(entity),
+            stylebook_id=context.stylebook_id,
             project_ids=_project_ids(session, context, auth, scope),
             queue_scope=scope,
             status=queue_status,

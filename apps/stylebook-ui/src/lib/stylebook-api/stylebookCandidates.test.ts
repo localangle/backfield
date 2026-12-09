@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  canStartCandidateAiReview,
   candidateProjectFilterState,
   candidateProjectOptions,
   candidateReviewProjectSlug,
@@ -37,11 +36,6 @@ describe("candidate project filter", () => {
     expect(
       candidateProjectOptions("sports", projects).map((project) => project.project_slug),
     ).toEqual(["news", "sports"])
-  })
-
-  it("requires a selected project for AI review", () => {
-    expect(canStartCandidateAiReview("")).toBe(false)
-    expect(canStartCandidateAiReview("news")).toBe(true)
   })
 
   it("uses the only contributing project as the review scope", () => {

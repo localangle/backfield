@@ -19,7 +19,7 @@ def test_geocode_provider_max_concurrent_defaults(monkeypatch) -> None:
     monkeypatch.delenv("GEOCODE_NOMINATIM_MAX_CONCURRENT", raising=False)
     monkeypatch.delenv("GEOCODE_GEOCODIO_MAX_CONCURRENT", raising=False)
     monkeypatch.delenv("GEOCODE_PELIAS_MAX_RPS", raising=False)
-    assert request_gate.geocode_provider_max_concurrent("pelias") == 10
+    assert request_gate.geocode_provider_max_concurrent("pelias") == 20
     assert request_gate.geocode_provider_max_concurrent("nominatim") == 1
     assert request_gate.geocode_provider_max_concurrent("geocodio") == 8
     assert request_gate.geocode_pelias_max_rps() == 10

@@ -30,9 +30,8 @@ from backfield_entities.cleanup.decision_ops import (
 )
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
-from backfield_entities.entities.organization.persist import (
-    rank_canonical_suggestions_for_substrate,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
+from backfield_entities.entities.organization.recall import organization_other_names
 from backfield_entities.entities.organization.review import BORDERLINE_ORGANIZATION_BOUNDARY_CODE
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -43,6 +42,7 @@ from stylebook_api.catalog_scope import StylebookSlugQuery
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.helpers.candidate_decision_errors import candidate_decision_http_error
 from stylebook_api.helpers.candidate_review_display import (
+    attach_candidate_reviews,
     first_candidate_review_line,
     format_candidate_review_lines,
 )
@@ -227,6 +227,7 @@ def serialize_candidate(organization: SubstrateOrganization) -> dict[str, Any]:
         "project_id": int(organization.project_id),
         "suggested_name": str(organization.name),
         "suggested_type": organization.organization_type or "",
+        "other_names": organization_other_names(organization),
         "created_at": (
             organization.created_at.isoformat()
             if isinstance(organization.created_at, datetime)
@@ -285,7 +286,14 @@ def _list_open_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="organization",
+        project_ids=[project_id],
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -317,7 +325,14 @@ def _list_deferred_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="organization",
+        project_ids=[project_id],
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -545,6 +560,9 @@ def candidate_update_note(
 class SuggestedCanonicalItem(BaseModel):
     canonical_id: str
     label: str
+    strong: bool = False
+    # Found through another name the article gives, not the organization's own name.
+    matched_other_name: bool = False
     organization_type: str | None = None
 
 
@@ -585,10 +603,10 @@ def candidates_suggested_canonicals(
         and organization.stylebook_organization_canonical_id is not None
     ):
         raise HTTPException(status_code=409, detail="Invalid pending state: canonical FK is set")
-    ranked = rank_canonical_suggestions_for_substrate(
-        session, stylebook_id=stylebook_id, organization=organization, limit=limit
-    )
-    ids = [str(cid) for cid, _ in ranked]
+    ranked = substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=organization, limit=limit
+    ).entries
+    ids = [entry.canonical_id for entry in ranked]
     canon_by_id: dict[str, StylebookOrganizationCanonical] = {}
     if ids:
         canon_rows = list(
@@ -602,13 +620,16 @@ def candidates_suggested_canonicals(
             if row.id is not None:
                 canon_by_id[str(row.id)] = row
     suggestions: list[SuggestedCanonicalItem] = []
-    for cid, lab in ranked:
-        c = canon_by_id.get(str(cid))
+    for entry in ranked:
+        cid, lab = entry.canonical_id, entry.label
+        c = canon_by_id.get(cid)
         ot = (str(c.organization_type).strip() if c and c.organization_type else "") or None
         suggestions.append(
             SuggestedCanonicalItem(
                 canonical_id=str(cid),
                 label=lab,
+                strong=entry.strong,
+                matched_other_name="article_alias" in entry.channels,
                 organization_type=ot,
             )
         )

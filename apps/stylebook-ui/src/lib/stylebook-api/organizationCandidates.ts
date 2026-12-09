@@ -23,6 +23,8 @@ export interface OrganizationCandidate {
   defer_display_message?: string | null
   /** Human-readable ingest/policy context (open and deferred queues). */
   canonical_review_lines?: string[] | null
+  /** Other names the article gives for this organization. */
+  other_names?: string[] | null
   canonical_suggestion?: OrganizationCanonicalSuggestion | null
 }
 
@@ -177,6 +179,10 @@ export async function updateOrganizationCandidateNote(
 export interface SuggestedOrganizationCanonicalItem {
   canonical_id: string
   label: string
+  /** The server would link to this record without asking. */
+  strong?: boolean
+  /** Found through another name the article gives, not the candidate's own name. */
+  matched_other_name?: boolean
   organization_type?: string | null
 }
 

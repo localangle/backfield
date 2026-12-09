@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 _SLOW_GATE_LOG_MS = 1000.0
 
 _DEFAULT_MAX: dict[GeocodeProvider, int] = {
-    # Align with ~10 req/s Geocode Earth cap; RPS limiter is the hard throttle.
-    "pelias": 10,
+    # Pelias: higher concurrent helps cache-miss bursts; RPS gate is the hard throttle.
+    "pelias": 20,
     "nominatim": 1,
     "geocodio": 8,
     # Public Overpass servers answer "at capacity" quickly; keep the whole fleet small.

@@ -12,6 +12,11 @@ from backfield_entities.entities.organization.types import (
     normalize_organization_type,
     organization_identity_fingerprint,
 )
+from backfield_entities.text.other_names import (
+    OTHER_NAMES_DETAILS_KEY,
+    clean_other_names,
+    merge_other_names,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -103,7 +108,15 @@ def _apply_substrate_organization_merge(
         if isinstance(organization.source_details_json, dict)
         else {}
     )
-    organization.source_details_json = {**prev_details, **details}
+    merged_details = {**prev_details, **details}
+    other_names = merge_other_names(
+        display_name,
+        details.get(OTHER_NAMES_DETAILS_KEY),
+        prev_details.get(OTHER_NAMES_DETAILS_KEY),
+    )
+    if other_names:
+        merged_details[OTHER_NAMES_DETAILS_KEY] = other_names
+    organization.source_details_json = merged_details
     organization.updated_at = now
 
 
@@ -136,6 +149,9 @@ def _upsert_organization(
     raw_entry_id = entry.get("id") or entry.get("mention_id")
     if raw_entry_id is not None and str(raw_entry_id).strip():
         details["raw_entry_id"] = str(raw_entry_id).strip()
+    other_names = clean_other_names(entry.get("also_known_as"), primary_name=display_name)
+    if other_names:
+        details[OTHER_NAMES_DETAILS_KEY] = other_names
     details.update(enrichment_details_from_entry(entry))
 
     organization = session.exec(

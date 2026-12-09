@@ -146,3 +146,19 @@ def test_compact_organization_boundary_parity() -> None:
     full_org = organization_from_llm_entry(full_entry)
     compact_org = organization_from_llm_entry(expand_compact_organization_row(compact_row))
     assert full_org.model_dump() == compact_org.model_dump()
+
+
+def test_expand_compact_organization_row_keeps_article_stated_other_names() -> None:
+    entry = expand_compact_organization_row(
+        [
+            "Chicago Public Schools",
+            "edu",
+            "Announced a budget",
+            "ac",
+            [["Chicago Public Schools (CPS) announced a budget.", 0]],
+            {"aka": ["CPS", "Chicago Public Schools"]},
+        ]
+    )
+    organization = organization_from_llm_entry(entry)
+    assert organization.name == "Chicago Public Schools"
+    assert organization.also_known_as == ["CPS"]

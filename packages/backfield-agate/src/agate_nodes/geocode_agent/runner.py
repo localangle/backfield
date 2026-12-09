@@ -116,15 +116,12 @@ def attach_geocode_cache_bundle(
     """Attach DB cache closures to ``ctx.metadata`` when cache is enabled in the worker."""
     if not use_cache:
         return
-    raw_pid = os.getenv("BACKFIELD_PROJECT_ID")
-    if not raw_pid:
-        return
-    try:
-        pid = int(raw_pid)
-    except (TypeError, ValueError):
+    from agate_runtime.run_execution import current_project_id
+
+    pid = current_project_id()
+    if pid is None:
         logger.debug(
-            "Geocode DB cache skipped: invalid BACKFIELD_PROJECT_ID or stylebook id (%r, %r)",
-            raw_pid,
+            "Geocode DB cache skipped: no project id in run context (stylebook id %r)",
             stylebook_id,
         )
         return

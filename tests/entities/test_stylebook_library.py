@@ -7,6 +7,7 @@ import uuid
 
 from backfield_db import (
     AgateGraph,
+    BackfieldAiCallRecord,
     BackfieldOrganization,
     BackfieldProject,
     BackfieldWorkspace,
@@ -15,6 +16,7 @@ from backfield_db import (
     StylebookBundleJob,
     StylebookCleanupDismissal,
     StylebookLocationCanonical,
+    StylebookReviewRun,
     StylebookSlugRedirect,
     SubstrateLocation,
 )
@@ -311,6 +313,45 @@ def test_delete_stylebook_clears_activity_and_cleanup_rows() -> None:
         assert session.get(Stylebook, bid) is None
         assert session.exec(select(StylebookActivity)).all() == []
         assert session.exec(select(StylebookCleanupDismissal)).all() == []
+
+
+def test_delete_stylebook_removes_review_runs_and_their_ai_call_records() -> None:
+    engine = _fk_engine()
+    with Session(engine) as session:
+        org = BackfieldOrganization(name="O", slug="o-review")
+        session.add(org)
+        session.commit()
+        session.refresh(org)
+        oid = int(org.id)  # type: ignore[arg-type]
+        create_stylebook(session, organization_id=oid, name="A", is_default=True)
+        b = create_stylebook(session, organization_id=oid, name="B", is_default=False)
+        session.commit()
+        session.refresh(b)
+        bid = int(b.id)  # type: ignore[arg-type]
+
+        review_run = StylebookReviewRun(stylebook_id=bid, organization_id=oid)
+        session.add(review_run)
+        session.flush()
+        session.add(
+            BackfieldAiCallRecord(
+                organization_id=oid,
+                stylebook_review_run_id=review_run.id,
+                call_purpose="review_candidate",
+                provider="openai",
+                provider_model_id="gpt-6-luna",
+                status="succeeded",
+                attempt_number=1,
+                currency="USD",
+            )
+        )
+        session.commit()
+
+        delete_stylebook(session, bid)
+        session.commit()
+
+        assert session.get(Stylebook, bid) is None
+        assert session.exec(select(StylebookReviewRun)).all() == []
+        assert session.exec(select(BackfieldAiCallRecord)).all() == []
 
 
 def test_delete_stylebook_resets_linked_substrate_to_pending() -> None:

@@ -122,7 +122,6 @@ def configure_host_database_env() -> None:
 
     os.environ.setdefault("BACKFIELD_DATABASE_URL_DIRECT", HOST_DATABASE_URL)
     os.environ.setdefault("BACKFIELD_DATABASE_URL", HOST_DATABASE_URL)
-    os.environ.setdefault("DATABASE_URL", HOST_DATABASE_URL)
 
 
 def _check_service_readiness(repo_root: Path, service: str, port: int) -> bool:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from agate_runtime.output_node import consolidated_body_from_dboutput
@@ -14,7 +13,6 @@ def run_db_output(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
     # The Celery worker registers a different `DBOutput` runner that writes Postgres.
     # In package tests (and other non-worker hosts), treat this as a no-op that still
     # returns a successful shape so graphs can execute end-to-end.
-    _ = os.environ.get("BACKFIELD_PROJECT_ID")
     return {
         **body,
         "success": True,

@@ -1,10 +1,6 @@
-/** Label similarity helpers for Stylebook candidate create + post-create link prompts. */
+/** Label helpers for Stylebook candidate queues and the create-dialog link prompt. */
 
-import { suggestedRowAction } from "@/lib/candidateQueueSuggestions"
 import type { QueueCandidateBase } from "@/lib/entityConfigs/candidateQueueTypes"
-
-export const CREATE_LINK_NUDGE_MIN_SCORE = 0.86
-
 import { matchFoldKey } from "@/lib/matchNormalize"
 
 export function normalizeLabelForCompare(value: string): string {
@@ -31,16 +27,6 @@ function diceBigramCoefficient(a: string, b: string): number {
     }
   }
   return (2 * inter) / (A.length + B.length)
-}
-
-/** 0–1 similarity for comparing a draft canonical label to an existing catalog label. */
-export function stringSimilarityForLabels(draft: string, candidateLabel: string): number {
-  const d = normalizeLabelForCompare(draft)
-  const c = normalizeLabelForCompare(candidateLabel)
-  if (!d || !c) return 0
-  if (d === c) return 1
-  if (d.includes(c) || c.includes(d)) return 0.93
-  return diceBigramCoefficient(d, c)
 }
 
 function similarityRankScore(label: string, needleRaw: string): number {
@@ -81,85 +67,49 @@ export function rankCandidatesByLabelSimilarity<T>(
 export type SimilarCanonicalPick = {
   canonicalId: string
   label: string
-  score: number
 }
 
-/** Best catalog suggestion when draft label is very close to an existing canonical. */
+/**
+ * Existing record to offer instead of creating a new one: the server's best match when it is
+ * strong enough to link without asking, using the same rules as automatic matching.
+ */
 export function pickCreateLinkNudge(
-  suggestions: ReadonlyArray<{ canonical_id: string; label: string }>,
-  draftLabel: string,
-  minScore: number = CREATE_LINK_NUDGE_MIN_SCORE,
+  suggestions: ReadonlyArray<{ canonical_id: string; label: string; strong?: boolean }>,
 ): SimilarCanonicalPick | null {
-  let best: SimilarCanonicalPick | null = null
-  for (const s of suggestions) {
-    const score = stringSimilarityForLabels(draftLabel, s.label)
-    if (!best || score > best.score) {
-      best = { canonicalId: s.canonical_id, label: s.label, score }
-    }
-  }
-  if (best && best.score >= minScore) return best
-  return null
+  const strong = suggestions.find((suggestion) => suggestion.strong)
+  return strong ? { canonicalId: strong.canonical_id, label: strong.label } : null
 }
 
-/** Normalized key for comparing candidate display names within a queue page or batch. */
-export function candidateQueueNameKey(displayName: string): string {
-  return normalizeLabelForCompare(displayName)
-}
-
-export type DuplicateCreateNewCluster = {
-  nameKey: string
+export type CreateRecommendationGroup = {
+  /** Sorted member ids; identifies the group. */
+  key: string
   displayName: string
+  /** Open candidates in the group across the whole queue, not only this page. */
   count: number
 }
 
-export type DuplicateCreateNewSummary = {
-  clusters: DuplicateCreateNewCluster[]
-  /** Names that appear more than once with a create-new suggestion. */
-  duplicateNameCount: number
-  /** Rows beyond the first per duplicate name (e.g. 3 rows for one name → 2 extra). */
-  totalExtraRows: number
-}
-
-/** Group open-queue rows that share a name and both suggest creating a new canonical. */
-export function duplicateCreateNewClusters<T extends QueueCandidateBase>(
+/** Groups of open candidates the server recommends turning into one new record. */
+export function createRecommendationGroupsOnPage<T extends QueueCandidateBase>(
   candidates: T[],
   getDisplayName: (candidate: T) => string,
-): DuplicateCreateNewCluster[] {
-  const groups = new Map<string, { displayName: string; count: number }>()
+): CreateRecommendationGroup[] {
+  const groups = new Map<string, CreateRecommendationGroup>()
   for (const candidate of candidates) {
-    if (suggestedRowAction(candidate) !== "create_new") continue
-    const displayName = getDisplayName(candidate).trim()
-    const nameKey = candidateQueueNameKey(displayName)
-    if (!nameKey) continue
-    const existing = groups.get(nameKey)
-    if (existing) {
-      existing.count += 1
-    } else {
-      groups.set(nameKey, { displayName, count: 1 })
-    }
+    const members = candidate.review_group ?? []
+    if (members.length < 2) continue
+    const key = [...members].sort((a, b) => a - b).join(",")
+    if (groups.has(key)) continue
+    groups.set(key, {
+      key,
+      displayName: getDisplayName(candidate).trim(),
+      count: members.length,
+    })
   }
-  return [...groups.entries()]
-    .filter(([, group]) => group.count > 1)
-    .map(([nameKey, group]) => ({
-      nameKey,
-      displayName: group.displayName,
-      count: group.count,
-    }))
-    .sort(
-      (a, b) =>
-        b.count - a.count ||
-        normalizeLabelForCompare(a.displayName).localeCompare(
-          normalizeLabelForCompare(b.displayName),
-        ),
-    )
-}
-
-export function duplicateCreateNewSummary<T extends QueueCandidateBase>(
-  candidates: T[],
-  getDisplayName: (candidate: T) => string,
-): DuplicateCreateNewSummary {
-  const clusters = duplicateCreateNewClusters(candidates, getDisplayName)
-  const duplicateNameCount = clusters.length
-  const totalExtraRows = clusters.reduce((sum, cluster) => sum + cluster.count - 1, 0)
-  return { clusters, duplicateNameCount, totalExtraRows }
+  return [...groups.values()].sort(
+    (a, b) =>
+      b.count - a.count ||
+      normalizeLabelForCompare(a.displayName).localeCompare(
+        normalizeLabelForCompare(b.displayName),
+      ),
+  )
 }

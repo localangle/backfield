@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
-        "repair-orphan-connections",
+        "orphan-connections",
         help=(
             "Rewire or soft-close open Stylebook connections whose endpoints "
             "were deleted (dry-run by default)"

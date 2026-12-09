@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, Literal
 
 from backfield_db import (
@@ -20,6 +18,12 @@ from backfield_entities.activity import (
     log_stylebook_activity_safe,
 )
 from backfield_entities.cleanup.apply_merge import MergeActivity, MergeRequest, apply_merge
+from backfield_entities.cleanup.check_reads import (
+    ResultReview,
+    build_run_scope,
+    check_queue_counts,
+    review_fields_by_item_key,
+)
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
 from backfield_entities.entities.location.merge import (
     canonical_has_linked_evidence as location_has_linked_evidence,
@@ -32,15 +36,10 @@ from backfield_entities.entities.person.merge import (
 )
 from backfield_entities.quality.check_runs import (
     CleanupRunScope,
-    cleanup_algorithm_version,
     cleanup_scope_hash,
-    count_visible_cached_results,
-    get_active_cleanup_check_run,
     get_latest_cleanup_check_run,
     get_latest_succeeded_cleanup_check_run,
     query_cached_check_results,
-    scope_to_json,
-    validate_cleanup_check_id,
 )
 from backfield_entities.quality.checks import (
     STYLEBOOK_CLEANUP_CHECKS,
@@ -50,10 +49,6 @@ from backfield_entities.quality.checks import (
 from backfield_entities.quality.dismissals import (
     dismiss_canonical_issue,
     dismiss_cluster_members,
-)
-from backfield_entities.quality.finders.duplicate_locations import (
-    DEFAULT_FULL_SIMILARITY_THRESHOLD,
-    DEFAULT_HEAD_SIMILARITY_THRESHOLD,
 )
 from backfield_entities.quality.finders.duplicate_locations import (
     cluster_display_label as location_cluster_display_label,
@@ -68,9 +63,8 @@ from backfield_entities.quality.types import (
     CleanupLocationGeographyIssueRow,
     CleanupNameMismatchIssueRow,
 )
+from backfield_entities.review.recommendation import QueueCounts, TierCounts
 from backfield_events import record_canonical_deleted
-from backfield_observability.celery_publish import register_publish_timestamp_hook
-from celery import Celery
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlmodel import Session
@@ -96,18 +90,6 @@ from stylebook_api.stylebook_scope import (
 
 router = APIRouter(prefix="/v1/stylebooks", tags=["stylebook-cleanup"])
 
-celery_app = Celery(
-    "agate_worker",
-    broker=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
-    backend=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
-)
-register_publish_timestamp_hook()
-
-
-def _celery_queue() -> str:
-    return str(os.environ.get("CELERY_QUEUE", "agate"))
-
-
 class CleanupCheckOut(BaseModel):
     id: str
     title: str
@@ -115,6 +97,8 @@ class CleanupCheckOut(BaseModel):
     entity_type: str
     kind: Literal["cluster", "list"]
     count: int = 0
+    changed_count: int = 0
+    tiers: TierCounts = Field(default_factory=TierCounts)
     status: str = "never_run"
     run_id: str | None = None
     started_at: datetime | None = None
@@ -123,36 +107,6 @@ class CleanupCheckOut(BaseModel):
     error_message: str | None = None
 
 
-class CleanupCheckRunOut(BaseModel):
-    id: str
-    stylebook_id: int
-    check_id: str
-    status: str
-    scope_hash: str
-    candidate_count: int = 0
-    error_message: str | None = None
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-    ran_at: datetime | None = None
-    created_at: datetime
-    updated_at: datetime
-
-    @classmethod
-    def from_row(cls, row: StylebookCleanupCheckRun) -> CleanupCheckRunOut:
-        return cls(
-            id=str(row.id),
-            stylebook_id=int(row.stylebook_id),
-            check_id=str(row.check_id),
-            status=str(row.status),
-            scope_hash=str(row.scope_hash),
-            candidate_count=int(row.candidate_count),
-            error_message=row.error_message,
-            started_at=row.started_at,
-            completed_at=row.completed_at,
-            ran_at=row.completed_at,
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-        )
 
 
 class CleanupChecksResponse(BaseModel):
@@ -194,6 +148,7 @@ class PaginatedDuplicateClustersResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupLocationsResponse(BaseModel):
@@ -203,6 +158,7 @@ class PaginatedCleanupLocationsResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class CleanupPersonMismatchIssueOut(CanonicalPersonResponse):
@@ -249,6 +205,7 @@ class PaginatedCleanupPersonMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupOrganizationMismatchResponse(BaseModel):
@@ -258,6 +215,7 @@ class PaginatedCleanupOrganizationMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupQuestionableOrganizationsResponse(BaseModel):
@@ -267,6 +225,7 @@ class PaginatedCleanupQuestionableOrganizationsResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupQuestionablePeopleResponse(BaseModel):
@@ -276,6 +235,7 @@ class PaginatedCleanupQuestionablePeopleResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class PaginatedCleanupLocationMismatchResponse(BaseModel):
@@ -285,6 +245,7 @@ class PaginatedCleanupLocationMismatchResponse(BaseModel):
     per_page: int
     has_next: bool
     has_prev: bool
+    reviews: dict[str, ResultReview] = Field(default_factory=dict)
 
 
 class MergeCleanupCanonicalBody(BaseModel):
@@ -672,35 +633,10 @@ def _cleanup_run_scope(
     stylebook_id: int,
     organization_id: int,
     check_id: str,
-    project_ids: list[int],
-    project_slug: str | None,
-    full_threshold: float,
-    head_threshold: float,
 ) -> CleanupRunScope:
-    scoped_project_ids: tuple[int, ...] | None = None
-    if project_slug:
-        scoped_project_ids = tuple(sorted({int(project_id) for project_id in project_ids}))
-    return CleanupRunScope(
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        check_id=check_id,
-        full_threshold=full_threshold,
-        head_threshold=head_threshold,
-        project_ids=scoped_project_ids,
-        project_slug=project_slug,
-    )
-
-
-def _visible_count_for_run(
-    session: Session,
-    *,
-    run: StylebookCleanupCheckRun,
-) -> int:
-    return count_visible_cached_results(
-        session,
-        run_id=str(run.id),
-        stylebook_id=int(run.stylebook_id),
-        check_id=str(run.check_id),
+    """Checks always run over the whole Stylebook; a project only narrows counts on read."""
+    return build_run_scope(
+        check_id=check_id, stylebook_id=stylebook_id, organization_id=organization_id
     )
 
 
@@ -726,12 +662,12 @@ def _check_out_from_run(
             kind=check.kind,
             status="never_run",
         )
-    count = 0
+    counts = QueueCounts()
     completed_at = latest_run.completed_at
     if latest_run.status == "succeeded":
-        count = _visible_count_for_run(session, run=latest_run)
+        counts = check_queue_counts(session, check, run=latest_run, project_id=None)
     elif latest_run.status in ("queued", "running") and latest_succeeded is not None:
-        count = _visible_count_for_run(session, run=latest_succeeded)
+        counts = check_queue_counts(session, check, run=latest_succeeded, project_id=None)
         completed_at = latest_succeeded.completed_at
     return CleanupCheckOut(
         id=check.id,
@@ -739,7 +675,9 @@ def _check_out_from_run(
         description=check.description,
         entity_type=check.entity_type,
         kind=check.kind,
-        count=count,
+        count=counts.open,
+        changed_count=counts.changed,
+        tiers=counts.tiers,
         status=str(latest_run.status),
         run_id=str(latest_run.id),
         started_at=latest_run.started_at,
@@ -908,25 +846,6 @@ def _mismatch_items_from_cached_rows(
 @router.get("/{stylebook_slug}/cleanup/checks", response_model=CleanupChecksResponse)
 def list_cleanup_checks(
     stylebook_slug: str,
-    project: str | None = Query(
-        None,
-        description="Optional project slug to scope list-style checks.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-        description="Minimum full-label trigram similarity for near-duplicate clusters.",
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-        description=(
-            "Minimum similarity on the primary name (text before the first comma) "
-            "to avoid suffix-only matches."
-        ),
-    ),
     check_id: str | None = Query(
         None,
         description="When set, return only this cleanup check.",
@@ -939,12 +858,6 @@ def list_cleanup_checks(
         raise HTTPException(status_code=404, detail="Stylebook not found")
     stylebook_id = int(sb.id)
     organization_id = int(sb.organization_id)
-    project_ids = optional_project_filter_to_ids(
-        session,
-        auth=auth,
-        project_slug=project,
-        organization_id=organization_id,
-    )
     checks_to_list = STYLEBOOK_CLEANUP_CHECKS
     if check_id is not None:
         selected = cleanup_check_by_id(check_id.strip())
@@ -958,10 +871,6 @@ def list_cleanup_checks(
             stylebook_id=stylebook_id,
             organization_id=organization_id,
             check_id=check.id,
-            project_ids=project_ids,
-            project_slug=project,
-            full_threshold=similarity_threshold,
-            head_threshold=head_similarity_threshold,
         )
         scope_hash = cleanup_scope_hash(scope)
         latest_run = get_latest_cleanup_check_run(
@@ -989,215 +898,10 @@ def list_cleanup_checks(
     return CleanupChecksResponse(checks=checks_out, total_open=total_open)
 
 
-@router.post(
-    "/{stylebook_slug}/cleanup/checks/{check_id}/runs",
-    response_model=CleanupCheckRunOut,
-)
-def start_cleanup_check_run(
-    stylebook_slug: str,
-    check_id: str,
-    project: str | None = Query(
-        None,
-        description="Optional project slug to scope list-style checks.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> CleanupCheckRunOut:
-    require_stylebook_edit_access(session, auth=auth, stylebook_slug=stylebook_slug)
-    sb = require_stylebook_by_slug_in_auth_org(session, auth=auth, stylebook_slug=stylebook_slug)
-    if sb.id is None:
-        raise HTTPException(status_code=404, detail="Stylebook not found")
-    try:
-        normalized_check_id = validate_cleanup_check_id(check_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    stylebook_id = int(sb.id)
-    organization_id = int(sb.organization_id)
-    project_ids = optional_project_filter_to_ids(
-        session,
-        auth=auth,
-        project_slug=project,
-        organization_id=organization_id,
-    )
-    scope = _cleanup_run_scope(
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        check_id=normalized_check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
-    )
-    scope_hash = cleanup_scope_hash(scope)
-    active = get_active_cleanup_check_run(
-        session,
-        stylebook_id=stylebook_id,
-        check_id=normalized_check_id,
-        scope_hash=scope_hash,
-    )
-    if active is not None:
-        return CleanupCheckRunOut.from_row(active)
-    run = StylebookCleanupCheckRun(
-        id=str(uuid.uuid4()),
-        stylebook_id=stylebook_id,
-        check_id=normalized_check_id,
-        status="queued",
-        scope_hash=scope_hash,
-        scope_json=scope_to_json(scope),
-        algorithm_version=cleanup_algorithm_version(normalized_check_id),
-        created_by_user_id=_created_by_user_id(auth),
-    )
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-    celery_app.send_task(
-        "worker.tasks.execute_cleanup_check_run",
-        args=[str(run.id)],
-        queue=_celery_queue(),
-    )
-    return CleanupCheckRunOut.from_row(run)
 
 
-@router.post(
-    "/{stylebook_slug}/cleanup/checks/{check_id}/runs/cancel",
-    response_model=CleanupCheckRunOut,
-)
-def cancel_cleanup_check_run_route(
-    stylebook_slug: str,
-    check_id: str,
-    project: str | None = Query(
-        None,
-        description="Optional project slug to scope list-style checks.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> CleanupCheckRunOut:
-    require_stylebook_edit_access(session, auth=auth, stylebook_slug=stylebook_slug)
-    sb = require_stylebook_by_slug_in_auth_org(session, auth=auth, stylebook_slug=stylebook_slug)
-    if sb.id is None:
-        raise HTTPException(status_code=404, detail="Stylebook not found")
-    try:
-        normalized_check_id = validate_cleanup_check_id(check_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    stylebook_id = int(sb.id)
-    organization_id = int(sb.organization_id)
-    project_ids = optional_project_filter_to_ids(
-        session,
-        auth=auth,
-        project_slug=project,
-        organization_id=organization_id,
-    )
-    scope = _cleanup_run_scope(
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        check_id=normalized_check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
-    )
-    scope_hash = cleanup_scope_hash(scope)
-    active = get_active_cleanup_check_run(
-        session,
-        stylebook_id=stylebook_id,
-        check_id=normalized_check_id,
-        scope_hash=scope_hash,
-    )
-    if active is None:
-        raise HTTPException(
-            status_code=400,
-            detail="No active check run to cancel.",
-        )
-    active.status = "cancelled"
-    active.error_message = None
-    active.completed_at = datetime.now(UTC)
-    active.updated_at = datetime.now(UTC)
-    session.add(active)
-    session.commit()
-    session.refresh(active)
-    celery_app.control.revoke(str(active.id), terminate=True, signal="SIGTERM")
-    return CleanupCheckRunOut.from_row(active)
 
 
-@router.get(
-    "/{stylebook_slug}/cleanup/checks/{check_id}/runs/latest",
-    response_model=CleanupCheckRunOut | None,
-)
-def get_latest_cleanup_check_run_route(
-    stylebook_slug: str,
-    check_id: str,
-    project: str | None = Query(
-        None,
-        description="Optional project slug to scope list-style checks.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> CleanupCheckRunOut | None:
-    sb = require_stylebook_by_slug_in_auth_org(session, auth=auth, stylebook_slug=stylebook_slug)
-    if sb.id is None:
-        raise HTTPException(status_code=404, detail="Stylebook not found")
-    try:
-        normalized_check_id = validate_cleanup_check_id(check_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    stylebook_id = int(sb.id)
-    organization_id = int(sb.organization_id)
-    project_ids = optional_project_filter_to_ids(
-        session,
-        auth=auth,
-        project_slug=project,
-        organization_id=organization_id,
-    )
-    scope = _cleanup_run_scope(
-        stylebook_id=stylebook_id,
-        organization_id=organization_id,
-        check_id=normalized_check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
-    )
-    scope_hash = cleanup_scope_hash(scope)
-    latest = get_latest_cleanup_check_run(
-        session,
-        stylebook_id=stylebook_id,
-        check_id=normalized_check_id,
-        scope_hash=scope_hash,
-    )
-    if latest is None:
-        return None
-    return CleanupCheckRunOut.from_row(latest)
 
 
 @router.get(
@@ -1209,16 +913,6 @@ def list_duplicate_location_clusters(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -1245,10 +939,6 @@ def list_duplicate_location_clusters(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1296,6 +986,9 @@ def list_duplicate_location_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-locations", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1314,11 +1007,6 @@ def list_duplicate_person_clusters(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -1345,10 +1033,6 @@ def list_duplicate_person_clusters(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=DEFAULT_HEAD_SIMILARITY_THRESHOLD,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1396,6 +1080,9 @@ def list_duplicate_person_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-people", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1414,11 +1101,6 @@ def list_duplicate_organization_clusters(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -1445,10 +1127,6 @@ def list_duplicate_organization_clusters(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=DEFAULT_HEAD_SIMILARITY_THRESHOLD,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1496,6 +1174,9 @@ def list_duplicate_organization_clusters(
         )
     page = _paginated_cluster_page(limit, offset)
     return PaginatedDuplicateClustersResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="duplicate-organizations", run=run, rows=cached_rows
+        ),
         clusters=clusters_out,
         total=total,
         page=page,
@@ -1514,16 +1195,6 @@ def list_missing_geometry_location_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -1546,10 +1217,6 @@ def list_missing_geometry_location_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1605,6 +1272,9 @@ def list_missing_geometry_location_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupLocationsResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="missing-geometry-locations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1623,16 +1293,6 @@ def list_mismatched_people_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -1655,10 +1315,6 @@ def list_mismatched_people_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1695,6 +1351,9 @@ def list_mismatched_people_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupPersonMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-people", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1713,16 +1372,6 @@ def list_mismatched_organizations_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -1745,10 +1394,6 @@ def list_mismatched_organizations_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1785,6 +1430,9 @@ def list_mismatched_organizations_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupOrganizationMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-organizations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1803,16 +1451,6 @@ def list_questionable_person_canonicals_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -1839,10 +1477,6 @@ def list_questionable_person_canonicals_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1881,6 +1515,9 @@ def list_questionable_person_canonicals_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupQuestionablePeopleResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="questionable-person-canonicals", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1899,16 +1536,6 @@ def list_questionable_organization_canonicals_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -1935,10 +1562,6 @@ def list_questionable_organization_canonicals_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -1977,6 +1600,9 @@ def list_questionable_organization_canonicals_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupQuestionableOrganizationsResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="questionable-organization-canonicals", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,
@@ -1995,16 +1621,6 @@ def list_mismatched_locations_check(
     project: str | None = Query(
         None,
         description="Optional project slug to scope linked/mention counts.",
-    ),
-    similarity_threshold: float = Query(
-        DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
-    ),
-    head_similarity_threshold: float = Query(
-        DEFAULT_HEAD_SIMILARITY_THRESHOLD,
-        ge=0.5,
-        le=0.95,
     ),
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -2027,10 +1643,6 @@ def list_mismatched_locations_check(
         stylebook_id=stylebook_id,
         organization_id=organization_id,
         check_id=check_id,
-        project_ids=project_ids,
-        project_slug=project,
-        full_threshold=similarity_threshold,
-        head_threshold=head_similarity_threshold,
     )
     run = _latest_succeeded_run_for_scope(
         session,
@@ -2067,6 +1679,9 @@ def list_mismatched_locations_check(
     )
     page = offset // limit + 1 if limit else 1
     return PaginatedCleanupLocationMismatchResponse(
+        reviews=review_fields_by_item_key(
+            session, check_id="mismatched-locations", run=run, rows=cached_rows
+        ),
         canonicals=canonicals,
         total=total,
         page=page,

@@ -9,7 +9,10 @@ import {
 } from "@/lib/api"
 import type { LinkPickTableRow } from "@/components/LinkPickTable"
 import { placeExtractTypeLabel } from "@/lib/place-extract-type-label"
-import type { CanonicalLinkModalConfig } from "@/lib/entityConfigs/canonicalLinkModalTypes"
+import {
+  MATCHED_OTHER_NAME_NOTE,
+  type CanonicalLinkModalConfig,
+} from "@/lib/entityConfigs/canonicalLinkModalTypes"
 
 function canonicalToSuggestedRow(c: CanonicalPerson): SuggestedPersonCanonicalItem {
   return {
@@ -22,7 +25,11 @@ function canonicalToSuggestedRow(c: CanonicalPerson): SuggestedPersonCanonicalIt
 }
 
 function personSuggestionDetailLine(s: SuggestedPersonCanonicalItem): string {
-  const parts = [(s.title ?? "").trim(), (s.affiliation ?? "").trim()].filter(Boolean)
+  const parts = [
+    s.matched_other_name ? MATCHED_OTHER_NAME_NOTE : "",
+    (s.title ?? "").trim(),
+    (s.affiliation ?? "").trim(),
+  ].filter(Boolean)
   return parts.length > 0 ? parts.join(" · ") : "—"
 }
 

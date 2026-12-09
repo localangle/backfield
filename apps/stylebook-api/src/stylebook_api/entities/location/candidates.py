@@ -31,9 +31,7 @@ from backfield_entities.cleanup.decision_ops import (
 )
 from backfield_entities.cleanup.decision_ops import defer_candidate as defer_candidate_decision
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
-from backfield_entities.entities.linking.substrate_actions import (
-    rank_canonical_suggestions_for_substrate,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -44,6 +42,7 @@ from stylebook_api.catalog_scope import StylebookSlugQuery
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.helpers.candidate_decision_errors import candidate_decision_http_error
 from stylebook_api.helpers.candidate_review_display import (
+    attach_candidate_reviews,
     first_candidate_review_line,
     format_candidate_review_lines,
 )
@@ -277,7 +276,14 @@ def _list_open_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="location",
+        project_ids=[project_id],
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -309,7 +315,14 @@ def _list_deferred_candidates(
     project = session.get(BackfieldProject, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    candidates = [_candidate_dict_with_project(r, project) for r in rows]
+    candidates = attach_candidate_reviews(
+        session,
+        stylebook_id=project.stylebook_id,
+        entity_type="location",
+        project_ids=[project_id],
+        rows=rows,
+        candidates=[_candidate_dict_with_project(r, project) for r in rows],
+    )
     return PaginatedCandidatesResponse(
         candidates=candidates,
         total=total,
@@ -585,6 +598,7 @@ def candidate_update_note(
 class SuggestedCanonicalItem(BaseModel):
     canonical_id: str
     label: str
+    strong: bool = False
     location_type: str | None = None
     formatted_address: str | None = None
 
@@ -626,10 +640,10 @@ def candidates_suggested_canonicals(
         and loc.stylebook_location_canonical_id is not None
     ):
         raise HTTPException(status_code=409, detail="Invalid pending state: canonical FK is set")
-    ranked = rank_canonical_suggestions_for_substrate(
-        session, stylebook_id=stylebook_id, location=loc, limit=limit
-    )
-    ids = [str(cid) for cid, _ in ranked]
+    ranked = substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=loc, limit=limit
+    ).entries
+    ids = [entry.canonical_id for entry in ranked]
     canon_by_id: dict[str, StylebookLocationCanonical] = {}
     if ids:
         canon_rows = list(
@@ -641,14 +655,16 @@ def candidates_suggested_canonicals(
             if row.id is not None:
                 canon_by_id[str(row.id)] = row
     suggestions: list[SuggestedCanonicalItem] = []
-    for cid, lab in ranked:
-        c = canon_by_id.get(str(cid))
+    for entry in ranked:
+        cid, lab = entry.canonical_id, entry.label
+        c = canon_by_id.get(cid)
         lt = (str(c.location_type).strip() if c and c.location_type else "") or None
         fa = (str(c.formatted_address).strip() if c and c.formatted_address else "") or None
         suggestions.append(
             SuggestedCanonicalItem(
                 canonical_id=str(cid),
                 label=lab,
+                strong=entry.strong,
                 location_type=lt,
                 formatted_address=fa,
             )

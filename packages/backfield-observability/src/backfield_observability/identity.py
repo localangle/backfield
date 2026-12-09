@@ -28,7 +28,7 @@ def _env_first(*names: str, default: str | None = None) -> str | None:
 
 
 def read_environment() -> str:
-    return _env_first("BACKFIELD_ENV", "ENVIRONMENT", default="development") or "development"
+    return _env_first("BACKFIELD_ENV", default="development") or "development"
 
 
 def read_runtime_identity(service_name: str) -> RuntimeIdentity:

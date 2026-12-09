@@ -58,7 +58,10 @@ conflict. Person identity uses normalized name and affiliation; title is not par
 of the substrate identity fingerprint. Organization policy uses its own name and
 organization signals. Projects may use rules-only or AI-assisted canonical
 adjudication; model-assisted links must still satisfy the shared confidence
-threshold.
+threshold. Candidates come from the shared matcher (`backfield_entities.matching`),
+which each type exposes as a `*_match_shortlist` helper; a new type adds its own
+shortlist and keeps its identity rules in policy. See
+[`canonicalization.md`](../../architecture/canonicalization.md#shared-matcher).
 
 PlaceExtract and GeocodeAgent preserve one terminal row for every extracted
 location. Explicit country, subdivision, postal, and address components constrain
@@ -79,10 +82,18 @@ co-located addresses and named places as distinct extraction identities.
 Before auto-ingest commits a `LINK_EXISTING` plan, a deterministic sync gate
 (`backfield_entities.canonical.link_commit_gate`) vetoes obviously wrong pairs
 using the same high-precision mismatch helpers as Stylebook cleanup, plus
-location type/content sanity. A veto coerces the plan to `MATERIALIZE_NEW` when
-policy allows, otherwise `DEFER`, and records
-`sync_link_commit_veto` in `canonical_review_reasons_json`. Manual Stylebook UI
-accepts and links are not gated—editors remain the escape hatch.
+location type/content sanity. A structural veto (type pair, jurisdiction, district, missing or
+inactive canonical, obvious person/organization name mismatch) coerces the plan to
+`MATERIALIZE_NEW` when policy allows, otherwise `DEFER`. A location name or content veto
+(`content_unconfirmed` when the names agree but a street number or postal code is missing from
+the canonical label, `content_sanity_blocked` when the names differ) always defers, and the queue
+suggests linking to the refused canonical for an editor to confirm: string checks can block an
+automatic link but cannot prove a translation or spelling variant is a different place.
+Model adjudication splits the same way (`content_unconfirmed_coerced` and
+`content_sanity_coerced`). Vetoes record `sync_link_commit_veto` in
+`canonical_review_reasons_json`. Manual Stylebook UI accepts and links are not gated—editors
+remain the escape hatch. Name heads keep a comma before a generational suffix, so
+`Edward Hines, Jr. VA Hospital` and `Edward Hines Jr. VA Hospital` compare as one name.
 
 Ingest also re-checks rows that are already linked. A broken link (missing or inactive
 canonical) is cleared and re-planned. For a link whose substrate name and canonical label
@@ -105,8 +116,9 @@ suffixes and surname particles do not create false conflicts.
 Location mismatch helpers compare names after folding accents, apostrophes, and
 spelling variants (`Theatre` / `Theater`, `Saint` / `St.`), and rescue a link when
 the substrate name matches a trusted alias on the target canonical. Trusted
-aliases are catalog-editorial ones plus those written by a cleanup merge or AI
-review (`stylebook_cleanup_merge`, `stylebook_cleanup_ai_review`); aliases written
+aliases are catalog-editorial ones plus those written by a cleanup merge
+(`stylebook_cleanup_merge`, including accepted review recommendations) or by the
+retired AI review (`stylebook_cleanup_ai_review`, still trusted on existing rows); aliases written
 by `substrate_ingest` are not trusted. A trusted exact alias can satisfy the named
 place-head check during cache resolution, adjudication, and sync commit; it does
 not bypass canonical self-consistency, type, or jurisdiction checks. Routine
@@ -198,10 +210,7 @@ Location catalog geography can be copied onto selected linked saved places from 
 That override stays on the saved-place row (including PostGIS and H3) so article geo-search
 follows the catalog shape. The next ingest of the same geocode finds the existing row by
 identity fingerprint and keeps the editorial geometry unless an authoritative geocode
-rejection clears it. Rows left with GeoJSON/H3 but null PostGIS (historical MultiPolygon
-bind bug) can be repaired with
-`uv run python scripts/rebind_location_postgis_geometry.py` (dry-run by default; `--apply`
-to commit). That script is intentionally not a `backfield` CLI subcommand.
+rejection clears it.
 
 Occurrence offsets are written only for a normalization-equivalent article slice.
 When whitespace or encoding artifacts cannot be mapped back exactly, the evidence
@@ -225,7 +234,7 @@ person–location, person–person, and organization–organization. Open-edge i
 is Stylebook-scoped (endpoints + nature). Merging a canonical rewires open
 connections to the survivor; deleting a canonical soft-closes open connections
 that reference it. Existing orphans can be repaired with
-`backfield repair-orphan-connections` (see
+`backfield repair orphan-connections` (see
 [`knowledge-graph.md`](../../architecture/knowledge-graph.md)).
 
 ## Creating and transferring canonicals

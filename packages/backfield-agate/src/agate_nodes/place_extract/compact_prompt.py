@@ -23,9 +23,12 @@ Rules for compact output:
   block references to mailing-style addresses (`6500 block of South Hermitage Avenue`
   → `6500 S Hermitage Ave, Chicago, IL`).
 - **Place + street co-mention:** when a named venue appears with its street beside it
-  (comma or parentheses), emit **one `pl` / place row only**. Put venue name first,
+  (comma or parentheses), or a listing item gives a venue name immediately followed by
+  its street address, emit **one `pl` / place row only**. Put venue name first,
   then the street as a comma segment, then city/state when inferable
-  (`Garfield Community Service Center, 10 S. Kedzie Ave., Chicago, IL`). Do **not**
+  (`Garfield Community Service Center, 10 S. Kedzie Ave., Chicago, IL`;
+  `Cafe Marie-Jeanne, 1001 N. California Ave., Chicago, IL`). Pair a listing address
+  only with the name directly before it in the same item, never across items. Do **not**
   also emit that street as a separate `ad` / address row. Standalone streets with no
   named venue still use `ad`.
 - **Intersections and spans:** use full street-type words and include city/state

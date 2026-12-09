@@ -584,42 +584,70 @@ class StylebookCleanupDismissal(SQLModel, table=True):
     )
 
 
-class StylebookCleanupAiReview(SQLModel, table=True):
-    """Background AI review run for duplicate-cluster cleanup checks."""
+class StylebookReviewRun(SQLModel, table=True):
+    """One whole-Stylebook review: candidates, then every cleanup check, AI inline."""
 
-    __tablename__ = "stylebook_cleanup_ai_review"
+    __tablename__ = "stylebook_review_run"
     __table_args__ = (
+        Index("ix_stylebook_review_run_stylebook_created", "stylebook_id", "created_at"),
         Index(
-            "ix_stylebook_cleanup_ai_review_stylebook_check",
+            "uq_stylebook_review_run_in_flight",
             "stylebook_id",
-            "check_id",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+            sqlite_where=text("status IN ('queued', 'running')"),
         ),
     )
 
     id: str = Field(default_factory=_uuid, primary_key=True)
     stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
-    check_id: str = Field(sa_column=Column(Text, nullable=False))
+    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
     status: str = Field(
         default="queued",
         sa_column=Column(Text, nullable=False, server_default="queued"),
     )
-    provider_model_id: str = Field(sa_column=Column(Text, nullable=False))
-    ai_model_config_id: str | None = Field(
+    phase: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    progress_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSON, nullable=False),
+        description="Per-phase status, counts, and model calls.",
+    )
+    cursor_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSON, nullable=True),
+        description="Where a resumed run picks up inside the current phase.",
+    )
+    model_config_id: str | None = Field(
         default=None,
         foreign_key="backfield_ai_model_config.id",
         index=True,
     )
-    cluster_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
-    processed_cluster_count: int = Field(
-        default=0,
-        sa_column=Column(Integer, nullable=False),
+    provider_model_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    estimate_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSON, nullable=True),
     )
-    proposal_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
+    model_call_count: int = Field(
+        default=0,
+        sa_column=Column(Integer, nullable=False, server_default="0"),
+    )
+    actual_cost: Decimal | None = Field(
+        default=None,
+        sa_column=Column(Numeric(18, 12), nullable=True),
+    )
     error_message: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_by_user_id: int | None = Field(
         default=None,
         foreign_key="backfield_user.id",
         index=True,
+    )
+    started_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
+    )
+    finished_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -629,50 +657,39 @@ class StylebookCleanupAiReview(SQLModel, table=True):
     )
 
 
-class StylebookCleanupAiProposal(SQLModel, table=True):
-    """AI-suggested merge or keep-separate action for a duplicate cluster."""
+class StylebookReviewVerdict(SQLModel, table=True):
+    """Cached model answer for one review question, reused while the question is unchanged."""
 
-    __tablename__ = "stylebook_cleanup_ai_proposal"
+    __tablename__ = "stylebook_review_verdict"
     __table_args__ = (
-        Index(
-            "ix_stylebook_cleanup_ai_proposal_stylebook_check_status",
+        UniqueConstraint(
             "stylebook_id",
-            "check_id",
-            "status",
+            "entity_type",
+            "question_kind",
+            "fingerprint",
+            "algorithm_version",
+            name="uq_stylebook_review_verdict_key",
         ),
     )
 
     id: str = Field(default_factory=_uuid, primary_key=True)
-    review_id: str = Field(foreign_key="stylebook_cleanup_ai_review.id", index=True)
     stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
-    check_id: str = Field(sa_column=Column(Text, nullable=False))
-    cluster_id: str = Field(sa_column=Column(Text, nullable=False))
-    action: str = Field(sa_column=Column(Text, nullable=False))
-    target_canonical_id: str | None = Field(
+    entity_type: str = Field(sa_column=Column(Text, nullable=False))
+    question_kind: str = Field(sa_column=Column(Text, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    algorithm_version: str = Field(sa_column=Column(Text, nullable=False))
+    verdict_json: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+    provider_model_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    review_run_id: str | None = Field(
         default=None,
-        sa_column=Column(Text, nullable=True),
-    )
-    member_ids_json: list[str] = Field(
-        default_factory=list,
-        sa_column=Column(JSON, nullable=False),
-    )
-    confidence: float = Field(default=0.0, sa_column=Column(Float, nullable=False))
-    rationale: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    status: str = Field(
-        default="pending",
-        sa_column=Column(Text, nullable=False, server_default="pending"),
+        sa_column=Column(
+            Text,
+            ForeignKey("stylebook_review_run.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    )
-    resolved_at: datetime | None = Field(
-        default=None,
-        sa_column=Column(DateTime(timezone=True), nullable=True),
-    )
-    resolved_by_user_id: int | None = Field(
-        default=None,
-        foreign_key="backfield_user.id",
-        index=True,
     )
 
 
@@ -712,6 +729,16 @@ class StylebookCleanupCheckRun(SQLModel, table=True):
     )
     algorithm_version: str = Field(sa_column=Column(Text, nullable=False))
     candidate_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
+    review_run_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("stylebook_review_run.id", ondelete="SET NULL"),
+            nullable=True,
+            index=True,
+        ),
+        description="The review run that produced this check run.",
+    )
     error_message: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_by_user_id: int | None = Field(
         default=None,
@@ -769,55 +796,16 @@ class StylebookCleanupCheckResult(SQLModel, table=True):
         default=None,
         sa_column=Column(JSON, nullable=True),
     )
+    recommendation_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSON, nullable=True),
+        description="Suggested action for this result (review run or cleanup tool).",
+    )
     searchable_text: str = Field(
         default="",
         sa_column=Column(Text, nullable=False, server_default=""),
     )
     created_at: datetime = Field(
-        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    )
-
-
-class StylebookCandidateAiReview(SQLModel, table=True):
-    """Background AI review run for candidate queue rows (link / create recommendations)."""
-
-    __tablename__ = "stylebook_candidate_ai_review"
-    __table_args__ = (
-        Index(
-            "ix_stylebook_candidate_ai_review_stylebook_project_entity",
-            "stylebook_id",
-            "project_id",
-            "entity_type",
-        ),
-    )
-
-    id: str = Field(default_factory=_uuid, primary_key=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
-    entity_type: str = Field(sa_column=Column(Text, nullable=False))
-    status: str = Field(
-        default="queued",
-        sa_column=Column(Text, nullable=False, server_default="queued"),
-    )
-    provider_model_id: str = Field(sa_column=Column(Text, nullable=False))
-    ai_model_config_id: str | None = Field(
-        default=None,
-        foreign_key="backfield_ai_model_config.id",
-        index=True,
-    )
-    candidate_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
-    processed_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
-    recommendation_count: int = Field(default=0, sa_column=Column(Integer, nullable=False))
-    error_message: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    created_by_user_id: int | None = Field(
-        default=None,
-        foreign_key="backfield_user.id",
-        index=True,
-    )
-    created_at: datetime = Field(
-        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    )
-    updated_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     )
 
@@ -1660,10 +1648,38 @@ class BackfieldAiCallRecord(SQLModel, table=True):
         Index("ix_backfield_ai_call_record_run_node", "run_id", "node_id"),
         Index("ix_backfield_ai_call_record_run_status", "run_id", "status"),
         Index("ix_backfield_ai_call_record_model_status", "model_config_id", "status"),
+        Index(
+            "ix_backfield_ai_call_record_review_run",
+            "stylebook_review_run_id",
+            "created_at",
+            postgresql_where=text("stylebook_review_run_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "project_id IS NOT NULL OR stylebook_review_run_id IS NOT NULL",
+            name="ck_backfield_ai_call_record_owner",
+        ),
     )
 
     id: str = Field(default_factory=_uuid, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int | None = Field(default=None, foreign_key="backfield_project.id", index=True)
+    organization_id: int | None = Field(
+        default=None,
+        foreign_key="backfield_organization.id",
+        index=True,
+    )
+    stylebook_review_run_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("stylebook_review_run.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    call_purpose: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
+        description="Why the call was made (for example review_candidate or review_cluster).",
+    )
     run_id: str | None = Field(default=None, foreign_key="agate_run.id", index=True)
     processed_item_id: int | None = Field(
         default=None,

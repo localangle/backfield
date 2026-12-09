@@ -184,7 +184,8 @@ def _apply_item(
         target_canonical_id=item.target_id,
     )
     activity = MergeActivity(
-        actor_type="agent",
+        actor_type=caller.actor_type,
+        actor_user_id=caller.actor_user_id,
         source=ACTIVITY_SOURCE,
         payload={
             "run_id": run_id,

@@ -25,6 +25,7 @@ from backfield_entities.activity import (
     EVENT_SUBSTRATE_LINKED,
     log_stylebook_activity_safe,
 )
+from backfield_entities.canonical.candidate_review import merge_review_recommendation_reasons
 from backfield_entities.canonical.link import (
     CANONICAL_LINK_LINKED,
     CANONICAL_LINK_PENDING,
@@ -32,7 +33,11 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_WAIVED,
 )
 from backfield_entities.canonical.link_commit_gate import log_plan_skipped_for_linked_row
-from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
+from backfield_entities.canonical.plan_types import (
+    CanonicalPersistDecision,
+    CanonicalPersistPlan,
+    unconfirmed_link_canonical_id,
+)
 from backfield_entities.canonical.slug import flush_new_canonical_with_slug_retry
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
 from backfield_entities.entities.organization.catalog_provenance import (
@@ -42,11 +47,10 @@ from backfield_entities.entities.organization.enrichment import (
     fill_empty_organization_enrichment_from_substrate,
 )
 from backfield_entities.entities.organization.policy import (
-    find_existing_organization_canonical_id_by_alias,
     plan_has_ambiguous_organization_canonical_match,
     plan_has_organization_canonical_type_mismatch,
-    rank_organization_canonical_recall_matches,
 )
+from backfield_entities.entities.organization.recall import organization_match_shortlist
 from backfield_entities.entities.organization.types import (
     GENERATED_ACRONYM_PROVENANCE,
     normalize_organization_type,
@@ -396,10 +400,19 @@ def _canonical_suggestion_from_adjudication(
 
 
 def _canonical_suggestion_from_plan(plan: CanonicalPersistPlan) -> dict[str, Any] | None:
+    unconfirmed_id = unconfirmed_link_canonical_id(plan)
+    if unconfirmed_id is not None:
+        return {
+            "code": "canonical_suggestion",
+            "source": "rules_plan",
+            "suggested_action": "link_existing",
+            "stylebook_organization_canonical_id": unconfirmed_id,
+        }
     adj = _adjudication_item_from_plan(plan)
     if adj is not None:
         from_adj = _canonical_suggestion_from_adjudication(adj)
-        if from_adj is not None:
+        # The model's answer only becomes the suggestion when the final plan followed it.
+        if from_adj is not None and from_adj["suggested_action"] == str(plan.decision):
             return from_adj
 
     ambiguous = plan_has_ambiguous_organization_canonical_match(plan)
@@ -464,43 +477,40 @@ def apply_canonical_persist_plan_review_only(
     session.add(organization)
 
 
-CANDIDATE_AI_REVIEW_SOURCE = "candidate_ai_review"
+CANDIDATE_REVIEW_SOURCE = "review_run"
 
 
-def apply_candidate_ai_review_recommendation(
+def apply_candidate_review_recommendation(
     session: Session,
     *,
     organization: SubstrateOrganization,
     plan: CanonicalPersistPlan,
+    recommendation_fields: dict[str, Any] | None = None,
 ) -> bool:
+    """Write link/create/defer recommendation onto a pending queue row without linking.
+
+    ``recommendation_fields`` (tier, fingerprint, review run) are added to the suggestion.
+    """
     if str(organization.canonical_link_status) != CANONICAL_LINK_PENDING:
         return False
     if organization.stylebook_organization_canonical_id is not None:
         return False
-    raw = organization.canonical_review_reasons_json
-    reasons: list[dict[str, Any]] = []
-    if isinstance(raw, list):
-        reasons = [dict(r) for r in raw if isinstance(r, dict)]
-    elif isinstance(raw, dict):
-        reasons = [dict(raw)]
-    reasons = [
-        r
-        for r in reasons
-        if str(r.get("code") or "") not in ("canonical_suggestion", "canonical_adjudication")
-    ]
-    for r in plan.resolution_reasons:
-        if isinstance(r, dict):
-            reasons.append(dict(r))
     extra = _canonical_suggestion_from_plan(plan)
-    has_suggestion = False
+    suggestion: dict[str, Any] | None = None
     if extra is not None:
-        suggestion = dict(extra)
-        suggestion["source"] = CANDIDATE_AI_REVIEW_SOURCE
-        reasons.append(suggestion)
-        has_suggestion = True
-    organization.canonical_review_reasons_json = reasons
+        suggestion = {**dict(extra), "source": CANDIDATE_REVIEW_SOURCE}
+        if recommendation_fields:
+            suggestion.update(recommendation_fields)
+    organization.canonical_review_reasons_json = merge_review_recommendation_reasons(
+        organization.canonical_review_reasons_json,
+        plan_reasons=plan.resolution_reasons,
+        suggestion=suggestion,
+    )
     session.add(organization)
-    return has_suggestion
+    return suggestion is not None or any(
+        isinstance(r, dict) and str(r.get("code") or "") == "canonical_suggestion"
+        for r in plan.resolution_reasons
+    )
 
 
 def apply_canonical_persist_plan(
@@ -618,33 +628,10 @@ def rank_canonical_suggestions_for_substrate(
     organization: SubstrateOrganization,
     limit: int = 24,
 ) -> list[tuple[str, str]]:
-    exact_cid = find_existing_organization_canonical_id_by_alias(
-        session,
-        stylebook_id=stylebook_id,
-        normalized_name=str(organization.normalized_name),
-    )
-    ranked = rank_organization_canonical_recall_matches(
-        session,
-        stylebook_id=stylebook_id,
-        organization=organization,
-        limit=limit,
-    )
-    out: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    if exact_cid is not None:
-        canon = session.get(StylebookOrganizationCanonical, str(exact_cid))
-        if canon is not None and int(canon.stylebook_id) == int(stylebook_id):
-            eid = str(exact_cid)
-            out.append((eid, str(canon.label)))
-            seen.add(eid)
-    for cid, label in ranked:
-        if cid in seen:
-            continue
-        out.append((cid, label))
-        seen.add(cid)
-        if len(out) >= limit:
-            break
-    return out[:limit]
+    """Ordered ``(canonical_id, label)`` for UI, from the shared organization shortlist."""
+    return organization_match_shortlist(
+        session, stylebook_id=stylebook_id, organization=organization, limit=limit
+    ).as_pairs()
 
 
 def organization_canonical_to_export_dict(c: StylebookOrganizationCanonical) -> dict[str, Any]:

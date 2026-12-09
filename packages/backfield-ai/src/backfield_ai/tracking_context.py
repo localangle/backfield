@@ -20,10 +20,15 @@ from backfield_ai.constants import (
 
 @dataclass(frozen=True)
 class LlmAttemptTrackingContext:
-    project_id: int
-    run_id: str
+    """Who a model call is billed to: an Agate run (project) or a Stylebook review run."""
+
+    project_id: int | None
+    run_id: str | None
     # Per-file S3/batch runs set this to ``agate_processed_item.id``; single-graph runs leave None.
     processed_item_id: int | None = None
+    organization_id: int | None = None
+    stylebook_review_run_id: str | None = None
+    call_purpose: str | None = None
 
 
 _CTX: ContextVar[LlmAttemptTrackingContext | None] = ContextVar("bf_llm_track_ctx", default=None)
@@ -74,10 +79,13 @@ def persist_llm_attempt(
     model_kind: str = AI_MODEL_KIND_GENERATIVE,
 ) -> None:
     ctx = current_llm_tracking_context()
-    if ctx is None:
+    if ctx is None or (ctx.project_id is None and ctx.stylebook_review_run_id is None):
         return
     row = BackfieldAiCallRecord(
         project_id=ctx.project_id,
+        organization_id=ctx.organization_id,
+        stylebook_review_run_id=ctx.stylebook_review_run_id,
+        call_purpose=ctx.call_purpose,
         run_id=ctx.run_id,
         processed_item_id=ctx.processed_item_id,
         node_id=_CURRENT_NODE_ID.get(),

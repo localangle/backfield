@@ -18,10 +18,7 @@ _engine: Engine | None = None
 def get_database_url() -> str:
     return os.environ.get(
         "BACKFIELD_DATABASE_URL",
-        os.environ.get(
-            "DATABASE_URL",
-            "postgresql+psycopg://postgres:postgres@localhost:5433/backfield",
-        ),
+        "postgresql+psycopg://postgres:postgres@localhost:5433/backfield",
     )
 
 

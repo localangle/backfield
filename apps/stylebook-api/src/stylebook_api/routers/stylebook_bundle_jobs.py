@@ -85,7 +85,7 @@ def _s3_client_bundles() -> Any:
         session_kwargs["aws_secret_access_key"] = aws_secret_key
         if aws_session_token:
             session_kwargs["aws_session_token"] = aws_session_token
-    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL")
+    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL")
     if endpoint:
         return boto3.client("s3", endpoint_url=endpoint, **session_kwargs)
     return boto3.client("s3", **session_kwargs)

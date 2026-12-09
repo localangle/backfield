@@ -47,7 +47,7 @@ from agate_nodes.extraction.shared_llm import llm_attempt_timeout
 
 logger = logging.getLogger(__name__)
 
-TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))
+TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
 CELERY_TIMEOUT_BUFFER = 300
 _ARTICLE_METADATA_SYSTEM_MESSAGE = (
     "You are a specialized AI assistant for classifying news articles. "
@@ -210,8 +210,10 @@ class ArticleMetadataNode:
             )
 
         resolved_model = params.model
-        raw_pid = os.getenv("BACKFIELD_PROJECT_ID")
-        if raw_pid:
+        from agate_runtime.run_execution import current_project_id
+
+        project_id = current_project_id()
+        if project_id is not None:
             try:
                 from backfield_ai.model_resolve import resolve_place_extract_litellm_model
                 from backfield_db.session import get_engine
@@ -220,7 +222,7 @@ class ArticleMetadataNode:
                 with Session(get_engine()) as res_sess:
                     resolved_model = resolve_place_extract_litellm_model(
                         res_sess,
-                        int(raw_pid),
+                        project_id,
                         params,
                     )
             except Exception as exc:

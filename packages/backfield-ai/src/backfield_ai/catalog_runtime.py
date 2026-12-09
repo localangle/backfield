@@ -40,12 +40,6 @@ def resolve_llm_auth_for_model_config(
     if cfg is None or int(cfg.organization_id) != org_id:
         return fb, None, None
 
-    lm = effective_litellm_model_row(
-        litellm_model=cfg.litellm_model,
-        provider=str(cfg.provider),
-        provider_model_id=str(cfg.provider_model_id),
-    )
-
     sid: int | None = cfg.integration_secret_id
     ovr = session.exec(
         select(BackfieldAiProjectModelOverride).where(
@@ -55,12 +49,44 @@ def resolve_llm_auth_for_model_config(
     ).first()
     if ovr is not None and ovr.integration_secret_id is not None:
         sid = int(ovr.integration_secret_id)
+    return _auth_from_secret(session, cfg=cfg, organization_id=org_id, secret_id=sid)
 
-    if sid is None:
+
+def resolve_llm_auth_for_organization_model_config(
+    session: Session,
+    *,
+    organization_id: int,
+    model_config_id: str,
+) -> tuple[str, str | None, str | None]:
+    """Organization-level variant for Stylebook work that has no project (no overrides apply)."""
+    cfg = session.get(BackfieldAiModelConfig, model_config_id)
+    if cfg is None or int(cfg.organization_id) != int(organization_id):
+        raise ValueError("Selected AI model is missing or belongs to another organization.")
+    return _auth_from_secret(
+        session,
+        cfg=cfg,
+        organization_id=int(organization_id),
+        secret_id=cfg.integration_secret_id,
+    )
+
+
+def _auth_from_secret(
+    session: Session,
+    *,
+    cfg: BackfieldAiModelConfig,
+    organization_id: int,
+    secret_id: int | None,
+) -> tuple[str, str | None, str | None]:
+    lm = effective_litellm_model_row(
+        litellm_model=cfg.litellm_model,
+        provider=str(cfg.provider),
+        provider_model_id=str(cfg.provider_model_id),
+    )
+    if secret_id is None:
         return lm, None, None
 
-    cred = session.get(BackfieldOrganizationIntegrationSecret, int(sid))
-    if cred is None or int(cred.organization_id) != org_id:
+    cred = session.get(BackfieldOrganizationIntegrationSecret, int(secret_id))
+    if cred is None or int(cred.organization_id) != organization_id:
         raise ValueError(
             "API credential for this model is missing or belongs to another organization.",
         )

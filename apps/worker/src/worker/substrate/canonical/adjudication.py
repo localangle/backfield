@@ -23,14 +23,17 @@ from backfield_entities.canonical.link_matrix import (
 )
 from backfield_entities.canonical.plan_types import (
     ADJUDICATION_LINK_MIN_CONFIDENCE,
+    UNCONFIRMED_ADJUDICATION_OUTCOMES,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
 from backfield_entities.entities.location.policy import (
+    defer_create_when_same_name_exists,
     substrate_may_materialize_canonical_after_recall,
 )
 from backfield_entities.ingest.geocode_cache.sanity import (
     named_location_identity_corroborated,
+    named_poi_names_match,
     substrate_canonical_link_blocked_by_content_sanity,
 )
 from sqlmodel import Session, select
@@ -38,6 +41,7 @@ from sqlmodel import Session, select
 from worker.substrate.canonical.adjudication_result import (
     ADJUDICATION_CORRECTIVE_SUFFIX,
     ADJUDICATION_JSON_CONTRACT,
+    adjudication_allows_create,
     adjudication_allows_link,
     adjudication_audit_fields,
     parse_canonical_adjudication_result,
@@ -259,6 +263,15 @@ def run_location_adjudication_llm(prepared: LocationAdjudicationPrepared) -> dic
     return None
 
 
+_UNTYPED_LOCATION_REASON: dict[str, Any] = {
+    "code": "untyped_location",
+    "message": (
+        "No place type was found for this mention, so it can't become a new Stylebook entry "
+        "automatically. Create one by hand if it is a real place."
+    ),
+}
+
+
 def resolve_location_adjudication_plan(
     plan: CanonicalPersistPlan,
     *,
@@ -296,11 +309,26 @@ def resolve_location_adjudication_plan(
         if district_detail:
             extra["district_gate"] = district_detail
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if substrate_may_materialize_canonical_after_recall(location):
-            return CanonicalPersistPlan(
+        if (
+            outcome not in UNCONFIRMED_ADJUDICATION_OUTCOMES
+            and adjudication_allows_create(parsed)
+            and substrate_may_materialize_canonical_after_recall(location)
+        ):
+            created = CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
             )
+            if session is None or stylebook_id is None:
+                return created
+            return defer_create_when_same_name_exists(
+                session,
+                stylebook_id=stylebook_id,
+                location=location,
+                plan=created,
+                entry=entry,
+            )
+        if adjudication_allows_create(parsed) and not (location.location_type or "").strip():
+            merged = (*merged, _UNTYPED_LOCATION_REASON)
         return CanonicalPersistPlan(
             decision=CanonicalPersistDecision.DEFER,
             resolution_reasons=merged,
@@ -365,7 +393,15 @@ def resolve_location_adjudication_plan(
         trusted_alias_match=trusted_alias_match,
         corroborated_identity_match=corroborated_identity_match,
     ):
-        return _reject_link_extra(outcome="content_sanity_coerced")
+        names_match = named_poi_names_match(
+            substrate_location_type=location.location_type,
+            canonical_location_type=canon_location_type,
+            substrate_name=str(location.name or ""),
+            canonical_label=str(canon_label),
+        )
+        return _reject_link_extra(
+            outcome="content_unconfirmed_coerced" if names_match else "content_sanity_coerced"
+        )
 
     s_lt = (location.location_type or "").strip().lower()
     c_lt = (canon_location_type or "").strip().lower()

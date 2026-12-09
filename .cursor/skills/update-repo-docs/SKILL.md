@@ -14,9 +14,10 @@ description: Keep Backfield repository docs in sync with code and workflows. Use
 
 ## Source-Of-Truth Map
 
-- `docs/README.md`: complete documentation index
-- `docs/architecture/`: boundaries, runtime, database, and canonicalization
-- `docs/api/`: Agate, Core, Stylebook, processed-item review, and public API contracts
+- `docs/README.md`: complete documentation index (current behavior only; no construction plans)
+- `docs/architecture/`: boundaries, runtime, database, canonicalization, knowledge graph
+- `docs/api/`: Agate, Core, Stylebook, cleanup, processed-item review, and public API contracts
 - `docs/development/`: local setup, testing, nodes, entities, and frontend conventions
-- `docs/operations/`: runtime configuration, migrations, deployment, and troubleshooting
+- `docs/operations/`: runtime configuration, migrations, deployment, troubleshooting, observability
 - `AGENTS.md`: repository workflow, engineering posture, validation, planning, and reviews
+- Feature PRDs / construction plans: gitignored `prd/` — do not add under `docs/`

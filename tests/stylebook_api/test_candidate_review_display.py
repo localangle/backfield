@@ -18,8 +18,30 @@ def test_content_sanity_coerced_prefers_outcome_copy_over_link_rationale() -> No
         }
     ]
     assert format_candidate_review_lines(raw) == [
-        "A possible Stylebook match was blocked by a content check — "
-        "confirm before linking or creating a new entry.",
+        "The review matched this to an existing Stylebook entry, but the names differ "
+        "— check before linking.",
+    ]
+
+
+def test_generic_mention_line() -> None:
+    raw = [
+        {
+            "code": "canonical_adjudication",
+            "outcome": "no_high_confidence_link",
+            "specific_entity": False,
+            "rationale": "A generic kosher supermarket.",
+        }
+    ]
+    assert format_candidate_review_lines(raw) == [
+        "This mention is not a specific place, person, or organization.",
+    ]
+
+
+def test_unconfirmed_match_asks_the_editor_to_check_before_linking() -> None:
+    raw = [{"code": "canonical_adjudication", "outcome": "content_unconfirmed_coerced"}]
+    assert format_candidate_review_lines(raw) == [
+        "The name matches an existing Stylebook entry, but its details could not be "
+        "confirmed — check before linking.",
     ]
 
 
@@ -40,7 +62,7 @@ def test_format_lines_skips_ambiguous_canonical_match() -> None:
     ]
 
 
-def test_format_lines_skips_suggestion_and_note() -> None:
+def test_format_lines_skip_the_rationale_the_recommendation_already_shows() -> None:
     raw = [
         {"code": "canonical_suggestion", "suggested_action": "link_existing"},
         {"code": "review_note", "note": "editor note"},
@@ -53,10 +75,9 @@ def test_format_lines_skips_suggestion_and_note() -> None:
             "rationale": "None of the candidates match Greg Abbott.",
             "outcome": "no_high_confidence_link",
         },
+        {"code": "untyped_location", "message": "No place type was found."},
     ]
-    assert format_candidate_review_lines(raw) == [
-        "None of the candidates match Greg Abbott.",
-    ]
+    assert format_candidate_review_lines(raw) == ["No place type was found."]
 
 
 def test_first_line_prefers_message_over_code_default() -> None:

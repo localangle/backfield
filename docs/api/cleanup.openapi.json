@@ -534,6 +534,12 @@
       },
       "CandidateItem": {
         "properties": {
+          "changed_since_review": {
+            "default": false,
+            "description": "The recommended record changed after the review; excluded from bulk accept.",
+            "title": "Changed Since Review",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -585,12 +591,13 @@
           "recommendation": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/CandidateRecommendation"
+                "$ref": "#/components/schemas/Recommendation"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "What the review or ingest recommends, with tier and source."
           },
           "review_reasons": {
             "description": "Why the record needs a decision, as recorded at ingest.",
@@ -702,90 +709,6 @@
           "count"
         ],
         "title": "CandidateProjectCount",
-        "type": "object"
-      },
-      "CandidateRecommendation": {
-        "description": "The ingest pipeline's suggested action for a candidate, when it made one.",
-        "properties": {
-          "adjudication_confidence": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Adjudication Confidence"
-          },
-          "adjudication_model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Adjudication Model"
-          },
-          "adjudication_outcome": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Adjudication Outcome"
-          },
-          "adjudication_rationale": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Adjudication Rationale"
-          },
-          "canonical_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Canonical Id"
-          },
-          "source": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source"
-          },
-          "suggested_action": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Suggested Action"
-          }
-        },
-        "title": "CandidateRecommendation",
         "type": "object"
       },
       "CandidateTypes": {
@@ -991,6 +914,21 @@
             "title": "Canonical Id",
             "type": "string"
           },
+          "channels": {
+            "description": "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby, or another name the article gives).",
+            "items": {
+              "enum": [
+                "alias_exact",
+                "fuzzy_text",
+                "semantic",
+                "proximity",
+                "article_alias"
+              ],
+              "type": "string"
+            },
+            "title": "Channels",
+            "type": "array"
+          },
           "formatted_address": {
             "anyOf": [
               {
@@ -1016,6 +954,12 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "strong": {
+            "default": false,
+            "description": "True when matching rules alone treat this as the same entity.",
+            "title": "Strong",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1054,11 +998,18 @@
       "CheckResultItem": {
         "properties": {
           "canonical_ids": {
+            "description": "Members still active in the Stylebook.",
             "items": {
               "type": "string"
             },
             "title": "Canonical Ids",
             "type": "array"
+          },
+          "changed_since_review": {
+            "default": false,
+            "description": "A member changed after the review; excluded from bulk accept.",
+            "title": "Changed Since Review",
+            "type": "boolean"
           },
           "item_key": {
             "title": "Item Key",
@@ -1108,9 +1059,26 @@
             ],
             "description": "Why the item was flagged. Shape depends on the check.",
             "title": "Payload"
+          },
+          "recommendation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recommendation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the review recommends, with its tier and source."
+          },
+          "result_id": {
+            "description": "Pass this to accept the result's recommendation.",
+            "title": "Result Id",
+            "type": "integer"
           }
         },
         "required": [
+          "result_id",
           "ordinal",
           "item_kind",
           "item_key",
@@ -1201,85 +1169,17 @@
         "title": "CheckResultsPage",
         "type": "object"
       },
-      "CheckRunOut": {
-        "properties": {
-          "algorithm_version": {
-            "title": "Algorithm Version",
-            "type": "string"
-          },
-          "candidate_count": {
-            "title": "Candidate Count",
-            "type": "integer"
-          },
-          "check_id": {
-            "title": "Check Id",
-            "type": "string"
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Completed At"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "error_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Message"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "check_id",
-          "status",
-          "algorithm_version",
-          "candidate_count",
-          "created_at"
-        ],
-        "title": "CheckRunOut",
-        "type": "object"
-      },
       "CheckSummary": {
         "properties": {
           "algorithm_version": {
             "title": "Algorithm Version",
             "type": "string"
+          },
+          "changed_count": {
+            "default": 0,
+            "description": "Open results with a record changed after the review.",
+            "title": "Changed Count",
+            "type": "integer"
           },
           "completed_at": {
             "anyOf": [
@@ -1349,6 +1249,10 @@
             "description": "`never_run`, `queued`, `running`, `succeeded` or `failed`.",
             "title": "Status",
             "type": "string"
+          },
+          "tiers": {
+            "$ref": "#/components/schemas/TierCounts",
+            "description": "Open results by recommendation tier."
           },
           "title": {
             "title": "Title",
@@ -3070,6 +2974,72 @@
         "title": "IntegrityReport",
         "type": "object"
       },
+      "ItemResult": {
+        "description": "What happened to one item of an apply request.",
+        "properties": {
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ledger row, once applied.",
+            "title": "Action Id"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plain-language detail, such as what a guard refused.",
+            "title": "Message"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A reason code for noop and error results.",
+            "title": "Reason"
+          },
+          "reindex_queued": {
+            "default": false,
+            "title": "Reindex Queued",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "would_apply",
+              "applied",
+              "noop",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "status"
+        ],
+        "title": "ItemResult",
+        "type": "object"
+      },
       "JsonValue": {},
       "LinkedRecordRef": {
         "properties": {
@@ -3613,6 +3583,347 @@
         "title": "PublicErrorResponse",
         "type": "object"
       },
+      "Recommendation": {
+        "properties": {
+          "action": {
+            "enum": [
+              "link",
+              "create",
+              "defer",
+              "merge",
+              "keep_separate",
+              "split",
+              "flag",
+              "keep"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The question this answers; a changed fingerprint means the item changed.",
+            "title": "Fingerprint"
+          },
+          "groups": {
+            "description": "Merge groups (duplicate clusters).",
+            "items": {
+              "$ref": "#/components/schemas/RecommendationGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Confidence"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "review_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Run Id"
+          },
+          "source": {
+            "enum": [
+              "review_run",
+              "ingest",
+              "cleanup_tool"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "target_canonical_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Canonical to link to (candidates).",
+            "title": "Target Canonical Id"
+          },
+          "tier": {
+            "enum": [
+              "confident",
+              "likely",
+              "needs_review"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "tier",
+          "source"
+        ],
+        "title": "Recommendation",
+        "type": "object"
+      },
+      "RecommendationGroup": {
+        "description": "Members that should end up as one canonical; ``keeper_id`` survives a merge.",
+        "properties": {
+          "keeper_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keeper Id"
+          },
+          "member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Member Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "member_ids"
+        ],
+        "title": "RecommendationGroup",
+        "type": "object"
+      },
+      "RecommendationWriteItem": {
+        "properties": {
+          "action": {
+            "enum": [
+              "link",
+              "create",
+              "defer",
+              "merge",
+              "keep_separate",
+              "split",
+              "flag",
+              "keep"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "candidate_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Candidates: the pending row.",
+            "title": "Candidate Id"
+          },
+          "entity": {
+            "anyOf": [
+              {
+                "enum": [
+                  "locations",
+                  "people",
+                  "organizations"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Candidates: the entity list.",
+            "title": "Entity"
+          },
+          "fingerprint": {
+            "description": "The fingerprint you read; a newer question refuses the write.",
+            "minLength": 1,
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "groups": {
+            "description": "`merge` and `split`: groups of result members.",
+            "items": {
+              "$ref": "#/components/schemas/RecommendationGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "item_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "candidate",
+              "check_result"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Confidence"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "result_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Check results: the result row.",
+            "title": "Result Id"
+          },
+          "target_canonical_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`link`: the record.",
+            "title": "Target Canonical Id"
+          }
+        },
+        "required": [
+          "item_id",
+          "kind",
+          "fingerprint",
+          "action"
+        ],
+        "title": "RecommendationWriteItem",
+        "type": "object"
+      },
+      "RecommendationWriteRequest": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationWriteItem"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "RecommendationWriteRequest",
+        "type": "object"
+      },
+      "RecommendationWriteResponse": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ApplyCounts"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ItemResult"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "counts",
+          "items"
+        ],
+        "title": "RecommendationWriteResponse",
+        "type": "object"
+      },
       "RemovalApplyResult": {
         "properties": {
           "action_id": {
@@ -3876,6 +4187,283 @@
         "title": "RetirementRequestBody",
         "type": "object"
       },
+      "ReviewEstimate": {
+        "properties": {
+          "confirmation_threshold": {
+            "title": "Confirmation Threshold",
+            "type": "integer"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Cost Usd"
+          },
+          "model_calls": {
+            "title": "Model Calls",
+            "type": "integer"
+          },
+          "model_config_id": {
+            "title": "Model Config Id",
+            "type": "string"
+          },
+          "phases": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewEstimatePhase"
+            },
+            "title": "Phases",
+            "type": "array"
+          },
+          "price_known": {
+            "title": "Price Known",
+            "type": "boolean"
+          },
+          "provider_model_id": {
+            "title": "Provider Model Id",
+            "type": "string"
+          },
+          "requires_confirmation": {
+            "title": "Requires Confirmation",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model_config_id",
+          "provider_model_id",
+          "phases",
+          "model_calls",
+          "estimated_cost_usd",
+          "price_known",
+          "requires_confirmation",
+          "confirmation_threshold"
+        ],
+        "title": "ReviewEstimate",
+        "type": "object"
+      },
+      "ReviewEstimatePhase": {
+        "properties": {
+          "model_calls": {
+            "title": "Model Calls",
+            "type": "integer"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "questions": {
+            "title": "Questions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "phase",
+          "questions",
+          "model_calls"
+        ],
+        "title": "ReviewEstimatePhase",
+        "type": "object"
+      },
+      "ReviewPhaseProgress": {
+        "properties": {
+          "check_run_ids": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Check Run Ids",
+            "type": "object"
+          },
+          "done": {
+            "default": 0,
+            "title": "Done",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "model_calls": {
+            "default": 0,
+            "title": "Model Calls",
+            "type": "integer"
+          },
+          "status": {
+            "default": "pending",
+            "enum": [
+              "pending",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "ReviewPhaseProgress",
+        "type": "object"
+      },
+      "ReviewRunOut": {
+        "properties": {
+          "actual_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Cost"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model_call_count": {
+            "title": "Model Call Count",
+            "type": "integer"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phase"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/ReviewRunProgress"
+          },
+          "provider_model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Model Id"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "phase",
+          "progress",
+          "provider_model_id",
+          "model_call_count",
+          "actual_cost",
+          "estimate",
+          "error_message",
+          "created_at",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "ReviewRunOut",
+        "type": "object"
+      },
+      "ReviewRunProgress": {
+        "properties": {
+          "phases": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReviewPhaseProgress"
+            },
+            "title": "Phases",
+            "type": "object"
+          }
+        },
+        "title": "ReviewRunProgress",
+        "type": "object"
+      },
+      "ReviewRunStartRequest": {
+        "properties": {
+          "confirm": {
+            "default": false,
+            "description": "Start even when the estimate is above the confirmation limit.",
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "title": "ReviewRunStartRequest",
+        "type": "object"
+      },
       "RunOut": {
         "properties": {
           "action_counts": {
@@ -3988,6 +4576,27 @@
           "items"
         ],
         "title": "RunPage",
+        "type": "object"
+      },
+      "TierCounts": {
+        "properties": {
+          "confident": {
+            "default": 0,
+            "title": "Confident",
+            "type": "integer"
+          },
+          "likely": {
+            "default": 0,
+            "title": "Likely",
+            "type": "integer"
+          },
+          "needs_review": {
+            "default": 0,
+            "title": "Needs Review",
+            "type": "integer"
+          }
+        },
+        "title": "TierCounts",
         "type": "object"
       }
     },
@@ -5996,47 +6605,19 @@
             }
           },
           {
-            "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
+            "description": "`project` shows results with a record linked from the key's project. `stylebook` shows every result and needs a service key.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "project",
-              "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
+              "description": "`project` shows results with a record linked from the key's project. `stylebook` shows every result and needs a service key.",
               "enum": [
                 "project",
                 "stylebook"
               ],
               "title": "Scope",
               "type": "string"
-            }
-          },
-          {
-            "description": "Minimum full-name similarity for near-duplicate clusters.",
-            "in": "query",
-            "name": "similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.72,
-              "description": "Minimum full-name similarity for near-duplicate clusters.",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Similarity Threshold",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Minimum primary-name similarity (text before the first comma).",
-            "in": "query",
-            "name": "head_similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.75,
-              "description": "Minimum primary-name similarity (text before the first comma).",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Head Similarity Threshold",
-              "type": "number"
             }
           }
         ],
@@ -6238,7 +6819,7 @@
     },
     "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/checks/{check_id}/results": {
       "get": {
-        "description": "Open results from the last finished run, with the run's algorithm version and time.",
+        "description": "Open results from the latest review, each with its recommendation and staleness flag.",
         "operationId": "get_cleanup_check_results_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_checks__check_id__results_get",
         "parameters": [
           {
@@ -6351,47 +6932,19 @@
             }
           },
           {
-            "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
+            "description": "`project` shows results with a record linked from the key's project. `stylebook` shows every result and needs a service key.",
             "in": "query",
             "name": "scope",
             "required": false,
             "schema": {
               "default": "project",
-              "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
+              "description": "`project` shows results with a record linked from the key's project. `stylebook` shows every result and needs a service key.",
               "enum": [
                 "project",
                 "stylebook"
               ],
               "title": "Scope",
               "type": "string"
-            }
-          },
-          {
-            "description": "Minimum full-name similarity for near-duplicate clusters.",
-            "in": "query",
-            "name": "similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.72,
-              "description": "Minimum full-name similarity for near-duplicate clusters.",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Similarity Threshold",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Minimum primary-name similarity (text before the first comma).",
-            "in": "query",
-            "name": "head_similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.75,
-              "description": "Minimum primary-name similarity (text before the first comma).",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Head Similarity Threshold",
-              "type": "number"
             }
           }
         ],
@@ -6585,552 +7138,6 @@
           }
         ],
         "summary": "Get Cleanup Check Results",
-        "tags": [
-          "public",
-          "cleanup-preview"
-        ]
-      }
-    },
-    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/checks/{check_id}/runs": {
-      "post": {
-        "description": "Start a check run for the scope, or return the one already running.",
-        "operationId": "post_cleanup_check_run_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_checks__check_id__runs_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "check_id",
-            "required": true,
-            "schema": {
-              "title": "Check Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "stylebook_slug",
-            "required": true,
-            "schema": {
-              "title": "Stylebook Slug",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "project_slug",
-            "required": true,
-            "schema": {
-              "title": "Project Slug",
-              "type": "string"
-            }
-          },
-          {
-            "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
-            "in": "query",
-            "name": "scope",
-            "required": false,
-            "schema": {
-              "default": "project",
-              "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
-              "enum": [
-                "project",
-                "stylebook"
-              ],
-              "title": "Scope",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Minimum full-name similarity for near-duplicate clusters.",
-            "in": "query",
-            "name": "similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.72,
-              "description": "Minimum full-name similarity for near-duplicate clusters.",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Similarity Threshold",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Minimum primary-name similarity (text before the first comma).",
-            "in": "query",
-            "name": "head_similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.75,
-              "description": "Minimum primary-name similarity (text before the first comma).",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Head Similarity Threshold",
-              "type": "number"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CheckRunOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid request",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Insufficient permission",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Resource not found",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Request conflict",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Rate limit exceeded",
-            "headers": {
-              "RateLimit-Limit": {
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "RateLimit-Remaining": {
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "RateLimit-Reset": {
-                "description": "Seconds until the current window resets.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "Retry-After": {
-                "description": "Seconds until a request can be retried.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Service unavailable",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until a request can be retried.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ProjectApiKey": []
-          }
-        ],
-        "summary": "Post Cleanup Check Run",
-        "tags": [
-          "public",
-          "cleanup-preview"
-        ]
-      }
-    },
-    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/checks/{check_id}/runs/latest": {
-      "get": {
-        "description": "Status of the newest run for the scope; 404 when the check has never run.",
-        "operationId": "get_cleanup_check_latest_run_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_checks__check_id__runs_latest_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "check_id",
-            "required": true,
-            "schema": {
-              "title": "Check Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "stylebook_slug",
-            "required": true,
-            "schema": {
-              "title": "Stylebook Slug",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "project_slug",
-            "required": true,
-            "schema": {
-              "title": "Project Slug",
-              "type": "string"
-            }
-          },
-          {
-            "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
-            "in": "query",
-            "name": "scope",
-            "required": false,
-            "schema": {
-              "default": "project",
-              "description": "`project` limits list checks to the key's project. `stylebook` covers every project and needs a service key.",
-              "enum": [
-                "project",
-                "stylebook"
-              ],
-              "title": "Scope",
-              "type": "string"
-            }
-          },
-          {
-            "description": "Minimum full-name similarity for near-duplicate clusters.",
-            "in": "query",
-            "name": "similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.72,
-              "description": "Minimum full-name similarity for near-duplicate clusters.",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Similarity Threshold",
-              "type": "number"
-            }
-          },
-          {
-            "description": "Minimum primary-name similarity (text before the first comma).",
-            "in": "query",
-            "name": "head_similarity_threshold",
-            "required": false,
-            "schema": {
-              "default": 0.75,
-              "description": "Minimum primary-name similarity (text before the first comma).",
-              "maximum": 0.95,
-              "minimum": 0.5,
-              "title": "Head Similarity Threshold",
-              "type": "number"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CheckRunOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Invalid request",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Authentication required",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Insufficient permission",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Resource not found",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Request conflict",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed",
-            "headers": {
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Rate limit exceeded",
-            "headers": {
-              "RateLimit-Limit": {
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "RateLimit-Remaining": {
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "RateLimit-Reset": {
-                "description": "Seconds until the current window resets.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "Retry-After": {
-                "description": "Seconds until a request can be retried.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicErrorResponse"
-                }
-              }
-            },
-            "description": "Service unavailable",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until a request can be retried.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-Request-ID": {
-                "description": "Request correlation identifier.",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "ProjectApiKey": []
-          }
-        ],
-        "summary": "Get Cleanup Check Latest Run",
         "tags": [
           "public",
           "cleanup-preview"
@@ -7627,6 +7634,906 @@
           }
         ],
         "summary": "Post Cleanup Dismissals",
+        "tags": [
+          "public",
+          "cleanup-preview"
+        ]
+      }
+    },
+    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/recommendations": {
+      "post": {
+        "description": "Write your own recommendation for candidates and check results.\n\nSend the `fingerprint` you read; if the item has changed since, the write is refused with\n`recommendation_changed`. Accepted writes show `source: cleanup_tool` and keep through later\nreviews until the item changes. Nothing in the catalog changes until someone accepts.",
+        "operationId": "post_cleanup_recommendations_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_recommendations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stylebook_slug",
+            "required": true,
+            "schema": {
+              "title": "Stylebook Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_slug",
+            "required": true,
+            "schema": {
+              "title": "Project Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecommendationWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendationWriteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Insufficient permission",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request conflict",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded",
+            "headers": {
+              "RateLimit-Limit": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Remaining": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Reset": {
+                "description": "Seconds until the current window resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Service unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ProjectApiKey": []
+          }
+        ],
+        "summary": "Post Cleanup Recommendations",
+        "tags": [
+          "public",
+          "cleanup-preview"
+        ]
+      }
+    },
+    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/review-runs": {
+      "post": {
+        "description": "Start a review of the whole Stylebook: every candidate and every check.\n\nAbove the confirmation limit this answers `409` with `reason: confirmation_required` and the\nestimate; send `confirm: true` to start anyway. A review already in flight answers `409` with\n`reason: review_running`. Changes nothing in the catalog; it only writes recommendations.",
+        "operationId": "post_cleanup_review_run_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_review_runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stylebook_slug",
+            "required": true,
+            "schema": {
+              "title": "Stylebook Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_slug",
+            "required": true,
+            "schema": {
+              "title": "Project Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRunStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewRunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Insufficient permission",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request conflict",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded",
+            "headers": {
+              "RateLimit-Limit": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Remaining": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Reset": {
+                "description": "Seconds until the current window resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Service unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ProjectApiKey": []
+          }
+        ],
+        "summary": "Post Cleanup Review Run",
+        "tags": [
+          "public",
+          "cleanup-preview"
+        ]
+      }
+    },
+    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/review-runs/estimate": {
+      "get": {
+        "description": "Model calls and approximate cost of a review run now.\n\nUses the model of the Stylebook's previous review, else the organization's default. Before\nthe first review, choose a model by running one from the Stylebook's Review page.",
+        "operationId": "get_cleanup_review_estimate_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_review_runs_estimate_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stylebook_slug",
+            "required": true,
+            "schema": {
+              "title": "Stylebook Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_slug",
+            "required": true,
+            "schema": {
+              "title": "Project Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewEstimate"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Insufficient permission",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request conflict",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded",
+            "headers": {
+              "RateLimit-Limit": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Remaining": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Reset": {
+                "description": "Seconds until the current window resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Service unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ProjectApiKey": []
+          }
+        ],
+        "summary": "Get Cleanup Review Estimate",
+        "tags": [
+          "public",
+          "cleanup-preview"
+        ]
+      }
+    },
+    "/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup/review-runs/latest": {
+      "get": {
+        "description": "The newest review run with its phase progress and spend; 404 before the first one.",
+        "operationId": "get_cleanup_latest_review_run_public_v1_projects__project_slug__stylebooks__stylebook_slug__cleanup_review_runs_latest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "stylebook_slug",
+            "required": true,
+            "schema": {
+              "title": "Stylebook Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_slug",
+            "required": true,
+            "schema": {
+              "title": "Project Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewRunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Authentication required",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Insufficient permission",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Resource not found",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request conflict",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed",
+            "headers": {
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Rate limit exceeded",
+            "headers": {
+              "RateLimit-Limit": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Remaining": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "RateLimit-Reset": {
+                "description": "Seconds until the current window resets.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicErrorResponse"
+                }
+              }
+            },
+            "description": "Service unavailable",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a request can be retried.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Request-ID": {
+                "description": "Request correlation identifier.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ProjectApiKey": []
+          }
+        ],
+        "summary": "Get Cleanup Latest Review Run",
         "tags": [
           "public",
           "cleanup-preview"

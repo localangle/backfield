@@ -22,16 +22,11 @@ from backfield_entities.cleanup.cursor import decode_cursor, encode_cursor
 from backfield_entities.cleanup.entity_models import CleanupEntityModels, SubstrateRow
 from backfield_entities.cleanup.evidence import EvidenceSnippet, SnippetControls, fetch_snippets
 from backfield_entities.cleanup.export import ExportFilters, mention_article_conditions
-from backfield_entities.entities.linking.substrate_actions import (
-    rank_canonical_suggestions_for_substrate as rank_location_matches,
-)
+from backfield_entities.entities.linking.shortlist import substrate_match_shortlist
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
-from backfield_entities.entities.organization.persist import (
-    rank_canonical_suggestions_for_substrate as rank_organization_matches,
-)
-from backfield_entities.entities.person.persist import (
-    rank_canonical_suggestions_for_substrate as rank_person_matches,
-)
+from backfield_entities.matching.contract import MatchChannel, MatchEntry
+from backfield_entities.review.recommendation import Recommendation
+from backfield_entities.review.staleness import candidate_reviews
 
 CandidateStatus = Literal["open", "deferred"]
 CANDIDATES_DEFAULT_LIMIT = 50
@@ -41,18 +36,6 @@ CANONICAL_LINK_STATUS: dict[CandidateStatus, str] = {
     "open": CANONICAL_LINK_PENDING,
     "deferred": CANONICAL_LINK_WAIVED,
 }
-
-
-class CandidateRecommendation(BaseModel):
-    """The ingest pipeline's suggested action for a candidate, when it made one."""
-
-    suggested_action: str | None = None
-    canonical_id: str | None = None
-    source: str | None = None
-    adjudication_confidence: float | None = None
-    adjudication_rationale: str | None = None
-    adjudication_model: str | None = None
-    adjudication_outcome: str | None = None
 
 
 class CandidateItem(BaseModel):
@@ -65,7 +48,13 @@ class CandidateItem(BaseModel):
     status: CandidateStatus
     created_at: datetime
     note: str | None = None
-    recommendation: CandidateRecommendation | None = None
+    recommendation: Recommendation | None = Field(
+        default=None, description="What the review or ingest recommends, with tier and source."
+    )
+    changed_since_review: bool = Field(
+        default=False,
+        description="The recommended record changed after the review; excluded from bulk accept.",
+    )
     review_reasons: list[dict[str, JsonValue]] = Field(
         description="Why the record needs a decision, as recorded at ingest."
     )
@@ -100,6 +89,17 @@ class CatalogMatch(BaseModel):
     label: str
     kind: str | None
     formatted_address: str | None = None
+    strong: bool = Field(
+        default=False,
+        description="True when matching rules alone treat this as the same entity.",
+    )
+    channels: list[MatchChannel] = Field(
+        default_factory=list,
+        description=(
+            "Signals that surfaced the match (exact name, fuzzy text, semantic, nearby, "
+            "or another name the article gives)."
+        ),
+    )
 
 
 class CandidateEvidence(BaseModel):
@@ -227,47 +227,14 @@ def _review_note(items: list[dict[str, JsonValue]]) -> str | None:
     return None
 
 
-def _recommendation(
-    models: CleanupEntityModels, items: list[dict[str, JsonValue]]
-) -> CandidateRecommendation | None:
-    suggestion = next((i for i in items if i.get("code") == "canonical_suggestion"), None)
-    adjudication = next((i for i in items if i.get("code") == "canonical_adjudication"), None)
-    if suggestion is None and adjudication is None:
-        return None
-    link_key = f"stylebook_{models.singular}_canonical_id"
-    rec = CandidateRecommendation()
-    if suggestion is not None:
-        rec.suggested_action = _text(suggestion.get("suggested_action"))
-        rec.canonical_id = _text(suggestion.get(link_key))
-        rec.source = _text(suggestion.get("source"))
-    if adjudication is not None:
-        confidence = adjudication.get("confidence")
-        rec.adjudication_confidence = (
-            float(confidence) if isinstance(confidence, int | float) else None
-        )
-        rec.adjudication_rationale = _text(adjudication.get("rationale"))
-        rec.adjudication_model = _text(adjudication.get("model"))
-        rec.adjudication_outcome = _text(adjudication.get("outcome"))
-        rec.canonical_id = rec.canonical_id or _text(adjudication.get("canonical_id"))
-        if rec.suggested_action is None:
-            if rec.adjudication_outcome == "link_existing" and rec.canonical_id:
-                rec.suggested_action = "link_existing"
-            elif rec.adjudication_outcome == "no_high_confidence_link":
-                rec.suggested_action = "materialize_new"
-    return rec
-
-
-def _text(value: JsonValue) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
 def _candidate_item(
-    models: CleanupEntityModels, row: SubstrateRow, project: BackfieldProject
+    models: CleanupEntityModels,
+    row: SubstrateRow,
+    project: BackfieldProject,
+    review: tuple[Recommendation | None, bool],
 ) -> CandidateItem:
     items = _review_items(row.canonical_review_reasons_json)
+    recommendation, changed_since_review = review
     return CandidateItem(
         id=int(row.id),
         entity=models.name,
@@ -278,7 +245,8 @@ def _candidate_item(
         status="deferred" if row.canonical_link_status == CANONICAL_LINK_WAIVED else "open",
         created_at=row.created_at,
         note=_review_note(items),
-        recommendation=_recommendation(models, items),
+        recommendation=recommendation,
+        changed_since_review=changed_since_review,
         review_reasons=items,
     )
 
@@ -296,6 +264,7 @@ def list_candidates(
     session: Session,
     models: CleanupEntityModels,
     *,
+    stylebook_id: int,
     project_ids: list[int],
     queue_scope: Literal["project", "stylebook"],
     status: CandidateStatus,
@@ -344,7 +313,16 @@ def list_candidates(
     has_more = len(rows) > limit
     page_rows = rows[:limit]
     projects = _projects_by_id(session, [int(row.project_id) for row, _ in page_rows])
-    items = [_candidate_item(models, row, projects[int(row.project_id)]) for row, _ in page_rows]
+    reviews = candidate_reviews(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type=models.singular,
+        reasons=[row.canonical_review_reasons_json for row, _ in page_rows],
+    )
+    items = [
+        _candidate_item(models, row, projects[int(row.project_id)], review)
+        for (row, _), review in zip(page_rows, reviews, strict=True)
+    ]
     next_cursor = None
     if has_more:
         last_row, last_sort = page_rows[-1]
@@ -428,26 +406,16 @@ def list_candidate_kinds(
     return CandidateTypes(types=sorted({str(value).strip() for value in rows if value is not None}))
 
 
-def _ranked_matches(
-    session: Session, models: CleanupEntityModels, *, stylebook_id: int, row: SubstrateRow
-) -> list[tuple[str, str]]:
-    if models.name == "locations":
-        return rank_location_matches(
-            session, stylebook_id=stylebook_id, location=row, limit=MATCH_LIMIT
-        )
-    if models.name == "people":
-        return rank_person_matches(
-            session, stylebook_id=stylebook_id, person=row, limit=MATCH_LIMIT
-        )
-    return rank_organization_matches(
-        session, stylebook_id=stylebook_id, organization=row, limit=MATCH_LIMIT
-    )
+def _ranked_matches(session: Session, *, stylebook_id: int, row: SubstrateRow) -> list[MatchEntry]:
+    return substrate_match_shortlist(
+        session, stylebook_id=stylebook_id, row=row, limit=MATCH_LIMIT
+    ).entries
 
 
 def _catalog_matches(
-    session: Session, models: CleanupEntityModels, ranked: list[tuple[str, str]]
+    session: Session, models: CleanupEntityModels, ranked: list[MatchEntry]
 ) -> list[CatalogMatch]:
-    ids = [canonical_id for canonical_id, _ in ranked]
+    ids = [entry.canonical_id for entry in ranked]
     canonicals = (
         {
             str(row.id): row
@@ -459,12 +427,14 @@ def _catalog_matches(
         else {}
     )
     matches: list[CatalogMatch] = []
-    for canonical_id, label in ranked:
-        canonical = canonicals.get(str(canonical_id))
+    for entry in ranked:
+        canonical = canonicals.get(entry.canonical_id)
         matches.append(
             CatalogMatch(
-                canonical_id=str(canonical_id),
-                label=label,
+                canonical_id=entry.canonical_id,
+                label=entry.label,
+                strong=entry.strong,
+                channels=list(entry.channels),
                 kind=models.canonical_kind(canonical) if canonical is not None else None,
                 formatted_address=(
                     getattr(canonical, "formatted_address", None) if canonical is not None else None
@@ -496,14 +466,20 @@ def get_candidate_evidence(
     ):
         raise CandidateNotFoundError(f"Candidate {candidate_id} not found")
     projects = _projects_by_id(session, [int(row.project_id)])
+    [review] = candidate_reviews(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type=models.singular,
+        reasons=[row.canonical_review_reasons_json],
+    )
     return CandidateEvidence(
-        candidate=_candidate_item(models, row, projects[int(row.project_id)]),
+        candidate=_candidate_item(models, row, projects[int(row.project_id)], review),
         snippets=fetch_snippets(
             session, models, condition=models.substrate.id == candidate_id, controls=controls
         ),
         matches=_catalog_matches(
             session,
             models,
-            _ranked_matches(session, models, stylebook_id=stylebook_id, row=row),
+            _ranked_matches(session, stylebook_id=stylebook_id, row=row),
         ),
     )

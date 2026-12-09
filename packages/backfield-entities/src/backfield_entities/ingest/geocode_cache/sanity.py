@@ -15,6 +15,7 @@ from backfield_entities.canonical.link_matrix import (
     link_pair_allowed,
 )
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
+from backfield_entities.text.match_normalize import leading_label_segment, match_fold_key
 
 # Fine-grained PlaceExtract rows must not autolink to container admin canonicals via cache.
 _FINE_SUBSTRATE_TYPES: frozenset[str] = frozenset(
@@ -67,7 +68,51 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _INTERSECTION_AND_RE = re.compile(r"\s+(?:and|&)\s+", re.IGNORECASE)
 _DIRECTION_PREFIX = frozenset({"n", "north", "s", "south", "e", "east", "w", "west"})
 _NAMED_POI_TYPES: frozenset[str] = frozenset({"place", "point", "natural"})
+_TRAILING_PARENTHETICAL_RE = re.compile(r"\s*\([^()]*\)\s*$")
 _IDENTITY_HEAD_STOPWORDS: frozenset[str] = frozenset({"a", "an", "and", "at", "of", "the"})
+_NAME_ABBREVIATIONS: dict[str, str] = {"st": "saint", "mt": "mount", "ft": "fort"}
+_STREET_TYPE_WORDS: frozenset[str] = frozenset(
+    {
+        "street",
+        "st",
+        "avenue",
+        "ave",
+        "road",
+        "rd",
+        "boulevard",
+        "blvd",
+        "drive",
+        "dr",
+        "lane",
+        "ln",
+        "way",
+        "highway",
+        "hwy",
+        "route",
+        "parkway",
+        "pkwy",
+        "court",
+        "ct",
+        "terrace",
+        "expressway",
+        "turnpike",
+    }
+)
+_STREET_PREFIX_WORDS: frozenset[str] = frozenset(
+    {"via", "viale", "piazza", "piazzale", "rua", "calle", "avenida", "rue", "carrer", "ulica"}
+)
+_STREET_SUFFIXES: tuple[str, ...] = (
+    "straat",
+    "strasse",
+    "straße",
+    "platz",
+    "gade",
+    "gatan",
+    "gata",
+    "katu",
+    "vej",
+    "weg",
+)
 
 
 def autolink_fine_substrate_to_container_canonical_denied(
@@ -115,7 +160,7 @@ def _place_name_token(
     raw = str(place or "").strip().lower()
     if raw:
         return raw
-    first = str(location_text or "").split(",")[0]
+    first = leading_label_segment(location_text)
     key = _compare_key(normalize_substrate_cache_query(first))
     tokens = [t for t in key.split() if t]
     if tokens and tokens[0] in _DIRECTION_PREFIX:
@@ -166,7 +211,7 @@ def _compare_key(text: str) -> str:
 
 def _identity_head_key(text: str) -> str:
     """Comparable first-segment key retaining every identity-bearing token."""
-    head = _compare_key(normalize_substrate_cache_query(str(text or "").split(",")[0]))
+    head = _compare_key(normalize_substrate_cache_query(leading_label_segment(text)))
     tokens = head.split()
     if len(tokens) > 1 and tokens[0] == "the":
         tokens = tokens[1:]
@@ -283,16 +328,58 @@ def canonical_location_self_consistency_blocked(
         return True
 
     canonical_type = (location_type or "").strip().lower()
-    address_head = _identity_head_key(str(formatted_address or ""))
-    # A digit-leading formatted address is a street address, not a competing POI name.
+    # Estimated geography carries a note such as ``Falkland Islands (LLM natural estimate)``.
+    address_name = _TRAILING_PARENTHETICAL_RE.sub("", str(formatted_address or ""))
+    address_head = _identity_head_key(address_name)
     if (
         canonical_type in _NAMED_POI_TYPES
         and address_head
-        and not address_head[0].isdigit()
-        and not named_location_heads_compatible(label, str(formatted_address))
+        and not _is_street_line(leading_label_segment(address_name))
+        and _address_names_another_place(label, address_name)
     ):
         return True
     return False
+
+
+def _is_street_line(head: str) -> bool:
+    """A house-number address, cross streets, or street name rather than a competing POI name."""
+    if _HOUSE_NUMBER_TOKEN_RE.search(head) or _INTERSECTION_AND_RE.search(head):
+        return True
+    tokens = [token.strip(".").casefold() for token in head.split()]
+    if not tokens:
+        return False
+    return (
+        tokens[-1] in _STREET_TYPE_WORDS
+        or tokens[0] in _STREET_PREFIX_WORDS
+        or tokens[0].endswith(_STREET_SUFFIXES)
+        or any(token in {"route", "highway"} for token in tokens)
+    )
+
+
+def _address_names_another_place(label: str, address: str) -> bool:
+    """False when the address repeats the name, a shorter or longer form of it, or its container.
+
+    ``Colt Stadium, Houston, TX`` may carry ``Houston, TX`` and ``Juilliard`` may carry
+    ``Juilliard School``; ``Elise Malary Plaza`` carrying ``S Elise Blvd`` names another place.
+    """
+    if named_location_heads_compatible(label, address):
+        return False
+    address_tokens = _spelling_folded_name_tokens(leading_label_segment(address))
+    containers = [_spelling_folded_name_tokens(segment) for segment in label.split(",")[1:]]
+    if address_tokens in containers:
+        return False
+    label_tokens = _spelling_folded_name_tokens(leading_label_segment(label))
+    return not (label_tokens <= address_tokens or address_tokens <= label_tokens)
+
+
+def _spelling_folded_name_tokens(text: str) -> frozenset[str]:
+    """Name tokens with accents, punctuation, and ``St.``/``Mt.``/``Ft.`` spelled alike."""
+    tokens = re.split(r"[^a-z0-9]+", match_fold_key(text).replace("'", ""))
+    return frozenset(
+        _NAME_ABBREVIATIONS.get(token, token)
+        for token in tokens
+        if token and token not in _IDENTITY_HEAD_STOPWORDS
+    )
 
 
 def substrate_canonical_jurisdiction_compatible(
@@ -353,9 +440,7 @@ def explicit_location_components_match_labels(
     explicit_address = str(comps.get("address") or "").strip()
     requested_number = _HOUSE_NUMBER_TOKEN_RE.search(explicit_address)
     if explicit_address and requested_number is not None:
-        candidate_numbers = {
-            value.lower() for value in _HOUSE_NUMBER_TOKEN_RE.findall(labels)
-        }
+        candidate_numbers = {value.lower() for value in _HOUSE_NUMBER_TOKEN_RE.findall(labels)}
         if requested_number.group(1).lower() not in candidate_numbers:
             return False
     return True
@@ -391,7 +476,7 @@ def _street_name_head_tokens(text: str) -> list[str]:
     distinguishes one street from another; the trailing ``…, Chicago, IL`` tail and any
     neighborhood annotation are dropped so they cannot mask a mismatch.
     """
-    first = str(text or "").split(",")[0]
+    first = leading_label_segment(text)
     key = _compare_key(normalize_substrate_cache_query(first))
     return [t for t in key.split() if t]
 
@@ -411,7 +496,7 @@ def _street_heads_compatible(substrate_head: list[str], candidate_head: list[str
 
 def _intersection_arm_heads(text: str) -> list[list[str]]:
     """Token heads for each street arm of an intersection (text before the first comma)."""
-    first = str(text or "").split(",")[0]
+    first = leading_label_segment(text)
     key = _compare_key(normalize_substrate_cache_query(first))
     if not key:
         return []
@@ -565,9 +650,8 @@ def cache_hit_sane_for_substrate(
                 return False
         return True
 
-    if (
-        substrate_lt in _ADMIN_PROPER_HEAD_TYPES
-        and (canon_lt is None or canon_lt in _ADMIN_PROPER_HEAD_TYPES)
+    if substrate_lt in _ADMIN_PROPER_HEAD_TYPES and (
+        canon_lt is None or canon_lt in _ADMIN_PROPER_HEAD_TYPES
     ):
         # Neighborhood/admin identity lives in the leading placename. Block
         # Bucktown↔Uptown-style hits even when a poisoned alias or shared city/state

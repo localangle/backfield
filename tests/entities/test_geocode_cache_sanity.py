@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 from backfield_entities.ingest.geocode_cache.sanity import (
     cache_hit_sane_for_substrate,
+    canonical_location_self_consistency_blocked,
     explicit_location_components_match_labels,
+    named_location_heads_compatible,
     named_location_identity_corroborated,
 )
 
@@ -185,9 +187,7 @@ def test_place_trusted_alias_allows_expanded_editorial_name() -> None:
             "state": {"abbr": "IL"},
         },
         "match_label": "Adlai E. Stevenson High School, Lincolnshire, IL",
-        "match_formatted_address": (
-            "1 Stevenson Dr, Lincolnshire, IL 60069, USA"
-        ),
+        "match_formatted_address": ("1 Stevenson Dr, Lincolnshire, IL 60069, USA"),
         "match_location_type": "place",
         "match_geometry_type": "Point",
     }
@@ -544,4 +544,51 @@ def test_neighborhood_allows_same_proper_head() -> None:
             match_geometry_type="Polygon",
         )
         is True
+    )
+
+
+def test_named_heads_read_a_comma_before_jr_as_part_of_the_name() -> None:
+    assert named_location_heads_compatible(
+        "Edward Hines Jr. VA Hospital, Hines, IL",
+        "Edward Hines, Jr. Va Hospital, Hines, IL",
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "formatted_address", "blocked"),
+    [
+        ("Falkland Islands", "Falkland Islands (LLM natural estimate)", False),
+        ("Falkland Islands", "East Falkland, Falkland Islands", True),
+        ("Colt Stadium, Houston, TX", "Houston, TX", False),
+        ("Juilliard, Manhattan, New York, NY", "Juilliard School, Manhattan, New York, NY", False),
+        ("Geja's Café, North Side, Chicago, IL", "Geja's Cafe, North Side, Chicago, IL", False),
+        ("St. Peter's Basilica, Vatican City", "Saint Peter's Basilica, Vatican City", False),
+        ("Rijksmuseum, Amsterdam, Netherlands", "Museumstraat 1, Amsterdam, Netherlands", False),
+        ("Avalon Food Mart, Chicago, IL", "E 79th St and S Avalon Ave, Chicago, IL", False),
+        ("Natural History Museum, London", "Cromwell Road, London", False),
+        ("Hamerica's, Rome, Italy", "Via Aurelia 198, Rome, Italy", False),
+        (
+            "Prince Sultan Air Base, Riyadh, Saudi Arabia",
+            "Prince Residence, Riyadh, Saudi Arabia",
+            True,
+        ),
+        ("The Yak Shack, Yorkville, IL", "The Poke Shack, Champaign, IL", True),
+        ("Moon", "Muhu, Saare County, Estonia", True),
+    ],
+)
+def test_canonical_self_consistency_blocks_only_an_address_naming_another_place(
+    label: str, formatted_address: str, blocked: bool
+) -> None:
+    assert (
+        canonical_location_self_consistency_blocked(
+            status="active",
+            location_type="place",
+            label=label,
+            formatted_address=formatted_address,
+            country_code=None,
+            subdivision_code=None,
+            geometry_type=None,
+            geometry_json=None,
+        )
+        is blocked
     )

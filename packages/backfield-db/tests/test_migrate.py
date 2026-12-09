@@ -132,7 +132,6 @@ def test_run_migrations_against_fresh_postgres_creates_extensions(
     target_url = admin_url.rsplit("/", 1)[0] + f"/{db_name}"
     monkeypatch.setenv("BACKFIELD_DATABASE_URL_DIRECT", target_url)
     monkeypatch.delenv("BACKFIELD_DATABASE_URL", raising=False)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
 
     try:
         run_migrations()
@@ -177,7 +176,6 @@ def test_071_upgrade_and_downgrade_against_postgres(
     target_url = admin_url.rsplit("/", 1)[0] + f"/{db_name}"
     monkeypatch.setenv("BACKFIELD_DATABASE_URL_DIRECT", target_url)
     monkeypatch.delenv("BACKFIELD_DATABASE_URL", raising=False)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
     config = build_alembic_config()
 
     try:

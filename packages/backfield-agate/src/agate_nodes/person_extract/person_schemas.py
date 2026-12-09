@@ -21,6 +21,8 @@ class ExtractedPerson(BaseModel):
     """One person row in consolidated ``people`` (flat ``name`` for worker ingest)."""
 
     name: str
+    # Other names the article itself gives for this person (legal name, stage name, nickname).
+    also_known_as: list[str] = Field(default_factory=list)
     title: str | None = None
     affiliation: str | None = None
     public_figure: bool = False

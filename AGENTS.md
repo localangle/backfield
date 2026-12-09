@@ -42,13 +42,13 @@ canonical agent/engineering checklist.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): human contribution entry point.
 - [`docs/README.md`](docs/README.md): audience-based documentation index.
 - [`docs/architecture/overview.md`](docs/architecture/overview.md): application and package boundaries and dependency direction.
-- [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md): application metrics / EMF contract with backfield-cloud.
+- [`docs/operations/observability.md`](docs/operations/observability.md): application metrics / EMF contract with backfield-cloud.
 - [`docs/development/entities/overview.md`](docs/development/entities/overview.md): entity model; use with `.cursor/skills/add-entity-type`.
 - [`docs/development/nodes.md`](docs/development/nodes.md): Agate node contracts and checklists; use with `.cursor/skills/add-agate-node`.
 - [`docs/development/frontend/conventions.md`](docs/development/frontend/conventions.md): shared frontend and user-facing copy rules.
 - [`docs/development/testing.md`](docs/development/testing.md): validation ladder and smoke-test guidance.
 - [`docs/development/local-setup.md`](docs/development/local-setup.md): prerequisites, first run, stack commands, and local data lifecycle.
-- [`docs/plan/`](docs/plan/): deferred product plans (intent, not runtime contracts).
+- Feature construction plans and PRDs: gitignored `prd/` (do not commit under `docs/`).
 
 ## Engineering posture
 

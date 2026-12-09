@@ -53,10 +53,6 @@ export function candidateProjectOptions(
   )
 }
 
-export function canStartCandidateAiReview(projectSlug: string): boolean {
-  return projectSlug.trim().length > 0
-}
-
 export type StylebookCandidateFilters = {
   project_slug?: string
   type_filter?: string

@@ -19,6 +19,7 @@ from backfield_entities.canonical.plan_types import (
     ADJUDICATION_LINK_MIN_CONFIDENCE,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
+    other_name_defer_plan,
 )
 from backfield_entities.entities.organization.policy import (
     AMBIGUOUS_ORGANIZATION_CANONICAL_MATCH,
@@ -27,6 +28,10 @@ from backfield_entities.entities.organization.policy import (
     plan_has_organization_canonical_type_mismatch,
     plan_is_materialize_new_canonical,
     replan_organization_canonical_after_name_variants,
+)
+from backfield_entities.entities.organization.recall import (
+    organization_canonical_ids_only_via_other_names,
+    organization_other_names,
 )
 from backfield_entities.entities.organization.types import (
     multiword_organization_names_share_ambiguous_acronym,
@@ -39,6 +44,7 @@ from sqlmodel import Session, select
 from worker.substrate.canonical.adjudication_result import (
     ADJUDICATION_CORRECTIVE_SUFFIX,
     ADJUDICATION_JSON_CONTRACT,
+    adjudication_allows_create,
     adjudication_allows_link,
     adjudication_audit_fields,
     parse_canonical_adjudication_result,
@@ -273,33 +279,40 @@ def prepare_organization_adjudication(
             "- Compatible pairs include company↔local_business, nonprofit↔community_group, "
             "financial_institution↔company, media↔company.\n"
             f"- Use confidence {floor} or higher when name/alias match and types are compatible.\n"
-            "- Choose decision=\"no_match\" only when types indicate genuinely different entities "
+            '- Choose decision="no_match" only when types indicate genuinely different entities '
             "with a similar name (e.g. sports_team vs government, school_district vs "
-            "public_services), or decision=\"uncertain\" when unsure.\n"
+            'public_services), or decision="uncertain" when unsure.\n'
         )
     else:
         type_rules = (
             "- organization_type must agree; do not link across types even when names or aliases "
             "look similar.\n"
         )
+    other_names = organization_other_names(organization)
+    other_names_line = (
+        f"Other names the article gives for this organization: {other_names!r}\n"
+        if other_names
+        else ""
+    )
     prompt = (
         "You decide whether exactly ONE canonical row denotes the SAME real-world organization "
         "as the substrate row (editorial identity in a news catalog), not a namesake.\n\n"
         f"Substrate name: {organization.name!r}\n"
         f"Normalized name: {organization.normalized_name!r}\n"
+        f"{other_names_line}"
         f"Organization type: {(organization.organization_type or '')!r}\n\n"
         "Candidates (at most one id may be chosen):\n"
         f"{lines}\n\n"
         "Rules:\n"
-        "- Choose decision=\"link_existing\" only when the candidate is the SAME institution "
+        '- Choose decision="link_existing" only when the candidate is the SAME institution '
         "the substrate row represents (same organization despite minor spelling variants).\n"
         "- Well-known acronyms and their expanded forms may denote the same institution when "
         "organization_type aligns (e.g. NBA / National Basketball Association). "
         "The same acronym can denote different institutions by type "
         "(e.g. CPS as school_district vs public_services / child protective).\n"
         f"{type_rules}"
-        "- Choose decision=\"no_match\" when organization type, role, or context indicates a "
-        "different entity with a similar name; use \"uncertain\" when you are not certain.\n"
+        '- Choose decision="no_match" when organization type, role, or context indicates a '
+        'different entity with a similar name; use "uncertain" when you are not certain.\n'
         "- Prefer no_match / uncertain over a stretched link between namesakes.\n"
         "- Different sports teams with similar shorthand (e.g. Colorado Rockies vs "
         "Cincinnati Reds) are never the same organization even when both are "
@@ -313,8 +326,7 @@ def prepare_organization_adjudication(
         model=model,
         model_config_id=model_config_id,
         candidates=tuple(
-            (cid, label, org_type, tuple(aliases))
-            for cid, label, org_type, aliases in candidates
+            (cid, label, org_type, tuple(aliases)) for cid, label, org_type, aliases in candidates
         ),
         prompt=prompt,
     )
@@ -380,9 +392,7 @@ def resolve_organization_adjudication_plan(
     candidates = prepared.candidates
     model = prepared.model
     candidates_by_id = {str(c[0]): c for c in candidates}
-    parsed = parse_canonical_adjudication_result(
-        llm_data, candidate_ids=set(candidates_by_id)
-    )
+    parsed = parse_canonical_adjudication_result(llm_data, candidate_ids=set(candidates_by_id))
     if parsed is None:
         return plan
 
@@ -394,7 +404,8 @@ def resolve_organization_adjudication_plan(
             "min_confidence_for_link": ADJUDICATION_LINK_MIN_CONFIDENCE,
         }
         merged = tuple(list(plan.resolution_reasons) + [extra])
-        if organization_may_materialize_canonical_after_recall(organization):
+        may_create = organization_may_materialize_canonical_after_recall(organization)
+        if adjudication_allows_create(parsed) and may_create:
             return CanonicalPersistPlan(
                 decision=CanonicalPersistDecision.MATERIALIZE_NEW,
                 resolution_reasons=merged,
@@ -447,6 +458,20 @@ def resolve_organization_adjudication_plan(
         "min_confidence_for_link": ADJUDICATION_LINK_MIN_CONFIDENCE,
     }
     merged = tuple(list(plan.resolution_reasons) + [extra])
+    if (
+        session is not None
+        and stylebook_id is not None
+        and str(chosen)
+        in organization_canonical_ids_only_via_other_names(
+            session, stylebook_id=stylebook_id, organization=organization
+        )
+    ):
+        return other_name_defer_plan(
+            other_names=organization_other_names(organization),
+            canonical_ids=[str(chosen)],
+            kind="organization",
+            leading_reasons=merged,
+        )
     linked = CanonicalPersistPlan(
         decision=CanonicalPersistDecision.LINK_EXISTING,
         existing_canonical_id=str(chosen),

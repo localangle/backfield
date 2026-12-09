@@ -86,12 +86,16 @@ def test_whole_run_sets_organization_context_and_fails_cleanly(
         lambda *_args, **_kwargs: {},
     )
 
+    from agate_runtime.run_execution import current_organization_id, current_run_execution
+
     def execute_with_context(*_args, **_kwargs):
-        assert os.environ["BACKFIELD_ORGANIZATION_ID"] == str(organization_id)
+        assert current_organization_id() == organization_id
+        assert current_run_execution() is not None
         return {"output": {"data": "done"}}
 
     monkeypatch.setattr(worker_tasks, "execute_graph", execute_with_context)
     worker_tasks.execute_agate_run(successful_id)
+    assert current_run_execution() is None
     assert "BACKFIELD_ORGANIZATION_ID" not in os.environ
 
     with Session(engine) as session:

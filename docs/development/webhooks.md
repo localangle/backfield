@@ -187,7 +187,7 @@ process due deliveries (anything the post-commit kick missed), purge events
 older than 90 days, and emit pending-age gauges. Production should schedule it
 about every 60 seconds using the same EventBridge-style scheduled-command
 pattern as the metrics collector (see
-[`../OBSERVABILITY.md`](../OBSERVABILITY.md)). It exits immediately when the
+[`../operations/observability.md`](../operations/observability.md)). It exits immediately when the
 feature gate is off.
 
 ## Consumer recovery contract

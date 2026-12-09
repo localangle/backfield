@@ -42,6 +42,7 @@ from backfield_entities.canonical.match_score import (
     policy_match_score,
 )
 from backfield_entities.canonical.plan_types import (
+    SAME_NAME_UNMATCHED_CODE,
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
@@ -65,13 +66,28 @@ from backfield_entities.ingest.geocode_cache.resolve import (
     try_resolve_substrate_location_cache_geometry,
 )
 from backfield_entities.ingest.geocode_cache.sanity import (
+    canonical_location_self_consistency_blocked,
     named_location_identity_corroborated,
+    substrate_canonical_jurisdiction_compatible,
     substrate_canonical_link_blocked_by_content_sanity,
 )
-from backfield_entities.text.match_normalize import match_fold_key
+from backfield_entities.matching.contract import MatchEntry, MatchShortlist, merge_channel
+from backfield_entities.matching.fuzzy import fuzzy_canonical_ids
+from backfield_entities.matching.semantic import (
+    SEMANTIC_PROMOTE_SIMILARITY,
+    semantic_similarity_by_canonical,
+)
+from backfield_entities.matching.spatial import (
+    PROXIMITY_RADIUS_METERS,
+    nearby_point_location_canonical_ids,
+)
+from backfield_entities.text.match_normalize import leading_label_segment, match_fold_key
 
 # Scores at or below this value are treated as gate-demoted (just under recall floor).
 _RECALL_SCORE_DEMOTED: float = RECALL_MIN_SCORE - 0.001
+_EXACT_LABEL_PREFILTER_LIMIT = 50
+_EXACT_LABEL_PREFILTER_SIMILARITY = 0.5
+LOCATION_SHORTLIST_LIMIT = 24
 
 
 def find_existing_canonical_id_by_alias(
@@ -126,12 +142,26 @@ def canonical_ids_by_normalized_label(
             queries.add(folded)
     if not queries:
         return []
-    # Only id and label are needed. Loading whole rows pulls geometry for every canonical in the
-    # stylebook (about 200 MB per call), which multiplies across concurrent items.
+    # Exact key equality implies near-identical text, so the trigram channel is a safe
+    # prefilter; only id and label are loaded (never geometry).
+    prefilter_ids = [
+        cid
+        for cid, _sim in fuzzy_canonical_ids(
+            session,
+            entity_type="location",
+            stylebook_id=stylebook_id,
+            queries=sorted(queries),
+            limit=_EXACT_LABEL_PREFILTER_LIMIT,
+            threshold=_EXACT_LABEL_PREFILTER_SIMILARITY,
+        )
+    ]
+    if not prefilter_ids:
+        return []
     canon_labels = session.exec(
         select(StylebookLocationCanonical.id, StylebookLocationCanonical.label).where(
             StylebookLocationCanonical.stylebook_id == stylebook_id,
             StylebookLocationCanonical.status == "active",
+            col(StylebookLocationCanonical.id).in_(prefilter_ids),
         )
     ).all()
     winners: list[str] = []
@@ -283,7 +313,7 @@ def _should_apply_head_anchor_gate(location_type: str | None) -> bool:
 
 
 def _head_anchor_tokens(display_name: str) -> list[str]:
-    first = display_name.split(",")[0].strip()
+    first = leading_label_segment(display_name).strip()
     if not first:
         return []
     return [t for t in _loose_key(first).split() if len(t) >= 3]
@@ -317,7 +347,7 @@ _COMPOUND_COMPASS_AXES: dict[str, frozenset[str]] = {
 
 def _compass_axes_from_head(display_name: str) -> frozenset[str]:
     """Compass axes named on the comma head (e.g. ``East Coast, US`` → ``{east}``)."""
-    head = display_name.split(",")[0]
+    head = leading_label_segment(display_name)
     loose = _loose_key(head)
     if not loose:
         return frozenset()
@@ -800,7 +830,8 @@ def _should_materialize_when_no_canonical_match(location: SubstrateLocation) -> 
     separately prevents review-required geography from auto-materializing.
     """
     lt = (location.location_type or "").strip().lower()
-    if lt in _NEVER_AUTO_MATERIALIZE_TYPES:
+    # An untyped row is an extraction that never identified a place ("home", "homicides").
+    if not lt or lt in _NEVER_AUTO_MATERIALIZE_TYPES:
         return False
     return bool(str(location.normalized_name or "").strip())
 
@@ -1146,6 +1177,262 @@ def _geocode_quality_warning_payload(
     return (warning,)
 
 
+def nearby_linkable_point_canonicals(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+) -> list[tuple[str, float]]:
+    """Point canonicals within the proximity radius whose type may link to this location."""
+    hits = nearby_point_location_canonical_ids(
+        session,
+        stylebook_id=stylebook_id,
+        geometry_json=location.geometry_json,
+    )
+    if not hits:
+        return []
+    rows = session.exec(
+        select(StylebookLocationCanonical.id, StylebookLocationCanonical.location_type).where(
+            col(StylebookLocationCanonical.id).in_([cid for cid, _m in hits])
+        )
+    ).all()
+    type_by_id = {str(cid): lt for cid, lt in rows if cid is not None}
+    return [
+        (cid, meters)
+        for cid, meters in hits
+        if cid in type_by_id and link_pair_allowed(location.location_type, type_by_id[cid])
+    ]
+
+
+def _proximity_defer_plan(
+    plan: CanonicalPersistPlan,
+    nearby: list[tuple[str, float]],
+) -> CanonicalPersistPlan:
+    """Turn a would-be create into a review question when a point canonical sits at the spot."""
+    nearby_ids = [cid for cid, _m in nearby]
+    reason: dict[str, Any] = {
+        "code": "ambiguous_canonical_match",
+        "best_canonical_id": nearby_ids[0],
+        "recall_canonical_ids": nearby_ids,
+        "proximity_only": True,
+        "proximity_radius_meters": PROXIMITY_RADIUS_METERS,
+        "nearby_distance_meters": {cid: round(meters, 1) for cid, meters in nearby},
+        "recall_min_score": float(RECALL_MIN_SCORE),
+        "autolink_min_score": float(AUTOLINK_MIN_SCORE),
+    }
+    return CanonicalPersistPlan(
+        decision=CanonicalPersistDecision.DEFER,
+        resolution_reasons=(reason, *plan.resolution_reasons),
+    )
+
+
+def same_name_canonicals_hidden_from_matching(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    entry: dict[str, Any] | None = None,
+) -> list[str]:
+    """Same-name canonicals in a compatible jurisdiction that matching never offers.
+
+    Type rules (``Broadway`` as a street versus a city region) and canonicals that fail their
+    own consistency check keep these out of recall and adjudication, so a create would
+    duplicate them.
+    """
+    head_key = match_fold_key(leading_label_segment(location.name)).strip()
+    if not head_key:
+        return []
+    hits = fuzzy_canonical_ids(
+        session,
+        entity_type="location",
+        stylebook_id=stylebook_id,
+        queries=(),
+        word_queries=[head_key],
+        limit=_EXACT_LABEL_PREFILTER_LIMIT,
+    )
+    if not hits:
+        return []
+    rows = session.exec(
+        select(
+            StylebookLocationCanonical.id,
+            StylebookLocationCanonical.label,
+            StylebookLocationCanonical.location_type,
+            StylebookLocationCanonical.country_code,
+            StylebookLocationCanonical.subdivision_code,
+            StylebookLocationCanonical.status,
+            StylebookLocationCanonical.formatted_address,
+            StylebookLocationCanonical.geometry_type,
+            StylebookLocationCanonical.geometry_json,
+        ).where(
+            StylebookLocationCanonical.stylebook_id == stylebook_id,
+            StylebookLocationCanonical.status == "active",
+            col(StylebookLocationCanonical.id).in_([cid for cid, _sim in hits]),
+        )
+    ).all()
+    comps = place_extract_components_from_entry(location, entry)
+    hidden: list[str] = []
+    for cid, label, canonical_type, country, subdivision, status, address, gtype, gjson in rows:
+        if cid is None or match_fold_key(leading_label_segment(label)).strip() != head_key:
+            continue
+        if not substrate_canonical_jurisdiction_compatible(
+            components=comps,
+            canonical_country_code=country,
+            canonical_subdivision_code=subdivision,
+        ):
+            continue
+        type_hidden = not link_pair_allowed(location.location_type, canonical_type)
+        inconsistent = canonical_location_self_consistency_blocked(
+            status=status,
+            location_type=canonical_type,
+            label=str(label or ""),
+            formatted_address=address,
+            country_code=country,
+            subdivision_code=subdivision,
+            geometry_type=gtype,
+            geometry_json=gjson if isinstance(gjson, dict) else None,
+        )
+        if type_hidden or inconsistent:
+            hidden.append(str(cid))
+    return sorted(hidden)
+
+
+def defer_create_when_same_name_exists(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    plan: CanonicalPersistPlan,
+    entry: dict[str, Any] | None = None,
+) -> CanonicalPersistPlan:
+    """Turn a create into a suggested link when matching hid a same-name canonical."""
+    if plan.decision != CanonicalPersistDecision.MATERIALIZE_NEW:
+        return plan
+    hidden = same_name_canonicals_hidden_from_matching(
+        session, stylebook_id=stylebook_id, location=location, entry=entry
+    )
+    if not hidden:
+        return plan
+    reason: dict[str, Any] = {
+        "code": SAME_NAME_UNMATCHED_CODE,
+        "canonical_ids": hidden,
+        "message": (
+            "A Stylebook entry with the same name already exists, but its type or details "
+            "differ. If it is the same place, link to it or correct that entry."
+        ),
+    }
+    return CanonicalPersistPlan(
+        decision=CanonicalPersistDecision.DEFER,
+        resolution_reasons=(*plan.resolution_reasons, reason),
+    )
+
+
+def location_match_shortlist(
+    session: Session,
+    *,
+    stylebook_id: int,
+    location: SubstrateLocation,
+    entry: dict[str, Any] | None = None,
+    limit: int = LOCATION_SHORTLIST_LIMIT,
+    include_semantic: bool = False,
+) -> MatchShortlist:
+    """Shared matcher for a substrate location: exact keys, gated fuzzy text, nearby points."""
+    shortlist = MatchShortlist(entity_type="location")
+    if not str(location.normalized_name or location.name or "").strip():
+        return shortlist
+    entries: dict[str, MatchEntry] = {}
+
+    exact_ids = set(
+        canonical_ids_from_location_name_keys(
+            session,
+            stylebook_id=stylebook_id,
+            name_or_norm=str(location.normalized_name or location.name),
+            trusted_alias_only=True,
+        )
+    ) | set(
+        canonical_ids_by_normalized_label(session, stylebook_id=stylebook_id, location=location)
+    )
+    recall = retrieve_candidate_canonical_ids(
+        session,
+        stylebook_id=stylebook_id,
+        query_text=str(location.name),
+        normalized_query=str(location.normalized_name),
+        formatted_address=location.formatted_address,
+        substrate_location_type=location.location_type,
+    )
+    recall_ids = {cid for cid, _hint in recall}
+    missing_exact = [(cid, None) for cid in sorted(exact_ids - recall_ids)]
+    ranked = rank_scored_canonical_recall_matches(
+        session, location=location, recall=[*recall, *missing_exact], entry=entry
+    )
+    type_by_id = {
+        str(cid): lt
+        for cid, lt in session.exec(
+            select(StylebookLocationCanonical.id, StylebookLocationCanonical.location_type).where(
+                col(StylebookLocationCanonical.id).in_([row[0] for row in ranked] or [""])
+            )
+        ).all()
+        if cid is not None
+    }
+    for cid, label, gated, _idx, _raw in ranked:
+        canon_type = type_by_id.get(cid)
+        if not link_pair_allowed(location.location_type, canon_type):
+            continue
+        exact = cid in exact_ids
+        if gated < RECALL_MIN_SCORE and not exact:
+            continue
+        entry_row = MatchEntry(
+            canonical_id=cid,
+            label=label,
+            score=float(gated),
+            strong=(exact or gated >= AUTOLINK_MIN_SCORE)
+            and not autolink_container_to_fine_denied(location.location_type, canon_type),
+        )
+        if exact:
+            merge_channel(entry_row, "alias_exact", "exact_name")
+        if gated >= RECALL_MIN_SCORE:
+            merge_channel(entry_row, "fuzzy_text", "name_overlap")
+        entries[cid] = entry_row
+
+    nearby = nearby_linkable_point_canonicals(session, stylebook_id=stylebook_id, location=location)
+    unseen_nearby = [cid for cid, _m in nearby if cid not in entries]
+    labels = {
+        str(cid): str(label)
+        for cid, label in session.exec(
+            select(StylebookLocationCanonical.id, StylebookLocationCanonical.label).where(
+                col(StylebookLocationCanonical.id).in_(unseen_nearby or [""])
+            )
+        ).all()
+        if cid is not None
+    }
+    for cid, meters in nearby:
+        existing = entries.get(cid)
+        if existing is None:
+            if cid not in labels:
+                continue
+            # Proximity alone is never rules-level evidence of the same place.
+            existing = MatchEntry(canonical_id=cid, label=labels[cid], score=0.0, strong=False)
+            entries[cid] = existing
+        merge_channel(existing, "proximity", f"within_{int(round(meters))}m")
+
+    if include_semantic and location.id is not None and entries:
+        semantic = semantic_similarity_by_canonical(
+            session,
+            entity_type="location",
+            substrate_id=int(location.id),
+            canonical_ids=sorted(entries),
+        )
+        for cid, similarity in semantic.items():
+            if similarity >= SEMANTIC_PROMOTE_SIMILARITY and cid in entries:
+                merge_channel(entries[cid], "semantic", "similar_mention_context")
+
+    ordered = sorted(
+        entries.values(),
+        key=lambda item: (-item.score, item.label.lower(), item.canonical_id),
+    )
+    shortlist.entries = ordered[:limit]
+    return shortlist
+
+
 def decide_location_canonical_persist_plan(
     session: Session,
     *,
@@ -1154,13 +1441,26 @@ def decide_location_canonical_persist_plan(
     location: SubstrateLocation,
     entry: dict[str, Any],
 ) -> CanonicalPersistPlan:
-    """Decide identity, preserving geocode concerns as non-blocking review warnings."""
+    """Decide identity, preserving geocode concerns as non-blocking review warnings.
+
+    A create recommendation is only kept when no linkable point canonical sits within the
+    proximity radius; otherwise the row is deferred with those canonicals as candidates.
+    """
     plan = _decide_location_identity_plan(
         session,
         stylebook_id=stylebook_id,
         places_bucket=places_bucket,
         location=location,
         entry=entry,
+    )
+    if plan.decision == CanonicalPersistDecision.MATERIALIZE_NEW:
+        nearby = nearby_linkable_point_canonicals(
+            session, stylebook_id=stylebook_id, location=location
+        )
+        if nearby:
+            plan = _proximity_defer_plan(plan, nearby)
+    plan = defer_create_when_same_name_exists(
+        session, stylebook_id=stylebook_id, location=location, plan=plan, entry=entry
     )
     warnings = _geocode_quality_warning_payload(
         places_bucket=places_bucket,

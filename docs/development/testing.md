@@ -39,6 +39,9 @@ The UI build targets install locked dependencies before running the production b
 - `tests/entities/`: entity-domain tests
 - `tests/contracts/`: cross-service schema, index, and runtime contract checks
 - `tests/worker/`: worker behavior
+- `tests/core_api/test_cleanup_review_api.py`: starting reviews, tool write-back, review queues,
+  and parity between the Stylebook API and `/public/v1` review shapes
+- `tests/entities/test_matching_channels.py`: the shared matcher's retrieval channels
 - `tests/test_cleanup_openapi_contract.py`: fails when `docs/api/cleanup.openapi.json` is stale;
   regenerate with `uv run python scripts/export_cleanup_openapi.py`
 - `tests/smoke/`: live-stack and specialized smoke harnesses
@@ -70,7 +73,7 @@ Common Make targets:
 - `make smoke`: the primary Agate-to-Stylebook handoff, including Starter flow execution and
   persisted output (needs configured model credentials)
 - `make smoke-observability`: EMF metric emission plus optional live success/failure run checks;
-  see [`../OBSERVABILITY.md`](../OBSERVABILITY.md)
+  see [`../operations/observability.md`](../operations/observability.md)
 
 Specialized smoke scripts remain available under `tests/smoke/`. Run them directly when you need a
 focused lane:
@@ -135,7 +138,7 @@ uv run pytest -q tests/entities/test_connection_candidate_pairs.py \
 uv run pytest -q tests/worker/test_worker_db_output_auto_connections.py
 ```
 
-Before applying historical inference, run `backfield backfill-connections` without `--apply` on a
+Before applying historical inference, run `backfield backfill connections` without `--apply` on a
 representative scoped sample. Review candidate source/rejection counts, accepted previews,
 ambiguous conflicts, requests per article, elapsed time, and false positives. Runtime changes to
 inline or deferred inference also require `make smoke`.

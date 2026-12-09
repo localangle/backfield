@@ -195,7 +195,8 @@ def _activity_for(
     log_stylebook_activity(
         session,
         stylebook_id=stylebook_id,
-        actor_type="agent",
+        actor_type=caller.actor_type,
+        actor_user_id=caller.actor_user_id,
         source=ACTIVITY_SOURCE,
         event_type=event_type,
         entity_type="check",

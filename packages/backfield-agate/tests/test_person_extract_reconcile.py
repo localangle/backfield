@@ -43,3 +43,13 @@ def test_ambiguous_surname_unresolved() -> None:
     )
     assert unresolved == 1
     assert len(people) == 2
+
+
+def test_stitching_keeps_other_names_from_every_chunk() -> None:
+    first = _cand("Lil Durk", 10)
+    first.payload["also_known_as"] = ["Durk Banks"]
+    second = _cand("Lil Durk", 400)
+    second.payload["also_known_as"] = ["Durk Derrick Banks", "Durk Banks"]
+    people, _unresolved = stitch_people_candidates([first, second])
+    assert len(people) == 1
+    assert people[0]["also_known_as"] == ["Durk Banks", "Durk Derrick Banks"]

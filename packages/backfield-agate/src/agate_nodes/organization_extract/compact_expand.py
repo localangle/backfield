@@ -40,9 +40,7 @@ ORG_TYPE_CODES: dict[str, str] = {
     "other": "oth",
 }
 
-ORG_TYPE_FROM_CODE: dict[str, str] = {
-    code: slug for slug, code in ORG_TYPE_CODES.items()
-}
+ORG_TYPE_FROM_CODE: dict[str, str] = {code: slug for slug, code in ORG_TYPE_CODES.items()}
 
 ORG_NATURE_CODES: dict[str, str] = {
     "primary": "pr",
@@ -55,9 +53,7 @@ ORG_NATURE_CODES: dict[str, str] = {
     "other": "ot",
 }
 
-ORG_NATURE_FROM_CODE: dict[str, str] = {
-    code: slug for slug, code in ORG_NATURE_CODES.items()
-}
+ORG_NATURE_FROM_CODE: dict[str, str] = {code: slug for slug, code in ORG_NATURE_CODES.items()}
 
 ORG_COMPACT_LEGEND = """\
 Use these short codes in array columns 1 and 3 (type, nature):
@@ -75,6 +71,7 @@ nature (column 3):
 extras (optional trailing object; omit when empty):
   b — boundary short name: brand_platform, work_title, place_business, event_competition
   st — array of nature codes for nature_secondary_tags
+  aka — array of other names the article gives for this organization (also_known_as)
 """
 
 
@@ -142,6 +139,10 @@ def _apply_organization_extras(entry: dict[str, Any], extras: dict[str, Any]) ->
     secondary = _expand_nature_code_list(extras.get("st"))
     if secondary:
         entry["nature_secondary_tags"] = secondary
+
+    other_names = extras.get("aka")
+    if isinstance(other_names, list):
+        entry["also_known_as"] = other_names
 
 
 def is_skippable_compact_row_error(message: str) -> bool:

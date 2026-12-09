@@ -10,6 +10,7 @@ from backfield_entities.entities.organization.types import (
     organization_match_key,
     organization_names_match_via_acronym,
 )
+from backfield_entities.text.other_names import merge_other_names
 
 from agate_nodes.extraction.grounding import ChunkCandidate, union_mentions
 
@@ -38,6 +39,20 @@ def _merge_org_dicts(base: dict[str, Any], other: dict[str, Any]) -> dict[str, A
         if not merged.get(key) and other.get(key):
             merged[key] = other[key]
     merged["mentions"] = union_mentions(_mention_dicts(merged), _mention_dicts(other))
+    # The shorter form the article used (``CPS`` beside ``Chicago Public Schools``) stays findable.
+    article_names = [str(base.get("name") or ""), str(other.get("name") or "")]
+    other_names = merge_other_names(
+        str(merged["name"]),
+        base.get("also_known_as"),
+        other.get("also_known_as"),
+        [
+            name
+            for name in article_names
+            if organization_match_key(name) != organization_match_key(str(merged["name"]))
+        ],
+    )
+    if other_names:
+        merged["also_known_as"] = other_names
     return merged
 
 
@@ -58,7 +73,7 @@ def stitch_organization_candidates(
     clusters: list[dict[str, Any]] = []
     unresolved = 0
 
-    for candidate in sorted(owned, key=lambda c: (c.evidence.start if c.evidence else 0)):
+    for candidate in sorted(owned, key=lambda c: c.evidence.start if c.evidence else 0):
         org = dict(candidate.payload)
         name = str(org.get("name") or "").strip()
         if not name:

@@ -1,22 +1,20 @@
-"""Idempotent local dev seed: General project secrets from env.
+"""Idempotent local dev seed: default workspace and General project linkage.
 
 Invoked from entrypoint when BACKFIELD_LOCAL_BOOTSTRAP=1 (not FastAPI lifespan).
 Does not create Agate graphs; flows are created in the UI or by smoke harnesses.
+Does not sync provider API keys: configure AI models and integrations in Settings
+(or inject keys into the worker process env for unattended CI).
 """
 
 from __future__ import annotations
 
 import logging
-import os
-from datetime import UTC, datetime
 
 from backfield_db import (
     BackfieldOrganization,
     BackfieldProject,
-    BackfieldProjectSecret,
     BackfieldWorkspace,
 )
-from backfield_db.crypto import encrypt_secret, fernet_from_env
 from backfield_db.session import get_engine
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, select
@@ -27,19 +25,6 @@ GENERAL_SLUG = "general"
 DEFAULT_ORG_SLUG = "default"
 DEFAULT_WORKSPACE_SLUG = "default"
 DEFAULT_WORKSPACE_DISPLAY_NAME = "Default Workspace"
-
-# Keys mirrored from host/.env into backfield_project_secret for the General project.
-# Platform geocoding / search / S3 keys are intentionally omitted: they are configured under
-# Settings → Integrations (organization secrets) or worker env merge. Seeding them here created
-# rows that the Project Integrations UI treated as project-specific overrides.
-_BOOTSTRAP_SECRET_KEYS: tuple[str, ...] = (
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "AZURE_API_KEY",
-    "AZURE_API_BASE",
-)
 
 
 def _ensure_default_workspace_and_general(session: Session) -> None:
@@ -85,48 +70,6 @@ def _ensure_default_workspace_and_general(session: Session) -> None:
         session.add(project)
 
 
-def _sync_secrets(session: Session, project_id: int) -> int:
-    f = fernet_from_env()
-    if f is None:
-        logger.warning(
-            "local_bootstrap: MASTER_ENCRYPTION_KEY not set; skipping project secret sync"
-        )
-        return 0
-    now = datetime.now(UTC)
-    n = 0
-    for key in _BOOTSTRAP_SECRET_KEYS:
-        value = os.environ.get(key, "").strip()
-        if not value:
-            continue
-        try:
-            enc = encrypt_secret(value)
-        except RuntimeError as e:
-            logger.warning("local_bootstrap: encrypt failed for %s: %s", key, e)
-            continue
-        existing = session.exec(
-            select(BackfieldProjectSecret).where(
-                BackfieldProjectSecret.project_id == project_id,
-                BackfieldProjectSecret.key == key,
-            )
-        ).first()
-        if existing:
-            existing.value_encrypted = enc
-            existing.updated_at = now
-            session.add(existing)
-        else:
-            session.add(
-                BackfieldProjectSecret(
-                    project_id=project_id,
-                    key=key,
-                    value_encrypted=enc,
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        n += 1
-    return n
-
-
 def run_local_bootstrap() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     engine = get_engine()
@@ -153,13 +96,11 @@ def run_local_bootstrap() -> int:
                 GENERAL_SLUG,
             )
             return 0
-        pid = int(project.id)
-        secret_count = _sync_secrets(session, pid)
         session.commit()
-        if secret_count:
-            logger.info("local_bootstrap: upserted %d project secret(s) for General", secret_count)
-        else:
-            logger.info("local_bootstrap: no env secrets to sync for General")
+        logger.info(
+            "local_bootstrap: ensured default workspace and General project (id=%s)",
+            int(project.id),
+        )
     return 0
 
 

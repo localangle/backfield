@@ -24,6 +24,7 @@ from agate_runtime import GraphSpec, NeedsAttention, execute_graph
 from agate_runtime.json_input_batch import json_input_batch_documents_from_spec
 from agate_runtime.nodes import NODE_RUNNERS
 from agate_runtime.nodes.json_input import json_input_output_from_dict
+from agate_runtime.run_execution import run_execution_context
 from agate_runtime.run_graph_spec import (
     GRAPH_SPEC_JSON_KEY,
     merge_run_result_payload,
@@ -38,7 +39,6 @@ from agate_runtime.s3_batch import (
     s3_max_files_from_params,
 )
 from agate_runtime.s3_credentials import env_overlay, s3_client_from_env
-from agate_utils.llm import call_llm
 from backfield_ai.credentials import merge_project_and_org_llm_api_keys
 from backfield_ai.tracking_context import (
     LlmAttemptTrackingContext,
@@ -53,38 +53,14 @@ from backfield_db import (
     AgateProcessedItem,
     AgateRun,
     BackfieldProject,
-    Stylebook,
     StylebookBundleJob,
-    StylebookCandidateAiReview,
-    StylebookCleanupAiReview,
-    StylebookCleanupCheckRun,
 )
 from backfield_db.session import get_engine, null_pool_session
-from backfield_entities.catalog.candidate_ai_review import list_open_candidate_ids_for_review
 from backfield_entities.catalog.full_bundle import export_stylebook_bundle, import_stylebook_bundle
 from backfield_entities.ingest.semantic_indexing.reindex_contract import SemanticReindexScope
 from backfield_entities.processed_item_article_link import (
     resolve_substrate_article_id_for_processed_item,
 )
-from backfield_entities.quality.check_runs import (
-    CleanupRunScope,
-    build_cleanup_check_items,
-    persist_cleanup_check_results,
-)
-from backfield_entities.quality.finders._duplicate_labels import DEFAULT_FULL_SIMILARITY_THRESHOLD
-from backfield_entities.quality.finders.duplicate_locations import (
-    DEFAULT_FULL_SIMILARITY_THRESHOLD as LOCATION_FULL_THRESHOLD,
-)
-from backfield_entities.quality.finders.duplicate_locations import (
-    DEFAULT_HEAD_SIMILARITY_THRESHOLD as LOCATION_HEAD_THRESHOLD,
-)
-from backfield_entities.quality.finders.duplicate_locations import (
-    duplicate_location_cluster_ids,
-)
-from backfield_entities.quality.finders.duplicate_organizations import (
-    duplicate_organization_cluster_ids,
-)
-from backfield_entities.quality.finders.duplicate_people import duplicate_person_cluster_ids
 from backfield_events import pop_recorded_events, record_run_terminal_event
 from backfield_events.delivery import find_due_delivery_ids
 from backfield_observability.celery_publish import register_publish_timestamp_hook
@@ -139,11 +115,7 @@ from worker.s3_ingestion_ledger import (
     mark_ledger_succeeded,
 )
 from worker.semantic_indexing.reindex import run_semantic_reindex_for_scope
-from worker.substrate.candidates.ai_review import run_candidate_ai_review
-from worker.substrate.cleanup.ai_review import (
-    load_cluster_members,
-    run_cleanup_review_clusters,
-)
+from worker.substrate.review.run import execute_review_run
 from worker.webhooks.delivery import deliver_webhook_delivery
 
 logger = logging.getLogger(__name__)
@@ -172,8 +144,8 @@ def _kick_webhook_dispatch(session: Session) -> None:
 # Must match ``apps/agate-api`` cancel handler so workers stop after ``POST /runs/{id}/cancel``.
 _RUN_CANCELLED_MESSAGE = "Run cancelled by user"
 
-_TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))
-_TASK_HARD_TIME_LIMIT = int(os.getenv("TASK_HARD_TIME_LIMIT", "4200"))
+_TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
+_TASK_HARD_TIME_LIMIT = int(os.getenv("TASK_HARD_TIME_LIMIT", "1800"))
 _STALE_RUNNING_GRACE_S = int(os.getenv("TASK_STALE_RUNNING_GRACE_S", "300"))
 _STALE_RUNNING_AFTER_S = _TASK_HARD_TIME_LIMIT + _STALE_RUNNING_GRACE_S
 _STALE_RUNNING_MESSAGE = "Processing interrupted (worker lost or exceeded time limit)"
@@ -501,20 +473,6 @@ def _register_worker_process_hooks() -> None:
 _register_worker_process_hooks()
 
 
-def _call_llm_with_env_api_keys(prompt: str, **kwargs: Any) -> str:
-    """Pass org/project API keys explicitly; ``call_llm`` does not read env by default."""
-    return call_llm(
-        prompt,
-        openai_api_key=os.getenv("OPENAI_API_KEY"),
-        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY"),
-        gemini_api_key=os.getenv("GEMINI_API_KEY"),
-        openrouter_api_key=os.getenv("OPENROUTER_API_KEY"),
-        azure_api_key=os.getenv("AZURE_API_KEY"),
-        azure_api_base=os.getenv("AZURE_API_BASE"),
-        **kwargs,
-    )
-
-
 def _project_system_prompt_from_settings(settings_json: str | None) -> str | None:
     if not settings_json:
         return None
@@ -556,19 +514,15 @@ def _run_execution_env(
     processed_item_id: int | None = None,
     project_system_prompt: str | None = None,
 ):
-    updates: dict[str, str] = {
-        "BACKFIELD_PROJECT_ID": str(project_id),
-        "BACKFIELD_ORGANIZATION_ID": str(organization_id),
-        "BACKFIELD_GRAPH_ID": str(graph_id),
-        "BACKFIELD_RUN_ID": str(run_id),
-    }
-    if replace_article_geography:
-        updates["BACKFIELD_REPLACE_ARTICLE_GEOGRAPHY"] = "1"
-    if processed_item_id is not None:
-        updates["BACKFIELD_PROCESSED_ITEM_ID"] = str(int(processed_item_id))
-    if project_system_prompt:
-        updates["BACKFIELD_PROJECT_SYSTEM_PROMPT"] = project_system_prompt
-    with env_overlay(updates):
+    with run_execution_context(
+        project_id=project_id,
+        organization_id=organization_id,
+        graph_id=graph_id,
+        run_id=run_id,
+        replace_article_geography=replace_article_geography,
+        processed_item_id=processed_item_id,
+        project_system_prompt=project_system_prompt,
+    ):
         yield
 
 
@@ -1977,7 +1931,7 @@ def _s3_client_stylebook_bundles() -> Any:
         session_kwargs["aws_secret_access_key"] = aws_secret_key
         if aws_session_token:
             session_kwargs["aws_session_token"] = aws_session_token
-    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL") or os.environ.get("AWS_ENDPOINT_URL")
+    endpoint = os.environ.get("AWS_S3_ENDPOINT_URL")
     if endpoint:
         return boto3.client("s3", endpoint_url=endpoint, **session_kwargs)
     return boto3.client("s3", **session_kwargs)
@@ -2188,331 +2142,8 @@ def reindex_semantic_documents(
         return run_semantic_reindex_for_scope(session, scope)
 
 
-def _fail_cleanup_ai_review(engine: Any, review_id: str, message: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        if str(review.status) == "cancelled":
-            return
-        review.status = "failed"
-        review.error_message = message[:10000]
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
+@celery_app.task(name="worker.tasks.execute_review_run")
+def execute_review_run_task(run_id: str) -> None:
+    """Run one queued Stylebook review (candidates, then each check family)."""
+    execute_review_run(get_engine(), run_id)
 
-
-def _duplicate_cluster_ids_for_check(
-    session: Session,
-    *,
-    check_id: str,
-    stylebook_id: int,
-) -> list[list[str]]:
-    if check_id == "duplicate-people":
-        return duplicate_person_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        )
-    if check_id == "duplicate-organizations":
-        return duplicate_organization_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=DEFAULT_FULL_SIMILARITY_THRESHOLD,
-        )
-    if check_id == "duplicate-locations":
-        return duplicate_location_cluster_ids(
-            session,
-            stylebook_id=stylebook_id,
-            full_threshold=LOCATION_FULL_THRESHOLD,
-            head_threshold=LOCATION_HEAD_THRESHOLD,
-        )
-    raise ValueError(f"Unsupported cleanup AI review check_id: {check_id}")
-
-
-@celery_app.task(name="worker.tasks.execute_cleanup_ai_review")
-def execute_cleanup_ai_review(review_id: str) -> None:
-    """Run LLM partition proposals for all duplicate clusters in a cleanup check."""
-    from worker.substrate.cleanup.cleanup_llm_auth import resolve_cleanup_llm_auth
-
-    engine = get_engine()
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        if review.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_ai_review(engine, review_id, "Stylebook not found")
-            return
-        check_id = str(review.check_id)
-        stylebook_id = int(review.stylebook_id)
-        organization_id = int(stylebook.organization_id)
-        try:
-            llm_auth = resolve_cleanup_llm_auth(
-                session,
-                organization_id=organization_id,
-                provider_model_id=review.provider_model_id,
-                ai_model_config_id=review.ai_model_config_id,
-            )
-        except ValueError as exc:
-            _fail_cleanup_ai_review(engine, review_id, str(exc))
-            return
-        model = llm_auth.model
-        model_config_id = llm_auth.model_config_id
-        api_key_overlay = dict(llm_auth.api_key_overlay)
-        try:
-            cluster_id_lists = _duplicate_cluster_ids_for_check(
-                session,
-                check_id=check_id,
-                stylebook_id=stylebook_id,
-            )
-        except ValueError as exc:
-            _fail_cleanup_ai_review(engine, review_id, str(exc))
-            return
-        review.status = "running"
-        review.cluster_count = len(cluster_id_lists)
-        review.processed_cluster_count = 0
-        review.proposal_count = 0
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-    cluster_payloads: list[list] = []
-    with Session(engine) as session:
-        review = session.get(StylebookCleanupAiReview, review_id)
-        if review is None:
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_ai_review(engine, review_id, "Stylebook not found")
-            return
-        check_id = str(review.check_id)
-        stylebook_id = int(review.stylebook_id)
-        organization_id = int(stylebook.organization_id)
-        for member_ids in cluster_id_lists:
-            members = load_cluster_members(
-                session,
-                check_id=check_id,
-                stylebook_id=stylebook_id,
-                organization_id=organization_id,
-                member_ids=member_ids,
-            )
-            if len(members) >= 2:
-                cluster_payloads.append(members)
-        session.commit()
-
-    try:
-        run_cleanup_review_clusters(
-            engine,
-            review_id=review_id,
-            check_id=check_id,
-            stylebook_id=stylebook_id,
-            members_by_cluster=cluster_payloads,
-            model=model,
-            model_config_id=model_config_id,
-            api_key_overlay=api_key_overlay,
-        )
-    except Exception as exc:
-        logger.exception("execute_cleanup_ai_review failed")
-        _fail_cleanup_ai_review(engine, review_id, str(exc))
-
-
-def _fail_cleanup_check_run(engine: Any, run_id: str, message: str) -> None:
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, run_id)
-        if run is None:
-            return
-        if str(run.status) in ("succeeded", "failed", "cancelled"):
-            return
-        run.status = "failed"
-        run.error_message = message[:10000]
-        run.completed_at = datetime.now(UTC)
-        run.updated_at = datetime.now(UTC)
-        session.add(run)
-        session.commit()
-
-
-@celery_app.task(name="worker.tasks.execute_cleanup_check_run")
-def execute_cleanup_check_run(run_id: str) -> None:
-    """Execute one queued cleanup check run and persist cached candidate rows."""
-    engine = get_engine()
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, run_id)
-        if run is None:
-            return
-        if run.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(run.stylebook_id))
-        if stylebook is None:
-            _fail_cleanup_check_run(engine, run_id, "Stylebook not found")
-            return
-        scope_payload = run.scope_json if isinstance(run.scope_json, dict) else {}
-        try:
-            scope = CleanupRunScope(
-                stylebook_id=int(run.stylebook_id),
-                organization_id=int(
-                    scope_payload.get("organization_id", stylebook.organization_id)
-                ),
-                check_id=str(run.check_id),
-                full_threshold=float(
-                    scope_payload.get("full_threshold", DEFAULT_FULL_SIMILARITY_THRESHOLD)
-                ),
-                head_threshold=float(
-                    scope_payload.get("head_threshold", LOCATION_HEAD_THRESHOLD)
-                ),
-                project_ids=tuple(scope_payload["project_ids"])
-                if isinstance(scope_payload.get("project_ids"), list)
-                else None,
-                project_slug=scope_payload.get("project_slug"),
-            )
-        except (TypeError, ValueError) as exc:
-            _fail_cleanup_check_run(engine, run_id, f"Invalid run scope: {exc}")
-            return
-        run.status = "running"
-        run.started_at = datetime.now(UTC)
-        run.error_message = None
-        run.updated_at = datetime.now(UTC)
-        session.add(run)
-        session.commit()
-
-    try:
-        with Session(engine) as session:
-            run = session.get(StylebookCleanupCheckRun, run_id)
-            if run is None:
-                return
-            scope_payload = run.scope_json if isinstance(run.scope_json, dict) else {}
-            scope = CleanupRunScope(
-                stylebook_id=int(run.stylebook_id),
-                organization_id=int(scope_payload.get("organization_id", 0)),
-                check_id=str(run.check_id),
-                full_threshold=float(
-                    scope_payload.get("full_threshold", DEFAULT_FULL_SIMILARITY_THRESHOLD)
-                ),
-                head_threshold=float(
-                    scope_payload.get("head_threshold", LOCATION_HEAD_THRESHOLD)
-                ),
-                project_ids=tuple(scope_payload["project_ids"])
-                if isinstance(scope_payload.get("project_ids"), list)
-                else None,
-                project_slug=scope_payload.get("project_slug"),
-            )
-            if scope.check_id == "questionable-organization-canonicals":
-                from worker.substrate.canonical.parallel_llm import (
-                    canonical_adjudication_max_concurrent,
-                )
-                from worker.substrate.cleanup.questionable_organizations_llm import (
-                    resolve_questionable_organization_llm_context,
-                )
-
-                llm_context = resolve_questionable_organization_llm_context(
-                    session,
-                    scope=scope,
-                )
-                with env_overlay(llm_context.api_key_overlay):
-                    items = build_cleanup_check_items(
-                        session,
-                        scope=scope,
-                        call_llm=_call_llm_with_env_api_keys,
-                        questionable_org_model=llm_context.model,
-                        questionable_org_model_config_id=llm_context.model_config_id,
-                        questionable_org_max_workers=canonical_adjudication_max_concurrent(),
-                    )
-            else:
-                items = build_cleanup_check_items(session, scope=scope, call_llm=call_llm)
-            session.refresh(run)
-            if str(run.status) == "cancelled":
-                return
-            persist_cleanup_check_results(session, run=run, items=items)
-            run.status = "succeeded"
-            run.completed_at = datetime.now(UTC)
-            run.updated_at = datetime.now(UTC)
-            session.add(run)
-            session.commit()
-    except Exception as exc:
-        logger.exception("execute_cleanup_check_run failed")
-        _fail_cleanup_check_run(engine, run_id, str(exc))
-
-
-def _fail_candidate_ai_review(engine: Any, review_id: str, message: str) -> None:
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None:
-            return
-        if str(review.status) == "cancelled":
-            return
-        review.status = "failed"
-        review.error_message = message[:10000]
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-
-@celery_app.task(name="worker.tasks.execute_candidate_ai_review")
-def execute_candidate_ai_review(review_id: str) -> None:
-    """Run LLM recommendations for open candidate queue rows."""
-    engine = get_engine()
-    entity_type: str = ""
-    stylebook_id = 0
-    project_id = 0
-    model = ""
-    model_config_id: str | None = None
-    candidate_ids: list[int] = []
-    with Session(engine) as session:
-        review = session.get(StylebookCandidateAiReview, review_id)
-        if review is None:
-            return
-        if review.status != "queued":
-            return
-        stylebook = session.get(Stylebook, int(review.stylebook_id))
-        if stylebook is None:
-            _fail_candidate_ai_review(engine, review_id, "Stylebook not found")
-            return
-        entity_type = str(review.entity_type).strip()
-        stylebook_id = int(review.stylebook_id)
-        project_id = int(review.project_id)
-        model = (review.provider_model_id or "").strip()
-        model_config_id = (review.ai_model_config_id or "").strip() or None
-        if not model and not model_config_id:
-            from backfield_ai.embeddings import EmbeddingConfigurationError
-            from backfield_ai.model_resolve import resolve_generative_default_provider_model
-
-            try:
-                model, model_config_id = resolve_generative_default_provider_model(
-                    session, project_id
-                )
-            except EmbeddingConfigurationError as exc:
-                _fail_candidate_ai_review(engine, review_id, str(exc))
-                return
-        try:
-            candidate_ids = list_open_candidate_ids_for_review(
-                session,
-                entity_type=entity_type,  # type: ignore[arg-type]
-                project_id=project_id,
-            )
-        except ValueError as exc:
-            _fail_candidate_ai_review(engine, review_id, str(exc))
-            return
-        review.status = "running"
-        review.candidate_count = len(candidate_ids)
-        review.processed_count = 0
-        review.recommendation_count = 0
-        review.updated_at = datetime.now(UTC)
-        session.add(review)
-        session.commit()
-
-    try:
-        run_candidate_ai_review(
-            engine,
-            review_id=review_id,
-            entity_type=entity_type,  # type: ignore[arg-type]
-            stylebook_id=stylebook_id,
-            project_id=project_id,
-            candidate_ids=candidate_ids,
-            model=model,
-            model_config_id=model_config_id,
-        )
-    except Exception as exc:
-        logger.exception("execute_candidate_ai_review failed")
-        _fail_candidate_ai_review(engine, review_id, str(exc))

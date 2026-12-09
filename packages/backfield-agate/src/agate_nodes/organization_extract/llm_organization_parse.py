@@ -10,6 +10,7 @@ from backfield_entities.entities.organization.types import (
     ORGANIZATION_NATURE_VALUES,
     normalize_organization_type,
 )
+from backfield_entities.text.other_names import clean_other_names
 
 from agate_nodes.organization_extract.organization_schemas import (
     ExtractedOrganization,
@@ -107,6 +108,7 @@ def organization_from_llm_entry(entry: dict[str, Any]) -> ExtractedOrganization:
     boundary = normalize_organization_boundary(entry.get("organization_boundary"))
     return ExtractedOrganization(
         name=name,
+        also_known_as=clean_other_names(entry.get("also_known_as"), primary_name=name),
         type=organization_type,
         organization_boundary=boundary,
         role_in_story=role,

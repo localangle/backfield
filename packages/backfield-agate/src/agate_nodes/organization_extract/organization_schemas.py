@@ -17,6 +17,8 @@ class ExtractedOrganization(BaseModel):
     """One organization row in consolidated ``organizations`` (flat ``name`` for worker ingest)."""
 
     name: str
+    # Other names the article itself gives for this organization (acronym, full or former name).
+    also_known_as: list[str] = Field(default_factory=list)
     type: str | None = None
     organization_boundary: str | None = None
     role_in_story: str | None = None

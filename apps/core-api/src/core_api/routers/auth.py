@@ -67,7 +67,7 @@ class ChangePasswordBody(NewPasswordBody):
 
 
 def _session_cookie_settings() -> dict[str, str | int | bool | None]:
-    is_production = os.getenv("ENVIRONMENT") == "production"
+    is_production = os.getenv("BACKFIELD_ENV") == "production"
     domain = (os.getenv("SESSION_COOKIE_DOMAIN") or "").strip() or None
     # Deployed multi-host tenants set SESSION_COOKIE_DOMAIN so Agate/Stylebook
     # share one session. Honor Domain whenever configured (not only production).

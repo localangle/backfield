@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import agate_nodes.person_extract as package
+from agate_nodes.person_extract.legacy_prompts import LEGACY_PERSON_PROMPT_FINGERPRINTS
 from agate_nodes.person_extract.prompt_template import resolve_person_extract_prompt
-from agate_nodes.place_extract.prompt_template import resolve_place_extract_prompt
+from agate_nodes.place_extract.prompt_template import (
+    prompt_fingerprint,
+    resolve_place_extract_prompt,
+)
 
 
 def test_resolve_person_extract_prompt_prefers_bundled_when_snapshot_matches() -> None:
@@ -45,4 +52,11 @@ def test_current_bundled_person_prompt_is_not_listed_as_legacy() -> None:
     from agate_nodes.place_extract.prompt_template import prompt_fingerprint
 
     bundled = (Path(package.__file__).parent / "prompts" / "extract.md").read_text()
+    assert prompt_fingerprint(bundled) not in LEGACY_PERSON_PROMPT_FINGERPRINTS
+
+
+def test_person_prompt_asks_for_article_stated_other_names() -> None:
+    bundled = (Path(package.__file__).parent / "prompts" / "extract.md").read_text()
+    assert "### also_known_as" in bundled
+    assert "Never add names from general knowledge" in bundled
     assert prompt_fingerprint(bundled) not in LEGACY_PERSON_PROMPT_FINGERPRINTS

@@ -11,7 +11,7 @@ from backfield_ai.prompt_budget import assert_prompt_fits
 
 logger = logging.getLogger(__name__)
 
-TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))
+TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
 CELERY_TIMEOUT_BUFFER = 300
 
 # One model request gets at most this long before the retry loop sends it again. The slowest
@@ -58,9 +58,11 @@ def effective_llm_timeout(*, start_time: float, llm_timeout: int) -> float:
 
 
 def resolve_extract_litellm_model(params: Any, *, log_label: str) -> str:
+    from agate_runtime.run_execution import current_project_id
+
     model = str(getattr(params, "model", "") or "gpt-4o-mini")
-    raw_pid = os.getenv("BACKFIELD_PROJECT_ID")
-    if not raw_pid:
+    project_id = current_project_id()
+    if project_id is None:
         return model
     try:
         from backfield_ai.model_resolve import resolve_place_extract_litellm_model
@@ -70,7 +72,7 @@ def resolve_extract_litellm_model(params: Any, *, log_label: str) -> str:
         with Session(get_engine()) as res_sess:
             return resolve_place_extract_litellm_model(
                 res_sess,
-                int(raw_pid),
+                project_id,
                 params,
             )
     except Exception as exc:  # noqa: BLE001 - catalog optional in unit tests

@@ -112,7 +112,7 @@ def test_capabilities_for_read_only_key(client: TestClient) -> None:
     r = client.get(CAPABILITIES_URL.format(slug="default"), headers=headers)
     assert r.status_code == 200
     body = r.json()
-    assert body["contract_version"] == "preview-1"
+    assert body["contract_version"] == "preview-2"
     assert body["stylebook_slug"] == "default"
     assert body["scopes"] == ["read", "cleanup:read"]
     assert body["can_apply"] is False

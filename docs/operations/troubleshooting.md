@@ -157,14 +157,9 @@ store`), and the natural-place estimate rejects boxes 180 degrees or wider.
 
 If many different neighborhoods or regions in the Stylebook duplicate-locations list are named
 only `Chicago, IL` (city and state), the display-label step shortened them. This is fixed for new
-runs: the label keeps the named area first (`South Chicago, Chicago, IL`). Rows saved earlier
-are repaired with `backfield repair-area-location-labels`. It renames each row and moves it to
-the canonical for its real name (the one the geocoder already matched, an existing canonical
-with the same label, or a new one), then removes canonicals left empty. It is a dry run unless
-you add `--apply`; `--project-id N` limits it to one project and `--json` lists every change.
-Row identity is left as it was, so a later run of the same article creates a correctly named
-row beside the repaired one instead of reusing it; both link to the same canonical. Rows whose
-geocode was rejected are skipped and reported so a person can decide.
+runs: the label keeps the named area first (`South Chicago, Chicago, IL`). Older shortened rows
+keep their identity; a later run of the same article creates a correctly named row beside the
+shortened one instead of reusing it. Both can link to the same canonical after an editorial merge.
 
 ## Different branches of a chain look like duplicates
 
@@ -172,13 +167,8 @@ Several `Starbucks, Chicago, IL` entries in the duplicate-locations list are usu
 stores. For new runs, the display-label step marks chain venues (one branch of a brand with
 many locations) and, when the article gave a street address with a house number, writes the
 street into the name: `Starbucks, 5807 S. Western Ave., Chicago, IL`. One-of-a-kind places keep
-the plain label. Chains saved earlier are repaired with `backfield repair-chain-venue-labels`
-(dry run unless `--apply`). It treats a venue as a chain when rows with the same name in the
-same city sit at four or more places at least 500 meters apart, renames each branch, and gives
-it its own canonical. A large single venue found at several addresses can look like a chain, so
-review the dry run's venue list and pass `--exclude-venue "Name"` (repeatable) for any that are
-not. The street is written as the article gave it, so the same store described two ways
-(`S. State St.` and `South State Street`) can still appear twice.
+the plain label. The street is written as the article gave it, so the same store described two
+ways (`S. State St.` and `South State Street`) can still appear twice.
 
 ## Provider or secret errors
 
@@ -195,11 +185,27 @@ Generate a local Fernet key with:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
+## A Stylebook review will not start or stays queued
+
+- "Choose a model for this review" (`422`): no model was chosen and none could be inferred. Run the
+  review from the Stylebook's Review page and pick a model; later reviews of that Stylebook,
+  including ones started through the cleanup API, reuse it.
+- "No AI models are set up" or "No AI credentials" (`422`): add a generative model and its
+  credentials in Settings → AI models.
+- "A review is already running" (`409`, `review_running`): each Stylebook runs one review at a time.
+  Wait for it or use **Stop review**.
+- The review stays queued: check that the worker is up and consumes the same `CELERY_QUEUE` as the
+  APIs. A review task redelivered after a worker restart resumes at its first unfinished phase.
+- The review shows running but the worker is not working on it: **Stop review** marks it stopped
+  right away, which frees the Stylebook for a new review.
+- Starting a review through the API returns `409` with `confirmation_required`: the estimate is
+  above `BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS` (default 5000). Resend with `confirm: true`.
+
 ## Stylebook bundle routes return 503
 
 Set `STYLEBOOK_BUNDLE_S3_BUCKET` and matching AWS credentials on both Stylebook API and worker. In Compose, place the values in the root `.env`; an explicitly empty Compose environment override masks `env_file`.
 
-For a non-AWS object store, ensure `AWS_S3_ENDPOINT_URL` or `AWS_ENDPOINT_URL` is reachable by the API, worker, and browser when it follows a presigned export URL.
+For a non-AWS object store, ensure `AWS_S3_ENDPOINT_URL` is reachable by the API, worker, and browser when it follows a presigned export URL.
 
 ## Overpass returns 429, 5xx, or HTML
 

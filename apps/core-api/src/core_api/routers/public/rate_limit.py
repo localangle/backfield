@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import time
@@ -45,6 +46,22 @@ class RateLimitDecision:
         return headers
 
 
+_DEFAULT_LIMITS: dict[str, int] = {
+    "reads": 600,
+    "search": 60,
+    "runs": 5,
+    "cleanup_export": 30,
+}
+
+# Legacy single-bucket env names (prefer BACKFIELD_PUBLIC_RATE_LIMITS JSON).
+_LEGACY_LIMIT_ENV: dict[str, str] = {
+    "reads": "BACKFIELD_PUBLIC_RATE_LIMIT_READS_PER_MINUTE",
+    "search": "BACKFIELD_PUBLIC_RATE_LIMIT_SEARCH_PER_MINUTE",
+    "runs": "BACKFIELD_PUBLIC_RATE_LIMIT_RUNS_PER_MINUTE",
+    "cleanup_export": "BACKFIELD_PUBLIC_RATE_LIMIT_CLEANUP_EXPORT_PER_MINUTE",
+}
+
+
 def _enabled() -> bool:
     return os.getenv("BACKFIELD_PUBLIC_RATE_LIMIT_ENABLED", "1").strip().lower() not in {
         "0",
@@ -54,18 +71,44 @@ def _enabled() -> bool:
     }
 
 
+def _limits() -> dict[str, int]:
+    """Per-bucket per-minute limits: defaults, then legacy single-key env, then the JSON blob."""
+    out = dict(_DEFAULT_LIMITS)
+    for key, env_name in _LEGACY_LIMIT_ENV.items():
+        legacy = os.getenv(env_name, "").strip()
+        if not legacy:
+            continue
+        try:
+            out[key] = int(legacy)
+        except ValueError:
+            continue
+    raw = os.getenv("BACKFIELD_PUBLIC_RATE_LIMITS", "").strip()
+    try:
+        data = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, dict):
+        for key in _DEFAULT_LIMITS:
+            if key not in data:
+                continue
+            try:
+                out[key] = int(data[key])
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
 def _limit_for_request(request: Request) -> tuple[str, int]:
+    limits = _limits()
     path = request.url.path
     if "/cleanup/" in path and path.endswith("/export"):
-        return "cleanup-export", int(
-            os.getenv("BACKFIELD_PUBLIC_RATE_LIMIT_CLEANUP_EXPORT_PER_MINUTE", "30")
-        )
+        return "cleanup-export", limits["cleanup_export"]
     # Starting a cleanup check run is a read-scope action, not an Agate run trigger.
     if request.method == "POST" and path.endswith("/runs") and "/cleanup/" not in path:
-        return "runs", int(os.getenv("BACKFIELD_PUBLIC_RATE_LIMIT_RUNS_PER_MINUTE", "5"))
+        return "runs", limits["runs"]
     if any(marker in path for marker in ("semantic-search", "geo-search", "geo-cells")):
-        return "search", int(os.getenv("BACKFIELD_PUBLIC_RATE_LIMIT_SEARCH_PER_MINUTE", "60"))
-    return "read", int(os.getenv("BACKFIELD_PUBLIC_RATE_LIMIT_READS_PER_MINUTE", "600"))
+        return "search", limits["search"]
+    return "read", limits["reads"]
 
 
 def _identity(request: Request, auth: dict[str, Any]) -> str:

@@ -151,6 +151,24 @@ def create_cleanup_key(
     return {"Authorization": f"Bearer {created.json()['raw_key']}"}
 
 
+def seed_foreign_project(session: Session, world: CleanupWorld) -> int:
+    """A project in the other organization, on its Stylebook."""
+    foreign = session.get(Stylebook, world.foreign_stylebook_id)
+    assert foreign is not None
+    project = BackfieldProject(
+        **project_ownership_fields(
+            session, int(foreign.organization_id), stylebook_id=world.foreign_stylebook_id
+        ),
+        name="Foreign",
+        slug="foreign",
+        organization_id=int(foreign.organization_id),
+        stylebook_id=world.foreign_stylebook_id,
+    )
+    session.add(project)
+    session.commit()
+    return int(project.id)  # type: ignore[arg-type]
+
+
 def seed_substrate(
     session: Session,
     entity: EntityName,

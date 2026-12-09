@@ -126,7 +126,7 @@ def test_queue_date_filter_and_needs_review(cleanup_client, cleanup_world, clean
     assert flagged["items"] == []
 
 
-def test_queue_exposes_ingest_recommendation(
+def test_queue_exposes_the_tiered_recommendation(
     cleanup_client, cleanup_world, cleanup_session
 ) -> None:
     headers = create_cleanup_key(cleanup_client)
@@ -147,7 +147,9 @@ def test_queue_exposes_ingest_recommendation(
                 "code": "canonical_suggestion",
                 "suggested_action": "link_existing",
                 "stylebook_location_canonical_id": target.canonical_id,
-                "source": "rules",
+                "source": "review_run",
+                "tier": "likely",
+                "fingerprint": "fp-1",
             },
             {
                 "code": "canonical_adjudication",
@@ -162,9 +164,12 @@ def test_queue_exposes_ingest_recommendation(
     [item] = cleanup_client.get(QUEUE_URL, headers=headers).json()["items"]
 
     assert item["note"] == "check the spelling"
-    assert item["recommendation"]["suggested_action"] == "link_existing"
-    assert item["recommendation"]["canonical_id"] == target.canonical_id
-    assert item["recommendation"]["adjudication_confidence"] == 0.9
+    assert item["recommendation"]["action"] == "link"
+    assert item["recommendation"]["target_canonical_id"] == target.canonical_id
+    assert item["recommendation"]["model_confidence"] == 0.9
+    assert item["recommendation"]["tier"] == "likely"
+    assert item["recommendation"]["source"] == "review_run"
+    assert item["changed_since_review"] is False
     assert len(item["review_reasons"]) == 3
 
 

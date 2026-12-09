@@ -15,6 +15,7 @@ from backfield_entities.entities.person.types import (
     derive_person_sort_key,
     normalize_person_type,
 )
+from backfield_entities.text.other_names import clean_other_names
 
 from agate_nodes.person_extract.person_schemas import ExtractedPerson, PersonMention
 
@@ -132,6 +133,7 @@ def person_from_llm_entry(entry: dict[str, Any]) -> ExtractedPerson:
     mentions = _parse_mentions(entry)
     person = ExtractedPerson(
         name=name,
+        also_known_as=clean_other_names(entry.get("also_known_as"), primary_name=name),
         title=title,
         affiliation=affiliation,
         public_figure=bool(entry.get("public_figure")),

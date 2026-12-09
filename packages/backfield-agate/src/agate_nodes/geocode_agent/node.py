@@ -21,7 +21,7 @@ from .place_dedupe import deduplicate_consolidated_places
 logger = logging.getLogger(__name__)
 
 # Get Celery timeout limits from environment (defaults match worker/tasks.py)
-TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "3600"))  # 60 minutes default
+TASK_SOFT_TIME_LIMIT = int(os.getenv("TASK_SOFT_TIME_LIMIT", "1500"))
 SUPPORTED_LOCATION_TYPES = frozenset(
     {
         "state",
@@ -344,8 +344,10 @@ async def _run_geocode_agent_pipeline_tracked(
     router_lm_model = params.routerModel
     geo_lm_model = params.geographicReasoningModel
     geo_est_lm_model = params.geographicEstimationModel
-    raw_pid = os.getenv("BACKFIELD_PROJECT_ID")
-    if raw_pid:
+    from agate_runtime.run_execution import current_organization_id, current_project_id
+
+    project_id = current_project_id()
+    if project_id is not None:
         try:
             from backfield_ai.model_resolve import resolve_geocode_litellm_models
             from backfield_db.session import get_engine
@@ -355,7 +357,7 @@ async def _run_geocode_agent_pipeline_tracked(
                 eval_lm_model, router_lm_model, geo_lm_model, geo_est_lm_model = (
                     resolve_geocode_litellm_models(
                         res_sess,
-                        int(raw_pid),
+                        project_id,
                         params,
                     )
                 )
@@ -368,8 +370,7 @@ async def _run_geocode_agent_pipeline_tracked(
     # Get cache parameters
     stylebook_api_url = params.stylebookApiUrl or os.environ.get("STYLEBOOK_API_URL")
     project_slug = params.projectSlug or os.environ.get("PROJECT_SLUG")
-    organization_id_raw = os.environ.get("BACKFIELD_ORGANIZATION_ID", "").strip()
-    organization_id = int(organization_id_raw) if organization_id_raw.isdigit() else None
+    organization_id = current_organization_id()
     meta = ctx.metadata if isinstance(ctx.metadata, dict) else {}
     raw_resolve = meta.get("cache_resolve")
     cache_resolve = raw_resolve if callable(raw_resolve) else None
@@ -433,7 +434,7 @@ async def _run_geocode_agent_pipeline_tracked(
             )
 
     # Concurrency limit for parallel processing (default: 5 concurrent geocoding requests)
-    MAX_CONCURRENT = int(os.getenv("GEOCODE_MAX_CONCURRENT", "5"))
+    MAX_CONCURRENT = int(os.getenv("GEOCODE_MAX_CONCURRENT", "10"))
         
     async def process_single_location(loc: dict, idx: int) -> Tuple[dict, Optional[dict], Optional[str]]:
         """

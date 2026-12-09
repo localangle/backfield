@@ -24,9 +24,10 @@ class ArticleContext:
     city_state_pairs: dict[str, str] = field(default_factory=dict)
 
     def state_for_city(self, city: str) -> str:
+        """State the article pairs with ``city``; unpaired cities may be anywhere in the world."""
         if not city:
             return self.anchor_state_abbr
-        return self.city_state_pairs.get(city.lower(), self.anchor_state_abbr)
+        return self.city_state_pairs.get(city.lower(), "")
 
 
 def _city_matches_in_text(text: str) -> list[str]:

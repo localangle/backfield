@@ -9,7 +9,6 @@ import pytest
 
 def test_missing_session_secret_raises_at_use_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SESSION_SECRET", raising=False)
-    monkeypatch.delenv("SECRET_KEY", raising=False)
     import backfield_auth.session_tokens as session_tokens
 
     importlib.reload(session_tokens)
@@ -39,9 +38,8 @@ def test_missing_session_secret_raises_at_use_time(monkeypatch: pytest.MonkeyPat
     assert session_tokens.verify_session_token(token) is not None
 
 
-def test_dev_secret_key_is_not_an_implicit_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_session_secret_is_required_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SESSION_SECRET", raising=False)
-    monkeypatch.delenv("SECRET_KEY", raising=False)
     import backfield_auth.session_tokens as session_tokens
 
     importlib.reload(session_tokens)

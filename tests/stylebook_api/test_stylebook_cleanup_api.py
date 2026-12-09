@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Generator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from backfield_ai.review_model import ReviewModel
 from backfield_db import (
-    BackfieldAiModelConfig,
     BackfieldOrganization,
     BackfieldProject,
     BackfieldUser,
     Stylebook,
     StylebookActivity,
-    StylebookCleanupAiProposal,
-    StylebookCleanupAiReview,
     StylebookCleanupCheckRun,
     StylebookLocationCanonical,
     StylebookOrganizationCanonical,
@@ -25,6 +25,14 @@ from backfield_db import (
     SubstratePerson,
 )
 from backfield_entities.canonical.link import CANONICAL_LINK_LINKED
+from backfield_entities.cleanup.check_reads import build_run_scope
+from backfield_entities.quality.check_runs import (
+    build_cleanup_check_items,
+    cleanup_algorithm_version,
+    cleanup_scope_hash,
+    persist_cleanup_check_results,
+    scope_to_json,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -55,22 +63,7 @@ def cleanup_client(
         "stylebook_api.semantic_reindex.celery_app.send_task",
         lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(
-        "stylebook_api.routers.stylebook_cleanup_ai_review.celery_app.send_task",
-        lambda *_args, **_kwargs: None,
-    )
 
-    def _sync_cleanup_check_run_send_task(name, args=None, **_kwargs):
-        if name == "worker.tasks.execute_cleanup_check_run" and args:
-            from worker.tasks import execute_cleanup_check_run
-
-            monkeypatch.setattr("worker.tasks.get_engine", lambda: engine)
-            execute_cleanup_check_run(str(args[0]))
-
-    monkeypatch.setattr(
-        "stylebook_api.routers.stylebook_cleanup.celery_app.send_task",
-        _sync_cleanup_check_run_send_task,
-    )
     import importlib
 
     import backfield_auth.service_tokens as service_tokens
@@ -242,23 +235,51 @@ STANDARD_CLEANUP_CHECK_IDS = tuple(
 )
 
 
-def _start_cleanup_check(client: TestClient, check_id: str) -> dict[str, Any]:
-    response = client.post(f"/v1/stylebooks/default/cleanup/checks/{check_id}/runs")
-    assert response.status_code == 200
-    return response.json()
+def _run_cleanup_check(
+    engine: Engine, check_id: str, *, call_llm: Any | None = None
+) -> dict[str, Any]:
+    """Run one check over the whole Stylebook, the way a review run's check phase does."""
+    with Session(engine) as session:
+        stylebook = session.exec(select(Stylebook).where(Stylebook.slug == "default")).one()
+        scope = build_run_scope(
+            check_id=check_id,
+            stylebook_id=int(stylebook.id),
+            organization_id=int(stylebook.organization_id),
+        )
+        run = StylebookCleanupCheckRun(
+            id=str(uuid.uuid4()),
+            stylebook_id=scope.stylebook_id,
+            check_id=check_id,
+            status="running",
+            scope_hash=cleanup_scope_hash(scope),
+            scope_json=scope_to_json(scope),
+            algorithm_version=cleanup_algorithm_version(check_id),
+            started_at=datetime.now(UTC),
+        )
+        session.add(run)
+        session.commit()
+        items = build_cleanup_check_items(
+            session,
+            scope=scope,
+            call_llm=call_llm,
+            questionable_org_model="gpt-5-nano",
+            questionable_org_model_config_id="test-model",
+        )
+        persist_cleanup_check_results(session, run=run, items=items)
+        run.status = "succeeded"
+        run.completed_at = datetime.now(UTC)
+        session.add(run)
+        session.commit()
+        return {"id": str(run.id), "status": str(run.status)}
 
 
-def _run_cleanup_check(client: TestClient, check_id: str) -> dict[str, Any]:
-    return _start_cleanup_check(client, check_id)
-
-
-def _run_all_cleanup_checks(client: TestClient) -> None:
+def _run_all_cleanup_checks(engine: Engine) -> None:
     for check_id in STANDARD_CLEANUP_CHECK_IDS:
-        _run_cleanup_check(client, check_id)
+        _run_cleanup_check(engine, check_id)
 
 
 def test_list_cleanup_checks(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
+    client, engine = cleanup_client
     r = client.get("/v1/stylebooks/default/cleanup/checks")
     assert r.status_code == 200
     body = r.json()
@@ -270,7 +291,7 @@ def test_list_cleanup_checks(cleanup_client: tuple[TestClient, Engine]) -> None:
         assert check["count"] == 0
     assert body["total_open"] == 0
 
-    _run_all_cleanup_checks(client)
+    _run_all_cleanup_checks(engine)
 
     r = client.get("/v1/stylebooks/default/cleanup/checks")
     assert r.status_code == 200
@@ -292,8 +313,8 @@ def test_list_cleanup_checks(cleanup_client: tuple[TestClient, Engine]) -> None:
 
 
 def test_list_cleanup_checks_single_check_id(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
-    _run_cleanup_check(client, "duplicate-people")
+    client, engine = cleanup_client
+    _run_cleanup_check(engine, "duplicate-people")
     r = client.get("/v1/stylebooks/default/cleanup/checks?check_id=duplicate-people")
     assert r.status_code == 200
     body = r.json()
@@ -313,7 +334,7 @@ def test_list_cleanup_checks_preserves_last_succeeded_while_active(
     from backfield_entities.quality.check_runs import cleanup_algorithm_version
 
     client, engine = cleanup_client
-    _run_cleanup_check(client, "duplicate-locations")
+    _run_cleanup_check(engine, "duplicate-locations")
     r = client.get("/v1/stylebooks/default/cleanup/checks?check_id=duplicate-locations")
     assert r.status_code == 200
     succeeded = r.json()["checks"][0]
@@ -351,104 +372,9 @@ def test_list_cleanup_checks_preserves_last_succeeded_while_active(
     assert active["run_id"] != succeeded["run_id"]
 
 
-def test_start_cleanup_check_run_is_idempotent_while_active(
-    cleanup_client: tuple[TestClient, Engine],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client, engine = cleanup_client
-    monkeypatch.setattr(
-        "stylebook_api.routers.stylebook_cleanup.celery_app.send_task",
-        lambda *_args, **_kwargs: None,
-    )
-    first = _start_cleanup_check(client, "duplicate-locations")
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, first["id"])
-        assert run is not None
-        run.status = "running"
-        session.add(run)
-        session.commit()
-    second = _start_cleanup_check(client, "duplicate-locations")
-    assert second["id"] == first["id"]
-    assert second["status"] == "running"
-
-
-def test_cancel_cleanup_check_run(
-    cleanup_client: tuple[TestClient, Engine],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    client, engine = cleanup_client
-    monkeypatch.setattr(
-        "stylebook_api.routers.stylebook_cleanup.celery_app.send_task",
-        lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        "stylebook_api.routers.stylebook_cleanup.celery_app.control",
-        type("_ctrl", (), {"revoke": staticmethod(lambda *a, **kw: None)})(),
-    )
-    started = _start_cleanup_check(client, "duplicate-locations")
-    with Session(engine) as session:
-        run = session.get(StylebookCleanupCheckRun, started["id"])
-        assert run is not None
-        run.status = "running"
-        session.add(run)
-        session.commit()
-    cancel_resp = client.post(
-        "/v1/stylebooks/default/cleanup/checks/duplicate-locations/runs/cancel"
-    )
-    assert cancel_resp.status_code == 200
-    body = cancel_resp.json()
-    assert body["id"] == started["id"]
-    assert body["status"] == "cancelled"
-
-
-def test_cancel_cleanup_check_run_no_active(
-    cleanup_client: tuple[TestClient, Engine],
-) -> None:
-    client, _engine = cleanup_client
-    resp = client.post("/v1/stylebooks/default/cleanup/checks/duplicate-locations/runs/cancel")
-    assert resp.status_code == 400
-    assert "No active check run" in resp.json()["detail"]
-
-
-def test_get_latest_cleanup_check_run(cleanup_client: tuple[TestClient, Engine]) -> None:
-    from datetime import UTC, datetime, timedelta
-
-    client, engine = cleanup_client
-    missing = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-locations/runs/latest")
-    assert missing.status_code == 200
-    assert missing.json() is None
-    run = _run_cleanup_check(client, "duplicate-locations")
-    with Session(engine) as session:
-        current = session.get(StylebookCleanupCheckRun, run["id"])
-        assert current is not None
-        later = datetime.now(UTC) + timedelta(minutes=1)
-        session.add(
-            StylebookCleanupCheckRun(
-                stylebook_id=current.stylebook_id,
-                check_id=current.check_id,
-                status="succeeded",
-                scope_hash=current.scope_hash,
-                scope_json=current.scope_json,
-                algorithm_version="duplicate-locations:v0",
-                candidate_count=999,
-                completed_at=later,
-                created_at=later,
-                updated_at=later,
-            )
-        )
-        session.commit()
-    latest = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-locations/runs/latest")
-    assert latest.status_code == 200
-    body = latest.json()
-    assert body is not None
-    assert body["id"] == run["id"]
-    assert body["status"] == "succeeded"
-    assert body["candidate_count"] == 2
-
-
 def test_duplicate_location_clusters(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
-    _run_cleanup_check(client, "duplicate-locations")
+    client, engine = cleanup_client
+    _run_cleanup_check(engine, "duplicate-locations")
     r = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-locations?limit=10")
     assert r.status_code == 200
     body = r.json()
@@ -459,8 +385,8 @@ def test_duplicate_location_clusters(cleanup_client: tuple[TestClient, Engine]) 
 
 
 def test_missing_geometry_locations(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
-    _run_cleanup_check(client, "missing-geometry-locations")
+    client, engine = cleanup_client
+    _run_cleanup_check(engine, "missing-geometry-locations")
     r = client.get("/v1/stylebooks/default/cleanup/checks/missing-geometry-locations")
     assert r.status_code == 200
     body = r.json()
@@ -528,7 +454,7 @@ def test_merge_cleanup_canonical_relinks_and_deletes_source(
         source_id = str(source.id)
         target_id = str(target.id)
 
-    _run_cleanup_check(client, "duplicate-locations")
+    _run_cleanup_check(engine, "duplicate-locations")
     before = client.get("/v1/stylebooks/default/cleanup/checks?check_id=duplicate-locations")
     assert before.status_code == 200
     assert before.json()["checks"][0]["count"] == 2
@@ -564,8 +490,8 @@ def test_merge_cleanup_canonical_relinks_and_deletes_source(
 
 
 def test_duplicate_person_clusters(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
-    _run_cleanup_check(client, "duplicate-people")
+    client, engine = cleanup_client
+    _run_cleanup_check(engine, "duplicate-people")
     response = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-people?limit=10")
     assert response.status_code == 200
     body = response.json()
@@ -588,7 +514,7 @@ def test_dismiss_duplicate_person_cluster_after_member_deleted(
         session.add(third)
         session.commit()
 
-    _run_cleanup_check(client, "duplicate-people")
+    _run_cleanup_check(engine, "duplicate-people")
 
     with Session(engine) as session:
         people = session.exec(
@@ -629,8 +555,8 @@ def test_dismiss_duplicate_person_cluster_after_member_deleted(
 
 
 def test_duplicate_organization_clusters(cleanup_client: tuple[TestClient, Engine]) -> None:
-    client, _engine = cleanup_client
-    _run_cleanup_check(client, "duplicate-organizations")
+    client, engine = cleanup_client
+    _run_cleanup_check(engine, "duplicate-organizations")
     response = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-organizations?limit=10")
     assert response.status_code == 200
     body = response.json()
@@ -660,7 +586,7 @@ def test_dismiss_duplicate_organization_cluster(
         member_ids = sorted(str(row.id) for row in orgs if row.id is not None)
     assert len(member_ids) == 2
 
-    _run_cleanup_check(client, "duplicate-organizations")
+    _run_cleanup_check(engine, "duplicate-organizations")
 
     before = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-organizations?limit=10")
     assert before.status_code == 200
@@ -854,7 +780,7 @@ def test_distant_linked_geography_issue(cleanup_client: tuple[TestClient, Engine
         )
         session.commit()
 
-    _run_cleanup_check(client, "missing-geometry-locations")
+    _run_cleanup_check(engine, "missing-geometry-locations")
 
     response = client.get("/v1/stylebooks/default/cleanup/checks/missing-geometry-locations")
     assert response.status_code == 200
@@ -879,7 +805,7 @@ def test_dismiss_duplicate_location_cluster(cleanup_client: tuple[TestClient, En
         ).all()
         member_ids = sorted(str(row.id) for row in locs if row.id is not None)
 
-    _run_cleanup_check(client, "duplicate-locations")
+    _run_cleanup_check(engine, "duplicate-locations")
 
     before = client.get("/v1/stylebooks/default/cleanup/checks/duplicate-locations?limit=10")
     assert before.status_code == 200
@@ -916,7 +842,7 @@ def test_dismiss_missing_geometry_location(cleanup_client: tuple[TestClient, Eng
         ).one()
         canonical_id = str(missing.id)
 
-    _run_cleanup_check(client, "missing-geometry-locations")
+    _run_cleanup_check(engine, "missing-geometry-locations")
 
     before = client.get("/v1/stylebooks/default/cleanup/checks/missing-geometry-locations")
     assert before.status_code == 200
@@ -974,7 +900,7 @@ def test_mismatched_people_check(cleanup_client: tuple[TestClient, Engine]) -> N
         )
         session.commit()
 
-    _run_cleanup_check(client, "mismatched-people")
+    _run_cleanup_check(engine, "mismatched-people")
 
     checks = client.get("/v1/stylebooks/default/cleanup/checks")
     assert checks.status_code == 200
@@ -1027,7 +953,7 @@ def test_dismiss_mismatched_person(cleanup_client: tuple[TestClient, Engine]) ->
         )
         session.commit()
 
-    _run_cleanup_check(client, "mismatched-people")
+    _run_cleanup_check(engine, "mismatched-people")
 
     before = client.get("/v1/stylebooks/default/cleanup/checks/mismatched-people")
     assert before.status_code == 200
@@ -1084,7 +1010,7 @@ def test_mismatched_organizations_check(cleanup_client: tuple[TestClient, Engine
         )
         session.commit()
 
-    _run_cleanup_check(client, "mismatched-organizations")
+    _run_cleanup_check(engine, "mismatched-organizations")
 
     checks = client.get("/v1/stylebooks/default/cleanup/checks")
     assert checks.status_code == 200
@@ -1099,29 +1025,6 @@ def test_mismatched_organizations_check(cleanup_client: tuple[TestClient, Engine
     assert row["label"] == "Globex Industries"
     assert row["mismatched_linked_count"] == 1
     assert "Acme Corporation" in row["mismatched_examples"]
-
-
-def _patch_questionable_org_llm(
-    monkeypatch: pytest.MonkeyPatch,
-    mock_call_llm: Any,
-) -> None:
-    from worker.substrate.cleanup.questionable_organizations_llm import (
-        QuestionableOrganizationLlmContext,
-    )
-
-    monkeypatch.setattr(
-        "worker.tasks._call_llm_with_env_api_keys",
-        mock_call_llm,
-    )
-    monkeypatch.setattr(
-        "worker.substrate.cleanup.questionable_organizations_llm.resolve_questionable_organization_llm_context",
-        lambda _session, scope: QuestionableOrganizationLlmContext(
-            project_id=1,
-            api_key_overlay={"OPENAI_API_KEY": "test-key"},
-            model="gpt-5-nano",
-            model_config_id="test-model",
-        ),
-    )
 
 
 def test_questionable_organization_canonicals_check(
@@ -1167,8 +1070,7 @@ def test_questionable_organization_canonicals_check(
             }
         )
 
-    _patch_questionable_org_llm(monkeypatch, mock_call_llm)
-    _run_cleanup_check(client, "questionable-organization-canonicals")
+    _run_cleanup_check(engine, "questionable-organization-canonicals", call_llm=mock_call_llm)
 
     checks = client.get("/v1/stylebooks/default/cleanup/checks")
     assert checks.status_code == 200
@@ -1231,8 +1133,7 @@ def test_dismiss_questionable_organization_canonical(
             }
         )
 
-    _patch_questionable_org_llm(monkeypatch, mock_call_llm)
-    _run_cleanup_check(client, "questionable-organization-canonicals")
+    _run_cleanup_check(engine, "questionable-organization-canonicals", call_llm=mock_call_llm)
 
     before = client.get(
         "/v1/stylebooks/default/cleanup/checks/questionable-organization-canonicals"
@@ -1282,7 +1183,7 @@ def test_questionable_person_canonicals_check(
         session.refresh(person)
         wbez_id = str(person.id)
 
-    _run_cleanup_check(client, "questionable-person-canonicals")
+    _run_cleanup_check(engine, "questionable-person-canonicals")
 
     checks = client.get("/v1/stylebooks/default/cleanup/checks")
     assert checks.status_code == 200
@@ -1329,7 +1230,7 @@ def test_delete_questionable_person_canonical_updates_cached_count(
         session.refresh(person)
         wbez_id = str(person.id)
 
-    _run_cleanup_check(client, "questionable-person-canonicals")
+    _run_cleanup_check(engine, "questionable-person-canonicals")
     before = client.get("/v1/stylebooks/default/cleanup/checks/questionable-person-canonicals")
     assert before.status_code == 200
     assert before.json()["total"] == 1
@@ -1346,103 +1247,6 @@ def test_delete_questionable_person_canonical_updates_cached_count(
     )
     assert checks.status_code == 200
     assert checks.json()["checks"][0]["count"] == 0
-
-
-def test_cleanup_ai_review_start_and_proposal_accept(
-    cleanup_client: tuple[TestClient, Engine],
-) -> None:
-    client, engine = cleanup_client
-    person_b_id = ""
-    with Session(engine) as session:
-        org = session.exec(select(BackfieldOrganization)).one()
-        sb = session.exec(select(Stylebook)).one()
-        session.add(
-            BackfieldAiModelConfig(
-                organization_id=int(org.id),
-                name="Test GPT",
-                provider="openai",
-                provider_model_id="gpt-5-nano",
-                model_kind="chat",
-                status="active",
-                capabilities_json=["text", "json"],
-                litellm_model="gpt-5-nano",
-            )
-        )
-        people = session.exec(
-            select(StylebookPersonCanonical).where(
-                StylebookPersonCanonical.slug.in_(["person-dupe-a", "person-dupe-b"])
-            )
-        ).all()
-        session.commit()
-        person_a = next(row for row in people if row.slug == "person-dupe-a")
-        person_b = next(row for row in people if row.slug == "person-dupe-b")
-        person_a_id = str(person_a.id)
-        person_b_id = str(person_b.id)
-        review = StylebookCleanupAiReview(
-            id="review-1",
-            stylebook_id=int(sb.id),
-            check_id="duplicate-people",
-            status="succeeded",
-            provider_model_id="gpt-5-nano",
-            cluster_count=1,
-            processed_cluster_count=1,
-            proposal_count=1,
-        )
-        session.add(review)
-        session.add(
-            StylebookCleanupAiProposal(
-                id="proposal-merge-1",
-                review_id="review-1",
-                stylebook_id=int(sb.id),
-                check_id="duplicate-people",
-                cluster_id=f"{person_a_id}:2",
-                action="merge",
-                target_canonical_id=person_a_id,
-                member_ids_json=[person_a_id, person_b_id],
-                confidence=0.95,
-                rationale="Same person",
-                status="pending",
-            )
-        )
-        session.commit()
-
-    models = client.get("/v1/stylebooks/default/cleanup/ai-models")
-    assert models.status_code == 200
-    assert len(models.json()["models"]) == 1
-
-    start = client.post(
-        "/v1/stylebooks/default/cleanup/ai-review",
-        json={
-            "check_id": "duplicate-people",
-            "provider_model_id": "gpt-5-nano",
-            "ai_model_config_id": models.json()["models"][0]["id"],
-        },
-    )
-    assert start.status_code == 200
-    assert start.json()["status"] == "queued"
-
-    latest = client.get("/v1/stylebooks/default/cleanup/ai-review/latest?check_id=duplicate-people")
-    assert latest.status_code == 200
-    assert latest.json() is not None
-
-    proposals = client.get("/v1/stylebooks/default/cleanup/ai-review/review-1/proposals")
-    assert proposals.status_code == 200
-    assert len(proposals.json()["proposals"]) == 1
-
-    accept = client.post(
-        "/v1/stylebooks/default/cleanup/ai-review/proposals/proposal-merge-1/accept"
-    )
-    assert accept.status_code == 200
-    assert accept.json()["status"] == "applied"
-
-    with Session(engine) as session:
-        remaining = session.get(StylebookPersonCanonical, person_b_id)
-        assert remaining is None
-
-    reject = client.post(
-        "/v1/stylebooks/default/cleanup/ai-review/proposals/proposal-merge-1/reject"
-    )
-    assert reject.status_code == 409
 
 
 def test_stylebook_activity_feed_lists_recent_events(
@@ -1517,3 +1321,33 @@ def test_stylebook_activity_feed_filters_by_event_type(
     events = response.json()["events"]
     assert events
     assert all(event["event_type"] == "connection_created" for event in events)
+
+
+def test_a_review_the_broker_refuses_fails_and_frees_the_next_start(
+    cleanup_client: tuple[TestClient, Engine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _engine = cleanup_client
+    review_module = "stylebook_api.routers.stylebook_review"
+    monkeypatch.setenv("BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS", "0")
+    monkeypatch.setattr(
+        f"{review_module}.resolve_review_model",
+        lambda _session, _org, **_kw: ReviewModel(
+            model_config_id="model-1", provider_model_id="gpt-test", litellm_model="gpt-test"
+        ),
+    )
+
+    def broker_down(*_args: Any, **_kwargs: Any) -> None:
+        raise ConnectionError("redis unreachable")
+
+    url = "/v1/stylebooks/default/review/runs"
+    monkeypatch.setattr(f"{review_module}.celery_app.send_task", broker_down)
+    refused = client.post(url, json={"confirm": True})
+    latest = client.get(f"{url}/latest").json()
+    monkeypatch.setattr(f"{review_module}.celery_app.send_task", lambda *_a, **_kw: None)
+    retried = client.post(url, json={"confirm": True})
+
+    assert refused.status_code == 503
+    assert latest["status"] == "failed"
+    assert latest["error_message"] == "The review could not be queued."
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "queued"

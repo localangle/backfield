@@ -26,6 +26,8 @@ export interface PersonCandidate {
   defer_display_message?: string | null
   /** Human-readable ingest/policy context (open and deferred queues). */
   canonical_review_lines?: string[] | null
+  /** Other names the article gives for this person. */
+  other_names?: string[] | null
   canonical_suggestion?: PersonCanonicalSuggestion | null
 }
 
@@ -182,6 +184,10 @@ export async function updatePersonCandidateNote(
 export interface SuggestedPersonCanonicalItem {
   canonical_id: string
   label: string
+  /** The server would link to this record without asking. */
+  strong?: boolean
+  /** Found through another name the article gives, not the candidate's own name. */
+  matched_other_name?: boolean
   person_type?: string | null
   title?: string | null
   affiliation?: string | null

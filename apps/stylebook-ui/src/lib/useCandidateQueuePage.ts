@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useProjectCatalogScope } from "@/lib/catalogNavigation"
 import { candidateReviewProjectSlug } from "@/lib/stylebook-api/stylebookCandidates"
-import { pickCreateLinkNudge, candidateQueueNameKey, duplicateCreateNewSummary } from "@/lib/candidateQueueSimilarity"
-import { suggestedRowAction, candidatesWithSuggestedAction } from "@/lib/candidateQueueSuggestions"
+import {
+  createRecommendationGroupsOnPage,
+  pickCreateLinkNudge,
+} from "@/lib/candidateQueueSimilarity"
+import { suggestedRowAction } from "@/lib/candidateQueueSuggestions"
 import { useCandidateQueueToasts } from "@/lib/useCandidateQueueToasts"
 import { useCandidateQueueInlineNote } from "@/lib/useCandidateQueueInlineNote"
 import {
@@ -14,8 +17,19 @@ import type {
   CandidateQueueStatus,
   QueueCandidateBase,
 } from "@/lib/entityConfigs/candidateQueueTypes"
+import {
+  acceptOutcomeMessage,
+  candidateBulkAcceptItems,
+  type BulkAcceptTier,
+} from "@/lib/reviewRecommendations"
+import {
+  acceptRecommendations,
+  getReviewQueues,
+  type TierCounts,
+} from "@/lib/stylebook-api/review"
 
 export const REVIEW_QUEUE_PAGE_SIZE = 100
+const BULK_ACCEPT_PAGE_SIZE = 200
 
 export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
   config: CandidateQueuePageConfig<TCandidate>,
@@ -86,9 +100,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     label: string
   } | null>(null)
   const [linkingSuggestedId, setLinkingSuggestedId] = useState<number | null>(null)
-  const [acceptingAiRecommendations, setAcceptingAiRecommendations] = useState(false)
   const [clearingRecommendationId, setClearingRecommendationId] = useState<number | null>(null)
-  const [queueRecommendationCount, setQueueRecommendationCount] = useState(0)
 
   const listTotalPages = useMemo(
     () => Math.max(1, Math.ceil(listTotal / REVIEW_QUEUE_PAGE_SIZE)),
@@ -109,18 +121,10 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     [config.createDialog],
   )
 
-  const duplicateCreateNewOnPage = useMemo(
-    () => duplicateCreateNewSummary(candidates, getCandidateCreateDisplayName),
+  const createGroupsOnPage = useMemo(
+    () => createRecommendationGroupsOnPage(candidates, getCandidateCreateDisplayName),
     [candidates, getCandidateCreateDisplayName],
   )
-
-  const duplicateCreateNewCountByNameKey = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const cluster of duplicateCreateNewOnPage.clusters) {
-      counts.set(cluster.nameKey, cluster.count)
-    }
-    return counts
-  }, [duplicateCreateNewOnPage])
 
   const createModalCandidate = useMemo(
     () => (createModalId === null ? undefined : candidates.find((x) => x.id === createModalId)),
@@ -215,26 +219,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       if (requestGate.isCurrent(requestToken)) setLoading(false)
     }
   }, [stylebookSlug, projectSlug, status, debouncedQuery, typeFilter, listPage, config.api, config.typeFilter, listRequestScopeKey, requestGate])
-
-  const fetchAllFilteredCandidates = useCallback(async (): Promise<TCandidate[]> => {
-    if (!stylebookSlug) return []
-    const type_filter = config.typeFilter && typeFilter !== "all" ? typeFilter : undefined
-    const q = debouncedQuery.trim() || undefined
-    const all: TCandidate[] = []
-    let offset = 0
-    while (true) {
-      const res = await config.api.list(stylebookSlug, projectSlug || undefined, status, {
-        limit: REVIEW_QUEUE_PAGE_SIZE,
-        offset,
-        type_filter,
-        q,
-      })
-      all.push(...res.candidates)
-      if (!res.has_next) break
-      offset += REVIEW_QUEUE_PAGE_SIZE
-    }
-    return all
-  }, [stylebookSlug, projectSlug, status, debouncedQuery, typeFilter, config.api, config.typeFilter])
 
   const fetchOpenCandidatesForLabel = useCallback(
     async (label: string) => {
@@ -337,39 +321,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     }
   }, [stylebookSlug, projectSlug, status, debouncedQuery, typeFilter, listPage, listFetchGen, config.api, config.typeFilter, listRequestScopeKey, requestGate])
 
-  useEffect(() => {
-    if (!stylebookSlug || status !== "open" || listTotal === 0) {
-      setQueueRecommendationCount(0)
-      return
-    }
-    if (listTotal <= REVIEW_QUEUE_PAGE_SIZE) {
-      return
-    }
-    let cancelled = false
-    void (async () => {
-      try {
-        const all = await fetchAllFilteredCandidates()
-        if (cancelled) return
-        setQueueRecommendationCount(candidatesWithSuggestedAction(all).length)
-      } catch {
-        if (!cancelled) setQueueRecommendationCount(0)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [stylebookSlug, status, listTotal, filterKey, fetchAllFilteredCandidates])
-
-  useEffect(() => {
-    if (!stylebookSlug || status !== "open" || listTotal === 0) {
-      return
-    }
-    if (listTotal > REVIEW_QUEUE_PAGE_SIZE) {
-      return
-    }
-    setQueueRecommendationCount(candidatesWithSuggestedAction(candidates).length)
-  }, [stylebookSlug, status, listTotal, candidates])
-
   const refreshCreateLinkNudge = useCallback(
     async (candidateId: number, draftLabel: string) => {
       const candidate = candidates.find((row) => row.id === candidateId)
@@ -381,7 +332,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       }
       try {
         const res = await config.api.getSuggestedCanonicals(candidate.project_slug, candidateId, 16)
-        const nudge = pickCreateLinkNudge(res.suggestions, draft)
+        const nudge = pickCreateLinkNudge(res.suggestions)
         setCreateLinkNudge(
           nudge ? { canonicalId: nudge.canonicalId, label: nudge.label } : null,
         )
@@ -470,10 +421,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
   ])
 
   const applySuggestedAction = useCallback(
-    async (
-      candidate: TCandidate,
-      options?: { silent?: boolean; batchCreatedByNameKey?: Map<string, string> },
-    ): Promise<boolean> => {
+    async (candidate: TCandidate): Promise<boolean> => {
       const action = suggestedRowAction(candidate)
       if (!action) return false
 
@@ -489,30 +437,26 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
             cid,
             stylebookSlug,
           )
-          if (!options?.silent) {
-            let canonLabel = cid
-            try {
-              canonLabel = await config.api.getCanonicalLabel(
-                cid,
-                stylebookSlug,
-                candidate.project_slug,
-              )
-            } catch {
-              // ignore; fall back to id
-            }
-            queueToasts.linked.show({
-              canonicalId: cid,
-              canonicalLabel: canonLabel,
-              candidateLabel:
-                (candidate.suggested_name ?? "").trim() ||
-                config.copy.candidateFallbackLabel(candidate.id),
-            })
+          let canonLabel = cid
+          try {
+            canonLabel = await config.api.getCanonicalLabel(
+              cid,
+              stylebookSlug,
+              candidate.project_slug,
+            )
+          } catch {
+            // ignore; fall back to id
           }
+          queueToasts.linked.show({
+            canonicalId: cid,
+            canonicalLabel: canonLabel,
+            candidateLabel:
+              (candidate.suggested_name ?? "").trim() ||
+              config.copy.candidateFallbackLabel(candidate.id),
+          })
           return true
         } catch (e) {
-          if (!options?.silent) {
-            setError(e instanceof Error ? e.message : "Link failed")
-          }
+          setError(e instanceof Error ? e.message : "Link failed")
           return false
         } finally {
           setLinkingSuggestedId(null)
@@ -526,9 +470,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
           await config.api.defer(candidate.project_slug, candidate.id, stylebookSlug)
           return true
         } catch (e) {
-          if (!options?.silent) {
-            setError(e instanceof Error ? e.message : "Defer failed")
-          }
+          setError(e instanceof Error ? e.message : "Defer failed")
           return false
         } finally {
           setDeferringId(null)
@@ -538,34 +480,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       const draft = config.createDialog.initDraft(candidate)
       const validationError = config.createDialog.validate(draft)
       if (validationError) return false
-
-      const createDisplayName = getCandidateCreateDisplayName(candidate)
-      const createNameKey = candidateQueueNameKey(createDisplayName)
-      if (
-        options?.batchCreatedByNameKey &&
-        createNameKey &&
-        options.batchCreatedByNameKey.has(createNameKey)
-      ) {
-        const cid = options.batchCreatedByNameKey.get(createNameKey)!
-        setLinkingSuggestedId(candidate.id)
-        setError(null)
-        try {
-          await config.api.linkToCanonical(
-            candidate.id,
-            candidate.project_slug,
-            cid,
-            stylebookSlug,
-          )
-          return true
-        } catch (e) {
-          if (!options?.silent) {
-            setError(e instanceof Error ? e.message : "Link failed")
-          }
-          return false
-        } finally {
-          setLinkingSuggestedId(null)
-        }
-      }
 
       setAcceptingId(candidate.id)
       setError(null)
@@ -578,27 +492,15 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
           stylebookSlug,
         )
         const cid = acceptRes.canonicalId.trim()
-        if (
-          options?.batchCreatedByNameKey &&
-          createNameKey &&
-          cid &&
-          !options.batchCreatedByNameKey.has(createNameKey)
-        ) {
-          options.batchCreatedByNameKey.set(createNameKey, cid)
+        if (!cid) {
+          setError(config.createDialog.acceptMissingIdError)
+          return false
         }
-        if (!options?.silent) {
-          if (!cid) {
-            setError(config.createDialog.acceptMissingIdError)
-            return false
-          }
-          const label = config.createDialog.getDraftLabelForNudge(draft).trim()
-          queueToasts.created.show({ canonicalLabel: label, canonicalId: cid })
-        }
+        const label = config.createDialog.getDraftLabelForNudge(draft).trim()
+        queueToasts.created.show({ canonicalLabel: label, canonicalId: cid })
         return true
       } catch (e) {
-        if (!options?.silent) {
-          setError(e instanceof Error ? e.message : "Accept failed")
-        }
+        setError(e instanceof Error ? e.message : "Accept failed")
         return false
       } finally {
         setAcceptingId(null)
@@ -609,7 +511,6 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
       config.api,
       config.createDialog,
       config.copy,
-      getCandidateCreateDisplayName,
       queueToasts.linked,
       queueToasts.created,
     ],
@@ -655,33 +556,63 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     [stylebookSlug, config.api, refreshListQuiet],
   )
 
-  const acceptAiRecommendations = useCallback(async () => {
-    if (!stylebookSlug || status !== "open") return
+  const [queueTiers, setQueueTiers] = useState<TierCounts | null>(null)
+  const [bulkAcceptTier, setBulkAcceptTier] = useState<BulkAcceptTier | null>(null)
 
-    setAcceptingAiRecommendations(true)
-    setError(null)
+  const refreshQueueTiers = useCallback(async () => {
+    if (!stylebookSlug) return
     try {
-      const allCandidates = await fetchAllFilteredCandidates()
-      const targets = allCandidates.filter((candidate) => suggestedRowAction(candidate) !== null)
-      if (targets.length === 0) return
-
-      const batchCreatedByNameKey = new Map<string, string>()
-      for (const candidate of targets) {
-        await applySuggestedAction(candidate, { silent: true, batchCreatedByNameKey })
-      }
-      await refreshListQuiet()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to accept AI recommendations")
-    } finally {
-      setAcceptingAiRecommendations(false)
+      const { queues } = await getReviewQueues(stylebookSlug, projectSlug || undefined)
+      const queue = queues.find((row) => row.id === `candidates-${config.entitySlug}`)
+      setQueueTiers(queue?.counts.tiers ?? null)
+    } catch {
+      setQueueTiers(null)
     }
-  }, [
-    stylebookSlug,
-    status,
-    fetchAllFilteredCandidates,
-    applySuggestedAction,
-    refreshListQuiet,
-  ])
+  }, [stylebookSlug, projectSlug, config.entitySlug])
+
+  useEffect(() => {
+    if (status === "open") void refreshQueueTiers()
+  }, [status, refreshQueueTiers])
+
+  const finishAccept = useCallback(
+    async (totals: { applied: number; skipped: number; failed: number }) => {
+      setError(acceptOutcomeMessage(totals))
+      await refreshListQuiet()
+      void refreshQueueTiers()
+    },
+    [refreshListQuiet, refreshQueueTiers],
+  )
+
+  const acceptAllInTier = useCallback(
+    async (tier: BulkAcceptTier) => {
+      if (!stylebookSlug) return
+      setBulkAcceptTier(tier)
+      setError(null)
+      try {
+        const rows: TCandidate[] = []
+        let offset = 0
+        let hasNext = true
+        while (hasNext) {
+          const page = await config.api.list(stylebookSlug, projectSlug || undefined, "open", {
+            limit: BULK_ACCEPT_PAGE_SIZE,
+            offset,
+          })
+          rows.push(...page.candidates)
+          hasNext = page.has_next
+          offset += BULK_ACCEPT_PAGE_SIZE
+        }
+        const items = candidateBulkAcceptItems(config.entitySlug, rows, tier)
+        if (items.length > 0) {
+          await finishAccept(await acceptRecommendations(stylebookSlug, items))
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to accept recommendations")
+      } finally {
+        setBulkAcceptTier(null)
+      }
+    },
+    [stylebookSlug, projectSlug, config.api, config.entitySlug, finishAccept],
+  )
 
   const toggleExpanded = useCallback(
     async (candidate: TCandidate) => {
@@ -748,8 +679,7 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     listHasPrev,
     listTotalPages,
     candidates,
-    duplicateCreateNewOnPage,
-    duplicateCreateNewCountByNameKey,
+    createGroupsOnPage,
     getCandidateCreateDisplayName,
     status,
     setStatus,
@@ -762,9 +692,8 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     deferringId,
     linkingSuggestedId,
     clearingRecommendationId,
-    acceptingAiRecommendations,
-    queueRecommendationCount,
-    hasQueueRecommendations: queueRecommendationCount > 0,
+    bulkAcceptTier,
+    queueTiers,
     linkModalId,
     linkModalInitialCanonicalId,
     linkModalSearchQuery,
@@ -781,8 +710,8 @@ export function useCandidateQueuePage<TCandidate extends QueueCandidateBase>(
     toggleExpanded,
     handleDefer,
     handleClearRecommendation,
+    acceptAllInTier,
     linkCandidateToSuggestedCanonical,
-    acceptAiRecommendations,
     openCreateModal,
     closeCreateModal,
     submitCreateFromModal,

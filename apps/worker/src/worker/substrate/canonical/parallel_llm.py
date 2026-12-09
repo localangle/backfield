@@ -53,13 +53,13 @@ def canonical_adjudication_max_concurrent() -> int:
         return 12
 
 
-def candidate_ai_review_max_concurrent() -> int:
-    """Parallel LLM workers for bulk candidate queue review.
+def review_run_max_concurrent() -> int:
+    """Parallel LLM workers for the Stylebook review run.
 
     Default caps below ``CANONICAL_ADJUDICATION_MAX_CONCURRENT`` so brief post-LLM
     writes and progress updates stay within the worker's small SQLAlchemy pool.
     """
-    raw = os.getenv("CANDIDATE_AI_REVIEW_MAX_CONCURRENT")
+    raw = os.getenv("STYLEBOOK_REVIEW_MAX_CONCURRENT")
     if raw is not None and raw.strip() != "":
         try:
             return max(1, int(raw.strip()))

@@ -124,10 +124,14 @@ Copy `.env.example` to `.env` when configuring the stack manually:
 cp .env.example .env
 ```
 
-The file is gitignored. Compose loads it into the APIs and worker for shared local secrets, runtime
-overrides, and optional bundle infrastructure. Configure model credentials in **Settings → AI models**
-and geocoding, search, and flow object-storage credentials in **Settings → Integrations** rather than
-adding provider API keys to `.env`.
+The file is gitignored. Compose loads it into the APIs and worker for shared local secrets, optional
+bundle infrastructure, and rare overrides. `.env.example` is organized as **required secrets**,
+**optional local behavior**, **bundles**, then **advanced tuning**. Prefer
+[runtime configuration](../operations/runtime-configuration.md) for the advanced list.
+
+Configure model credentials in **Settings → AI models** and geocoding, search, and flow
+object-storage credentials in **Settings → Integrations** rather than adding provider API keys to
+`.env`.
 
 Local Compose may supply development defaults for `MASTER_ENCRYPTION_KEY`, `SESSION_SECRET`, and
 `SERVICE_API_TOKEN` when they are absent. Application code requires a non-empty `SESSION_SECRET`
@@ -173,14 +177,9 @@ workspace once with `uv sync`; a healthy install does not sync on every command.
 | `make migrate` | One-off Compose **`migrate`** service (`docker compose … run --rm migrate`) |
 | `make migrate-host` | Host CLI (`backfield migrate`) against Postgres published on `127.0.0.1:5433` |
 
-`backfield repair-s3-article-sources` rewrites legacy S3 article `external_source` values to
+`backfield repair s3-article-sources` rewrites legacy S3 article `external_source` values to
 outlet names (dry-run by default; `--apply` to write). See
 [migrations](../operations/migrations.md#s3-article-outlet-source-repair).
-
-`uv run python scripts/backfill_article_timestamps.py` fills null article `published` /
-`updated` values from processed-item JSON (dry-run by default; not a `backfield` CLI
-subcommand). See
-[migrations](../operations/migrations.md#article-published--updated-timestamp-backfill).
 
 Prefer `make migrate` when working entirely through Compose. Use `make migrate-host` when you want
 the host-installed CLI and direct database URL behavior.
@@ -269,8 +268,7 @@ checkout B — `VIRTUAL_ENV` can point `uv` at the wrong environment.
 ## Local workspace bootstrap (not admin seeding)
 
 Compose defaults `BACKFIELD_LOCAL_BOOTSTRAP=1` on Agate API. After migrations, it ensures the default
-organization, workspace, and General project exist. For unattended local or CI compatibility,
-explicitly injected LLM/Azure environment keys may also be copied into General project secrets;
-normal interactive setup should use the Settings screens. This path does **not** create the first
-administrator—use `backfield init` or `backfield seed` for that. Bootstrap does not create graphs and
-does not copy geocoding, search, or S3 credentials.
+organization, workspace, and General project exist. It does **not** sync provider API keys—use
+**Settings → AI models** / **Integrations**, or inject keys into the worker process env for
+unattended CI. This path does **not** create the first administrator—use `backfield init` or
+`backfield seed` for that. Bootstrap does not create graphs.

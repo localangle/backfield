@@ -21,6 +21,11 @@ from backfield_entities.entities.person.types import (
     normalize_person_type,
     person_identity_fingerprint,
 )
+from backfield_entities.text.other_names import (
+    OTHER_NAMES_DETAILS_KEY,
+    clean_other_names,
+    merge_other_names,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -123,7 +128,15 @@ def _apply_substrate_person_merge(
     prev_details = (
         person.source_details_json if isinstance(person.source_details_json, dict) else {}
     )
-    person.source_details_json = {**prev_details, **details}
+    merged_details = {**prev_details, **details}
+    other_names = merge_other_names(
+        display_name,
+        details.get(OTHER_NAMES_DETAILS_KEY),
+        prev_details.get(OTHER_NAMES_DETAILS_KEY),
+    )
+    if other_names:
+        merged_details[OTHER_NAMES_DETAILS_KEY] = other_names
+    person.source_details_json = merged_details
     person.updated_at = now
 
 
@@ -165,6 +178,9 @@ def _upsert_person(
     }
     if surname_inferred_from_relative(entry):
         details["surname_inferred_from_relative"] = True
+    other_names = clean_other_names(entry.get("also_known_as"), primary_name=display_name)
+    if other_names:
+        details[OTHER_NAMES_DETAILS_KEY] = other_names
     raw_entry_id = entry.get("id") or entry.get("mention_id")
     if raw_entry_id is not None and str(raw_entry_id).strip():
         details["raw_entry_id"] = str(raw_entry_id).strip()
