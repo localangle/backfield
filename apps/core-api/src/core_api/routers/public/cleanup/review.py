@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from backfield_ai.review_model import ReviewModel, ReviewModelUnavailableError, resolve_review_model
-from backfield_db import StylebookReviewRun
 from backfield_entities.review.estimate import ReviewEstimate, estimate_review_run
 from backfield_entities.review.runs import (
+    REVIEW_NOT_QUEUED_MESSAGE,
     ReviewRunActiveError,
     ReviewRunOut,
     get_latest_review_run,
+    mark_review_run_unqueued,
 )
 from backfield_entities.review.start import (
     REVIEW_RUN_TASK_NAME,
@@ -51,14 +50,6 @@ def _review_model(session: Session, context: CleanupContext) -> ReviewModel:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
-
-
-def _mark_unqueued(session: Session, run: StylebookReviewRun) -> None:
-    run.status = "failed"
-    run.error_message = "The review could not be queued."
-    run.finished_at = datetime.now(UTC)
-    session.add(run)
-    session.commit()
 
 
 def get_cleanup_review_estimate(
@@ -127,10 +118,10 @@ def post_cleanup_review_run(
     try:
         enqueue_worker_task(REVIEW_RUN_TASK_NAME, [str(run.id)])
     except Exception as exc:  # broker errors vary; never leave a run stuck in `queued`
-        _mark_unqueued(session, run)
+        mark_review_run_unqueued(session, run)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The review could not be queued.",
+            detail=REVIEW_NOT_QUEUED_MESSAGE,
         ) from exc
     return ReviewRunOut.from_row(run)
 

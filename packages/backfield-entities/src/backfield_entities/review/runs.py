@@ -147,6 +147,20 @@ def get_last_finished_review_run(
     return session.exec(stmt.order_by(col(StylebookReviewRun.finished_at).desc())).first()
 
 
+REVIEW_NOT_QUEUED_MESSAGE = "The review could not be queued."
+
+
+def mark_review_run_unqueued(session: Session, run: StylebookReviewRun) -> None:
+    """Fail a run whose task never reached the broker, so it does not block the next review."""
+    now = datetime.now(UTC)
+    run.status = "failed"
+    run.error_message = REVIEW_NOT_QUEUED_MESSAGE
+    run.finished_at = now
+    run.updated_at = now
+    session.add(run)
+    session.commit()
+
+
 def create_review_run(
     session: Session,
     *,

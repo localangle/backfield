@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from backfield_ai.review_model import ReviewModel
 from backfield_db import (
     BackfieldOrganization,
     BackfieldProject,
@@ -1320,3 +1321,33 @@ def test_stylebook_activity_feed_filters_by_event_type(
     events = response.json()["events"]
     assert events
     assert all(event["event_type"] == "connection_created" for event in events)
+
+
+def test_a_review_the_broker_refuses_fails_and_frees_the_next_start(
+    cleanup_client: tuple[TestClient, Engine], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _engine = cleanup_client
+    review_module = "stylebook_api.routers.stylebook_review"
+    monkeypatch.setenv("BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS", "0")
+    monkeypatch.setattr(
+        f"{review_module}.resolve_review_model",
+        lambda _session, _org, **_kw: ReviewModel(
+            model_config_id="model-1", provider_model_id="gpt-test", litellm_model="gpt-test"
+        ),
+    )
+
+    def broker_down(*_args: Any, **_kwargs: Any) -> None:
+        raise ConnectionError("redis unreachable")
+
+    url = "/v1/stylebooks/default/review/runs"
+    monkeypatch.setattr(f"{review_module}.celery_app.send_task", broker_down)
+    refused = client.post(url, json={"confirm": True})
+    latest = client.get(f"{url}/latest").json()
+    monkeypatch.setattr(f"{review_module}.celery_app.send_task", lambda *_a, **_kw: None)
+    retried = client.post(url, json={"confirm": True})
+
+    assert refused.status_code == 503
+    assert latest["status"] == "failed"
+    assert latest["error_message"] == "The review could not be queued."
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "queued"

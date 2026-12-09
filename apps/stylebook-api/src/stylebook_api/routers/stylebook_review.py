@@ -22,9 +22,11 @@ from backfield_entities.review.accept import (
 from backfield_entities.review.estimate import ReviewEstimate, estimate_review_run
 from backfield_entities.review.queues import ReviewQueuesOut, review_queues
 from backfield_entities.review.runs import (
+    REVIEW_NOT_QUEUED_MESSAGE,
     ReviewRunActiveError,
     ReviewRunOut,
     get_latest_review_run,
+    mark_review_run_unqueued,
     request_review_run_cancel,
 )
 from backfield_entities.review.start import (
@@ -215,7 +217,11 @@ def post_review_run(
                 "run": ReviewRunOut.from_row(exc.run).model_dump(mode="json"),
             },
         ) from exc
-    celery_app.send_task(REVIEW_RUN_TASK_NAME, args=[str(run.id)], queue=_celery_queue())
+    try:
+        celery_app.send_task(REVIEW_RUN_TASK_NAME, args=[str(run.id)], queue=_celery_queue())
+    except Exception as exc:  # broker errors vary; never leave a run stuck in `queued`
+        mark_review_run_unqueued(session, run)
+        raise HTTPException(status_code=503, detail=REVIEW_NOT_QUEUED_MESSAGE) from exc
     return ReviewRunOut.from_row(run)
 
 

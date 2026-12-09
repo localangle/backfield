@@ -230,6 +230,31 @@ def test_start_asks_for_confirmation_then_queues_one_review(
     assert latest.json()["id"] == started.json()["id"]
 
 
+def test_a_review_the_broker_refuses_fails_and_frees_the_next_start(
+    cleanup_client, cleanup_world, cleanup_session, apply_headers, queued, monkeypatch
+) -> None:
+    monkeypatch.setenv("BACKFIELD_REVIEW_CONFIRM_MODEL_CALLS", "0")
+    _pending(cleanup_session, cleanup_world, "Ada", [{"code": "ambiguous_canonical_match"}])
+    url = f"{CLEANUP_BASE}/review-runs"
+
+    def broker_down(_task, _args):
+        raise ConnectionError("redis unreachable")
+
+    monkeypatch.setattr(f"{REVIEW_MODULE}.enqueue_worker_task", broker_down)
+    refused = cleanup_client.post(url, headers=apply_headers, json={"confirm": True})
+    latest = cleanup_client.get(f"{url}/latest", headers=apply_headers).json()
+    monkeypatch.setattr(f"{REVIEW_MODULE}.enqueue_worker_task", lambda _task, _args: None)
+    retried = cleanup_client.post(url, headers=apply_headers, json={"confirm": True})
+
+    assert refused.status_code == 503
+    assert refused.json()["error"]["message"] == "The review could not be queued."
+    assert latest["status"] == "failed"
+    assert latest["error_message"] == "The review could not be queued."
+    assert latest["finished_at"] is not None
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "queued"
+
+
 def test_starting_a_review_needs_cleanup_apply(cleanup_client, cleanup_world, queued) -> None:
     headers = create_cleanup_key(cleanup_client, scopes=["cleanup:read"])
     response = cleanup_client.post(f"{CLEANUP_BASE}/review-runs", headers=headers, json={})
