@@ -46,7 +46,9 @@ class OutputParams(BaseModel):
     include: list[str] | None = None
 
 
-def _collect_article_metadata_blocks(obj: Any, *, seen: set[str], blocks: list[dict[str, Any]]) -> None:
+def _collect_article_metadata_blocks(
+    obj: Any, *, seen: set[str], blocks: list[dict[str, Any]]
+) -> None:
     """Gather ``article_metadata`` dicts from nested Gather payloads (deduped)."""
     if not isinstance(obj, dict):
         return
@@ -80,7 +82,9 @@ def _merge_namespaced_upstream_inputs_for_dboutput(inputs: dict[str, Any]) -> di
     return _expand_gathered_payload(merged)
 
 
-def consolidated_body_from_dboutput(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+def consolidated_body_from_dboutput(
+    params: dict[str, Any], inputs: dict[str, Any]
+) -> dict[str, Any]:
     """Run the same consolidation path as the DBOutput node before persistence (worker or stub)."""
 
     metadata_blocks = _collect_article_metadata_blocks_from_inputs(inputs)

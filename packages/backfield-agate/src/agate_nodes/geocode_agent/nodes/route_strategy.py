@@ -74,12 +74,11 @@ def _router_audit_log(payload: dict) -> None:
 async def route_strategy_node(state: AgentState) -> AgentState:
     """After ``resolve_cache_or_miss``: LLM-picks strategy, or skip on cache hit."""
     # Unresolved countries, or countries that already have geometry / skipped external.
-    country_dispatch_complete = state.get("geocoding_failure_reason") == "country_identity_unresolved" or (
+    country_dispatch_complete = state.get(
+        "geocoding_failure_reason"
+    ) == "country_identity_unresolved" or (
         state.get("country_terminal_identity") is not None
-        and (
-            state.get("geocoding_result") is not None
-            or bool(state.get("skip_external_geocode"))
-        )
+        and (state.get("geocoding_result") is not None or bool(state.get("skip_external_geocode")))
     )
     if state.get("geocoding_result") is not None or country_dispatch_complete:
         state["router_audit"] = None

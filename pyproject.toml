@@ -71,11 +71,6 @@ target-version = "py311"
 extend-exclude = [
     "packages/backfield-db/alembic",
     "**/node_modules",
-    "packages/backfield-agate/src/agate_nodes/geocode_agent",
-    "packages/backfield-agate/src/agate_nodes/place_extract",
-    "packages/backfield-agate/src/agate_utils",
-    "packages/backfield-agate/src/agate_runtime/output_node.py",
-    "packages/backfield-agate/src/agate_runtime/runners.py",
 ]
 
 [tool.ruff.lint]

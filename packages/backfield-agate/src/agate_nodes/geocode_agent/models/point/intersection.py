@@ -6,10 +6,15 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
-from agate_utils.geocoding.geocodio import geocode_search as geocodio_search, is_valid_intersection_result
-from agate_utils.geocoding.geocoding_types import GeocodingResult, GeocodingResultData, GeometryPoint
+from agate_utils.geocoding.geocoding_types import (
+    GeocodingResult,
+    GeocodingResultData,
+    GeometryPoint,
+)
+from agate_utils.geocoding.geocodio import geocode_search as geocodio_search
+from agate_utils.geocoding.geocodio import is_valid_intersection_result
 from agate_utils.geocoding.overpass import find_intersection_coordinates_from_text
 from agate_utils.llm import call_llm
 
@@ -18,7 +23,9 @@ from .point import Point
 
 logger = logging.getLogger(__name__)
 
-_PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "estimate_intersection_point.md"
+_PROMPT_PATH = (
+    Path(__file__).resolve().parent.parent.parent / "prompts" / "estimate_intersection_point.md"
+)
 _MIN_LLM_CONFIDENCE = 40
 
 ########## INTERSECTION MODEL ##########
@@ -29,8 +36,8 @@ class Intersection(Point):
 
     def __init__(self, **kwargs: Any):
         super().__init__(**kwargs)
-        self._original_text: Optional[str] = None
-        self._geocode_hints: Optional[str] = None
+        self._original_text: str | None = None
+        self._geocode_hints: str | None = None
 
     ########## PRIVATE/HELPER METHODS ##########
 
@@ -85,7 +92,7 @@ class Intersection(Point):
     def _build_llm_estimate_id(self) -> str:
         return f"intersection_llm:{hash(self.name) & 0xFFFFFFFFFFFF:012x}"
 
-    def _try_geocodio(self, geocodio_api_key: Optional[str]) -> Optional[GeocodingResult]:
+    def _try_geocodio(self, geocodio_api_key: str | None) -> GeocodingResult | None:
         if not geocodio_api_key:
             return None
 
@@ -100,8 +107,8 @@ class Intersection(Point):
 
     async def _try_overpass(
         self,
-        openai_api_key: Optional[str],
-    ) -> Optional[GeocodingResult]:
+        openai_api_key: str | None,
+    ) -> GeocodingResult | None:
         if not has_llm_auth(openai_api_key, self._geographic_estimation_model_config_id()):
             return None
 
@@ -138,7 +145,7 @@ class Intersection(Point):
             logger.error("Overpass geocoding failed for %s: %s", self.name, exc)
             return None
 
-    def _try_llm_point_estimate(self, openai_api_key: Optional[str]) -> Optional[GeocodingResult]:
+    def _try_llm_point_estimate(self, openai_api_key: str | None) -> GeocodingResult | None:
         if not has_llm_auth(openai_api_key, self._geographic_estimation_model_config_id()):
             logger.warning("Intersection LLM estimate requires LLM auth (API key or model config).")
             return None
@@ -175,7 +182,9 @@ class Intersection(Point):
         lon = self._safe_float(payload.get("lon"))
         confidence = payload.get("confidence", 0)
         if lat is None or lon is None or not self._valid_lat_lon(lat, lon):
-            logger.warning("Intersection LLM estimate returned invalid coordinates for %s", self.name)
+            logger.warning(
+                "Intersection LLM estimate returned invalid coordinates for %s", self.name
+            )
             return None
 
         if isinstance(confidence, (int, float)) and confidence < _MIN_LLM_CONFIDENCE:
@@ -206,10 +215,10 @@ class Intersection(Point):
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
-    ) -> Optional[GeocodingResult]:
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
+    ) -> GeocodingResult | None:
         logger.info("Geocoding intersection: %s", self.name)
 
         # Geocodio and the LLM block on network/gate waits; keep them off the event loop.

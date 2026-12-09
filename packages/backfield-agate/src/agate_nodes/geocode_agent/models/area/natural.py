@@ -1,7 +1,10 @@
-import asyncio, logging, json, re
+import asyncio
+import json
+import logging
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from pydantic import Field
+from typing import Any
+
 from agate_utils.geocoding.geocoding_types import (
     GeocodingResult,
     GeocodingResultData,
@@ -11,6 +14,8 @@ from agate_utils.geocoding.geocoding_types import (
 )
 from agate_utils.geocoding.nominatim import NominatimGeocoder
 from agate_utils.llm import call_llm
+from pydantic import Field
+
 from ...llm_auth import has_llm_auth
 from .area import Area
 
@@ -21,12 +26,12 @@ logger = logging.getLogger(__name__)
 class NaturalPlace(Area):
     """Area model for natural features (lakes, mountains, rivers, forests)."""
 
-    city: Optional[str] = Field(default=None, description="City or locality context")
-    state: Optional[str] = Field(default=None, description="State or regional context")
-    additional_context: Optional[str] = Field(
+    city: str | None = Field(default=None, description="City or locality context")
+    state: str | None = Field(default=None, description="State or regional context")
+    additional_context: str | None = Field(
         default=None, description="Additional textual context from the document"
     )
-    place_name: Optional[str] = Field(
+    place_name: str | None = Field(
         default=None, description="Name provided by the place component"
     )
     place_is_natural: bool = Field(
@@ -34,11 +39,11 @@ class NaturalPlace(Area):
     )
 
     _USER_AGENT = "agate/1.0"
-    _prep_cache: Optional[Dict[str, Any]] = None
+    _prep_cache: dict[str, Any] | None = None
 
     ########## PRIVATE/HELPER METHODS ##########
 
-    def _prep(self) -> Dict[str, Any]:
+    def _prep(self) -> dict[str, Any]:
         if self._prep_cache:
             return self._prep_cache
 
@@ -65,7 +70,7 @@ class NaturalPlace(Area):
 
     def _build_qualified_query(self) -> str:
         """Fallback query with state/country context when bare search is empty."""
-        parts: List[str] = []
+        parts: list[str] = []
         name = self._feature_name()
         if name:
             parts.append(name)
@@ -83,7 +88,7 @@ class NaturalPlace(Area):
                 parts.append(str(country))
         return ", ".join(parts)
 
-    def _candidate_matches_state(self, candidate: Dict[str, Any]) -> bool:
+    def _candidate_matches_state(self, candidate: dict[str, Any]) -> bool:
         expected = str(self.state_abbr or "").strip().upper()
         raw_state = str(self.state or "").strip()
         # Harness/production sometimes pass the abbr into ``state``; treat 2-letter
@@ -171,7 +176,7 @@ class NaturalPlace(Area):
             return True
         return False
 
-    def _candidate_name_plausible(self, candidate: Dict[str, Any]) -> bool:
+    def _candidate_name_plausible(self, candidate: dict[str, Any]) -> bool:
         """Require the feature name to appear in the candidate's primary label."""
         feature = str(self._feature_name() or self.name or "").strip().lower()
         if not feature:
@@ -180,7 +185,8 @@ class NaturalPlace(Area):
         if not tokens:
             return True
         display = str(candidate.get("display_name") or "").lower()
-        namedetails = candidate.get("namedetails") if isinstance(candidate.get("namedetails"), dict) else {}
+        raw_namedetails = candidate.get("namedetails")
+        namedetails = raw_namedetails if isinstance(raw_namedetails, dict) else {}
         primary = display.split(",")[0].strip()
         names = " ".join(str(v) for v in namedetails.values()).lower() if namedetails else ""
         haystack = f"{primary} {names}"
@@ -189,16 +195,14 @@ class NaturalPlace(Area):
         required = [t for t in tokens if t not in generic] or tokens
         return all(t in haystack for t in required)
 
-    def _filter_candidates_by_state(
-        self, candidates: List[Dict[str, Any]]
-    ) -> List[Dict[str, Any]]:
+    def _filter_candidates_by_state(self, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         filtered = [c for c in candidates if self._candidate_matches_state(c)]
         return [c for c in filtered if self._candidate_name_plausible(c)]
 
-    async def _search_nominatim(self, query: str, limit: int) -> List[Dict[str, Any]]:
+    async def _search_nominatim(self, query: str, limit: int) -> list[dict[str, Any]]:
         geocoder = NominatimGeocoder(user_agent=self._USER_AGENT)
 
-        def _run_search() -> List[Dict[str, Any]]:
+        def _run_search() -> list[dict[str, Any]]:
             return geocoder.search_raw(
                 query=query,
                 limit=limit,
@@ -213,7 +217,7 @@ class NaturalPlace(Area):
         logger.info("NaturalPlace Nominatim returned %d candidate(s)", len(results))
         return results
 
-    async def _search_candidates(self, limit: int) -> tuple[List[Dict[str, Any]], str]:
+    async def _search_candidates(self, limit: int) -> tuple[list[dict[str, Any]], str]:
         bare = self._build_query()
         candidates = await self._search_nominatim(query=bare, limit=limit) if bare else []
         query_used = bare
@@ -233,7 +237,7 @@ class NaturalPlace(Area):
         if bare:
             geocoder = NominatimGeocoder(user_agent=self._USER_AGENT)
 
-            def _run_unlayered() -> List[Dict[str, Any]]:
+            def _run_unlayered() -> list[dict[str, Any]]:
                 return geocoder.search_raw(
                     query=bare,
                     limit=limit,
@@ -252,13 +256,16 @@ class NaturalPlace(Area):
 
     def _choose_candidate_with_llm(
         self,
-        candidates: List[Dict[str, Any]],
-        openai_api_key: Optional[str],
-        context: Optional[str],
-    ) -> Optional[Dict[str, Any]]:
+        candidates: list[dict[str, Any]],
+        openai_api_key: str | None,
+        context: str | None,
+    ) -> dict[str, Any] | None:
         if not candidates:
             return None
-        if not has_llm_auth(openai_api_key, self._geographic_reasoning_model_config_id()) or len(candidates) == 1:
+        if (
+            not has_llm_auth(openai_api_key, self._geographic_reasoning_model_config_id())
+            or len(candidates) == 1
+        ):
             return candidates[0]
 
         prompt = self._build_selection_prompt(candidates=candidates, context=context)
@@ -278,12 +285,15 @@ class NaturalPlace(Area):
         selected_index = payload.get("selected_index")
         confidence = payload.get("confidence", 0)
         if not isinstance(selected_index, int) or not (1 <= selected_index <= len(candidates)):
-            logger.warning("NaturalPlace candidate selection returned invalid index: %s", selected_index)
+            logger.warning(
+                "NaturalPlace candidate selection returned invalid index: %s", selected_index
+            )
             return candidates[0]
 
         if isinstance(confidence, (int, float)) and confidence < 40:
             logger.info(
-                "NaturalPlace candidate selection confidence too low (%s). Falling back to first candidate.",
+                "NaturalPlace candidate selection confidence too low (%s). "
+                "Falling back to first candidate.",
                 confidence,
             )
             return candidates[0]
@@ -292,9 +302,9 @@ class NaturalPlace(Area):
 
     def _location_to_geocoding_result(
         self,
-        candidate: Dict[str, Any],
+        candidate: dict[str, Any],
         query: str,
-    ) -> Optional[GeocodingResult]:
+    ) -> GeocodingResult | None:
         bbox = self._parse_bounding_box(candidate.get("boundingbox"))
         geometry = self._geometry_from_candidate(candidate, bbox)
         if not geometry:
@@ -302,7 +312,7 @@ class NaturalPlace(Area):
             return None
 
         result_id = self._candidate_result_id(candidate)
-        confidence_data: Dict[str, Any] = {
+        confidence_data: dict[str, Any] = {
             "method": "nominatim_natural",
             "importance": candidate.get("importance"),
         }
@@ -325,9 +335,9 @@ class NaturalPlace(Area):
 
     def _geometry_from_candidate(
         self,
-        candidate: Dict[str, Any],
-        bbox: Optional[List[float]],
-    ) -> Optional[GeometryPolygon | GeometryPoint]:
+        candidate: dict[str, Any],
+        bbox: list[float] | None,
+    ) -> GeometryPolygon | GeometryPoint | None:
         if bbox:
             west = bbox[1]
             south = bbox[0]
@@ -341,7 +351,9 @@ class NaturalPlace(Area):
                         return GeometryPoint(coordinates=[lon, lat])
                     return None
                 return GeometryPolygon(
-                    coordinates=bbox_west_south_east_north_to_polygon_coordinates([west, south, east, north]),
+                    coordinates=bbox_west_south_east_north_to_polygon_coordinates(
+                        [west, south, east, north]
+                    ),
                 )
             except Exception as exc:
                 logger.debug("Invalid polygon for natural place: %s", exc)
@@ -360,11 +372,13 @@ class NaturalPlace(Area):
 
     def _estimate_bbox_with_llm(
         self,
-        openai_api_key: Optional[str],
-        context: Optional[str],
-    ) -> Optional[GeocodingResult]:
+        openai_api_key: str | None,
+        context: str | None,
+    ) -> GeocodingResult | None:
         if not has_llm_auth(openai_api_key, self._geographic_estimation_model_config_id()):
-            logger.warning("NaturalPlace fallback bounding box requires LLM auth (API key or model config).")
+            logger.warning(
+                "NaturalPlace fallback bounding box requires LLM auth (API key or model config)."
+            )
             return None
 
         prompt_path = Path(__file__).parent.parent.parent / "prompts" / "create_natural_bbox.md"
@@ -410,7 +424,9 @@ class NaturalPlace(Area):
 
         try:
             geometry = GeometryPolygon(
-                coordinates=bbox_west_south_east_north_to_polygon_coordinates([west, south, east, north]),
+                coordinates=bbox_west_south_east_north_to_polygon_coordinates(
+                    [west, south, east, north]
+                ),
             )
         except Exception as exc:
             logger.error("NaturalPlace fallback polygon invalid: %s", exc)
@@ -437,7 +453,7 @@ class NaturalPlace(Area):
 
         return result
 
-    def _parse_llm_bounding_box(self, bbox: Any) -> Optional[List[float]]:
+    def _parse_llm_bounding_box(self, bbox: Any) -> list[float] | None:
         """Parse LLM bbox as [min_lat, min_lon, max_lat, max_lon]."""
         if bbox is None:
             return None
@@ -457,7 +473,7 @@ class NaturalPlace(Area):
             return None
         return None
 
-    def _parse_bounding_box(self, bbox: Any) -> Optional[List[float]]:
+    def _parse_bounding_box(self, bbox: Any) -> list[float] | None:
         if bbox is None:
             return None
         try:
@@ -483,7 +499,7 @@ class NaturalPlace(Area):
             return None
         return None
 
-    def _build_context_string(self) -> Optional[str]:
+    def _build_context_string(self) -> str | None:
         context_bits = []
         if self.city:
             context_bits.append(f"City/locality: {self.city}")
@@ -493,14 +509,18 @@ class NaturalPlace(Area):
             context_bits.append(self.additional_context)
         return "\n".join(context_bits) if context_bits else None
 
-    def _build_selection_prompt(self, candidates: List[Dict[str, Any]], context: Optional[str]) -> str:
-        prompt_path = Path(__file__).parent.parent.parent / "prompts" / "select_natural_candidate.md"
+    def _build_selection_prompt(self, candidates: list[dict[str, Any]], context: str | None) -> str:
+        prompt_path = (
+            Path(__file__).parent.parent.parent / "prompts" / "select_natural_candidate.md"
+        )
         try:
             template = prompt_path.read_text(encoding="utf-8")
         except FileNotFoundError as exc:  # pragma: no cover - defensive
-            raise FileNotFoundError(f"NaturalPlace selection prompt not found at {prompt_path}") from exc
+            raise FileNotFoundError(
+                f"NaturalPlace selection prompt not found at {prompt_path}"
+            ) from exc
 
-        formatted_candidates: List[Dict[str, Any]] = []
+        formatted_candidates: list[dict[str, Any]] = []
         for idx, candidate in enumerate(candidates, start=1):
             formatted_candidates.append(
                 {
@@ -528,7 +548,7 @@ class NaturalPlace(Area):
             candidates_json=candidates_json,
         )
 
-    def _is_valid_bbox(self, bbox: List[float]) -> bool:
+    def _is_valid_bbox(self, bbox: list[float]) -> bool:
         if not isinstance(bbox, list) or len(bbox) != 4:
             return False
         try:
@@ -549,7 +569,7 @@ class NaturalPlace(Area):
     def _build_fallback_id(self) -> str:
         return f"natural_llm:{hash(self.name) & 0xFFFFFFFFFFFF:012x}"
 
-    def _candidate_result_id(self, candidate: Dict[str, Any]) -> str:
+    def _candidate_result_id(self, candidate: dict[str, Any]) -> str:
         osm_type = str(candidate.get("osm_type", "")).lower()
         osm_id = candidate.get("osm_id")
         if osm_type and osm_id:
@@ -557,7 +577,7 @@ class NaturalPlace(Area):
         return f"osm:natural:{hash(candidate.get('display_name', self.name)) & 0xFFFFFFFFFFFF:012x}"
 
     @staticmethod
-    def _safe_float(value: Any) -> Optional[float]:
+    def _safe_float(value: Any) -> float | None:
         try:
             if value is None:
                 return None
@@ -569,11 +589,11 @@ class NaturalPlace(Area):
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
-        **_: Dict[str, Any],
-    ) -> Optional[GeocodingResult]:
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
+        **_: dict[str, Any],
+    ) -> GeocodingResult | None:
         prep_data = self._prep()
         limit = prep_data["nominatim"]["limit"]
 
@@ -611,4 +631,3 @@ class NaturalPlace(Area):
 
         logger.warning("NaturalPlace geocoding failed for '%s'", self.name)
         return None
-

@@ -59,7 +59,9 @@ def segment_text(text: str) -> list[TextUnit]:
                     block_start + sentence_end,
                 )
             )
-    return [TextUnit(id=number, start=start, end=end) for number, (start, end) in enumerate(spans, 1)]
+    return [
+        TextUnit(id=number, start=start, end=end) for number, (start, end) in enumerate(spans, 1)
+    ]
 
 
 def _keep_quotations_whole(
@@ -109,7 +111,9 @@ def _capped_trimmed_spans(text: str, start: int, end: int) -> list[tuple[int, in
         if end - start <= MAX_UNIT_CHARS:
             spans.append((start, end))
             return spans
-        cut = _last_whitespace_before(text, start + MAX_UNIT_CHARS, minimum=start + MAX_UNIT_CHARS // 2)
+        cut = _last_whitespace_before(
+            text, start + MAX_UNIT_CHARS, minimum=start + MAX_UNIT_CHARS // 2
+        )
         spans.append((start, cut))
         start = cut
 

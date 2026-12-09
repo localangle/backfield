@@ -74,7 +74,9 @@ class LocationComponents(BaseModel):
     county: str | None = Field(default="", description="County name if applicable")
     postal_code: str | None = Field(default="", description="Postal code if applicable")
     state: StateInfo | None = Field(default=None, description="State information if applicable")
-    country: CountryInfo | None = Field(default=None, description="Country information if applicable")
+    country: CountryInfo | None = Field(
+        default=None, description="Country information if applicable"
+    )
 
 
 class LocationInfo(BaseModel):
@@ -94,7 +96,9 @@ class PlaceMention(BaseModel):
 class Place(BaseModel):
     """A place extracted from text."""
 
-    original_text: str = Field(description="The original text from which this location was extracted")
+    original_text: str = Field(
+        description="The original text from which this location was extracted"
+    )
     mentions: list[PlaceMention] = Field(
         default_factory=list,
         description="Every verbatim story mention of this same real-world place",

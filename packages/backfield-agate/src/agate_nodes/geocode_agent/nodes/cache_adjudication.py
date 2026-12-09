@@ -7,17 +7,18 @@ import json
 import logging
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
-
 from agate_utils.geocoding.geocoding_types import stylebook_match_to_geocoding_result
 from agate_utils.llm import call_llm
+from pydantic import BaseModel, Field, ValidationError
 
 from ..llm_auth import has_llm_auth
 from ..types import AgentState, normalized_geocode_hints
 
 logger = logging.getLogger(__name__)
 
-_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "choose_stylebook_cache_canonical.md"
+_PROMPT_PATH = (
+    Path(__file__).resolve().parent.parent / "prompts" / "choose_stylebook_cache_canonical.md"
+)
 
 
 class StylebookCacheAdjudicationAnswer(BaseModel):
@@ -78,7 +79,8 @@ async def adjudicate_stylebook_cache_node(state: AgentState) -> AgentState:
     if not has_llm_auth(openai_key, eval_model_config_id) or not eval_model:
         _adv_info(
             state,
-            "[CACHE ADJUDICATION SKIP] Missing LLM auth (API key or model config) or evaluation model",
+            "[CACHE ADJUDICATION SKIP] Missing LLM auth (API key or model config) "
+            "or evaluation model",
         )
         return state
 
@@ -164,7 +166,9 @@ async def adjudicate_stylebook_cache_node(state: AgentState) -> AgentState:
         )
         return state
 
-    substrate_lt = location_type.strip() if isinstance(location_type, str) and location_type.strip() else None
+    substrate_lt = (
+        location_type.strip() if isinstance(location_type, str) and location_type.strip() else None
+    )
 
     try:
         match_dict = await asyncio.to_thread(

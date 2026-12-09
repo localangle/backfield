@@ -1,6 +1,7 @@
-import hashlib, logging, math
-from typing import Dict, Optional, Tuple
-from pydantic import Field
+import hashlib
+import logging
+import math
+
 from agate_utils.geocoding.geocoding_types import (
     GeocodingResult,
     GeocodingResultData,
@@ -8,9 +9,11 @@ from agate_utils.geocoding.geocoding_types import (
     GeometryPolygon,
     bbox_west_south_east_north_to_polygon_coordinates,
 )
+from pydantic import Field
+
+from ..point.intersection import Intersection
 from .area import Area
 from .city import City
-from ..point.intersection import Intersection
 
 logger = logging.getLogger(__name__)
 
@@ -22,26 +25,26 @@ EARTH_RADIUS_DEG_LAT = 111_320  # Approximate meters per degree latitude
 class Span(Area):
     """Area model representing a roadway span between two endpoints."""
 
-    span: Dict[str, Dict[str, str]] = Field(default_factory=dict)
+    span: dict[str, dict[str, str]] = Field(default_factory=dict)
     buffer_miles: float = Field(default=0.25)
 
     def __init__(self, **data):
         super().__init__(**data)
-        self._start_model: Optional[Area] = None
-        self._end_model: Optional[Area] = None
-        self._start_point: Optional[GeometryPoint] = None
-        self._end_point: Optional[GeometryPoint] = None
-        self._geocode_hints: Optional[str] = None
+        self._start_model: Area | None = None
+        self._end_model: Area | None = None
+        self._start_point: GeometryPoint | None = None
+        self._end_point: GeometryPoint | None = None
+        self._geocode_hints: str | None = None
 
     ########## PRIVATE/HELPER METHODS ##########
 
     async def _geocode_endpoint(
         self,
-        endpoint: Dict[str, str],
-        pelias_api_key: Optional[str],
-        geocodio_api_key: Optional[str],
-        openai_api_key: Optional[str],
-    ) -> Tuple[Optional[Area], Optional[GeometryPoint]]:
+        endpoint: dict[str, str],
+        pelias_api_key: str | None,
+        geocodio_api_key: str | None,
+        openai_api_key: str | None,
+    ) -> tuple[Area | None, GeometryPoint | None]:
         endpoint_type = (endpoint.get("type") or "").lower()
         location_text = (endpoint.get("location") or "").strip()
 
@@ -64,10 +67,10 @@ class Span(Area):
     async def _geocode_city_endpoint(
         self,
         location_text: str,
-        pelias_api_key: Optional[str],
-        geocodio_api_key: Optional[str],
-        openai_api_key: Optional[str],
-    ) -> Tuple[Optional[City], Optional[GeometryPoint]]:
+        pelias_api_key: str | None,
+        geocodio_api_key: str | None,
+        openai_api_key: str | None,
+    ) -> tuple[City | None, GeometryPoint | None]:
         city_name, state_name, country = self._parse_city(location_text)
         city_model = City(name=city_name, state=state_name, county="", country=country)
         if self._geocode_hints:
@@ -92,9 +95,9 @@ class Span(Area):
     async def _geocode_intersection_endpoint(
         self,
         location_text: str,
-        geocodio_api_key: Optional[str],
-        openai_api_key: Optional[str],
-    ) -> Tuple[Optional[Intersection], Optional[GeometryPoint]]:
+        geocodio_api_key: str | None,
+        openai_api_key: str | None,
+    ) -> tuple[Intersection | None, GeometryPoint | None]:
         intersection_model = Intersection(name=location_text, country=self.country)
         intersection_model._original_text = location_text
         intersection_model._geocode_hints = self._geocode_hints
@@ -120,7 +123,7 @@ class Span(Area):
         return intersection_model, GeometryPoint(coordinates=geometry.coordinates)
 
     @staticmethod
-    def _geometry_to_point(geometry) -> Optional[GeometryPoint]:
+    def _geometry_to_point(geometry) -> GeometryPoint | None:
         if geometry.type == "Point":
             return GeometryPoint(coordinates=list(geometry.coordinates))
         if geometry.type == "Polygon":
@@ -132,7 +135,7 @@ class Span(Area):
         return None
 
     @staticmethod
-    def _parse_city(location_text: str) -> Tuple[str, str, str]:
+    def _parse_city(location_text: str) -> tuple[str, str, str]:
         parts = [part.strip() for part in location_text.split(",") if part.strip()]
         city = parts[0] if parts else location_text
         state = parts[1] if len(parts) > 1 else ""
@@ -143,7 +146,7 @@ class Span(Area):
         self,
         start_point: GeometryPoint,
         end_point: GeometryPoint,
-    ) -> Optional[GeometryPolygon]:
+    ) -> GeometryPolygon | None:
         lon1, lat1 = start_point.coordinates
         lon2, lat2 = end_point.coordinates
 
@@ -172,23 +175,24 @@ class Span(Area):
             return None
 
         return GeometryPolygon(
-            coordinates=bbox_west_south_east_north_to_polygon_coordinates([west, south, east, north]),
+            coordinates=bbox_west_south_east_north_to_polygon_coordinates(
+                [west, south, east, north]
+            ),
         )
 
     def _build_result_id(self) -> str:
         digest = hashlib.md5(self.name.encode("utf-8")).hexdigest()
         return f"span:{digest[:20]}"
 
-
     ########## PUBLIC METHODS ##########
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
-        **_: Dict,
-    ) -> Optional[GeocodingResult]:
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
+        **_: dict,
+    ) -> GeocodingResult | None:
         if not self.span or not self.span.get("start") or not self.span.get("end"):
             logger.warning("Span data missing start or end definitions")
             return None

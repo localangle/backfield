@@ -92,7 +92,9 @@ if stored then next_free = tonumber(stored) end
 local start = now
 if next_free > now then start = next_free end
 local new_next = start + interval
-redis.call('SET', KEYS[1], string.format('%.0f', new_next), 'PX', math.ceil((new_next - now) / 1000) + 1000)
+redis.call(
+  'SET', KEYS[1], string.format('%.0f', new_next), 'PX', math.ceil((new_next - now) / 1000) + 1000
+)
 return start - now
 """
 

@@ -3,20 +3,24 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
-
-from pydantic import BaseModel, Field
+from typing import Any
 
 from agate_utils.geocoding.geocoding_types import GeocodingResult
 from agate_utils.geocoding.geocodio import (
     geocode_search as geocodio_search,
+)
+from agate_utils.geocoding.geocodio import (
     is_acceptable_geocodio_accuracy,
 )
 from agate_utils.geocoding.pelias import (
     geocode_search as pelias_search,
+)
+from agate_utils.geocoding.pelias import (
     geocode_search_candidates,
-    geocode_structured as pelias_structured,
     geocode_structured_candidates,
+)
+from agate_utils.geocoding.pelias import (
+    geocode_structured as pelias_structured,
 )
 from agate_utils.llm import call_llm
 from agate_utils.search import (
@@ -25,6 +29,7 @@ from agate_utils.search import (
     brave_web_search,
     search_web_duckduckgo,
 )
+from pydantic import BaseModel, Field
 
 from ...llm_auth import has_llm_auth
 from ...poi_evidence import (
@@ -54,7 +59,7 @@ class ExtractedAddress(BaseModel):
 class Place(Address):
     """Model for place-level locations (POIs, landmarks, venues, etc.)."""
 
-    street_address: Optional[str] = Field(
+    street_address: str | None = Field(
         default=None,
         description="Extracted street line from PlaceExtract components.address",
     )
@@ -65,10 +70,10 @@ class Place(Address):
         if isinstance(raw, str):
             cleaned = raw.strip()
             object.__setattr__(self, "street_address", cleaned or None)
-        self._input_addressability: Optional[bool] = None
-        self._original_text: Optional[str] = None
-        self._geocode_hints: Optional[str] = None
-        self._failure_reason: Optional[str] = None
+        self._input_addressability: bool | None = None
+        self._original_text: str | None = None
+        self._geocode_hints: str | None = None
+        self._failure_reason: str | None = None
         self._web_search_used: bool = False
         self._web_search_fallback_used: bool = False
         self._address_search_attempts: list[dict[str, Any]] = []
@@ -89,7 +94,7 @@ class Place(Address):
 
     ########## PRIVATE/HELPER METHODS ##########
 
-    def _prep(self) -> Dict[str, Any]:
+    def _prep(self) -> dict[str, Any]:
         street = (self.street_address or "").strip()
         parts = [self.name]
         if street:
@@ -120,7 +125,8 @@ class Place(Address):
 
     def _check_if_addressable(self, openai_api_key: str) -> str:
         try:
-            prompt_path = Path(__file__).parent.parent.parent / "prompts" / "check_if_addressable.md"
+            prompts_dir = Path(__file__).parent.parent.parent / "prompts"
+            prompt_path = prompts_dir / "check_if_addressable.md"
             template = prompt_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             logger.error("Check if addressable prompt not found")
@@ -151,7 +157,9 @@ class Place(Address):
 
     def _generate_search_query(self, original_text: str, openai_api_key: str) -> str:
         try:
-            prompt_path = Path(__file__).parent.parent.parent / "prompts" / "generate_search_query.md"
+            prompt_path = (
+                Path(__file__).parent.parent.parent / "prompts" / "generate_search_query.md"
+            )
             template = prompt_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             logger.error("Generate search query prompt not found")
@@ -260,7 +268,9 @@ class Place(Address):
         openai_api_key: str,
     ) -> ExtractedAddress | None:
         try:
-            prompt_path = Path(__file__).parent.parent.parent / "prompts" / "extract_best_address.md"
+            prompt_path = (
+                Path(__file__).parent.parent.parent / "prompts" / "extract_best_address.md"
+            )
             template = prompt_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             logger.error("Extract best address prompt not found")
@@ -298,7 +308,7 @@ class Place(Address):
             logger.error("Error extracting address for %s: %s", self.name, exc)
             return None
 
-    def _update_prep_with_address(self, address_data: Dict[str, str]) -> Dict[str, Any]:
+    def _update_prep_with_address(self, address_data: dict[str, str]) -> dict[str, Any]:
         street = str(address_data.get("street") or "").strip()
         if street:
             self.street_address = street
@@ -489,7 +499,7 @@ class Place(Address):
         self._address_source = self._address_source or "pelias_venue"
         return selected
 
-    def _apply_discovered_address(self, address_data: Dict[str, str]) -> None:
+    def _apply_discovered_address(self, address_data: dict[str, str]) -> None:
         self._prep = lambda: self._update_prep_with_address(address_data)
 
     def _consider_address_search_response(
@@ -602,13 +612,13 @@ class Place(Address):
 
     async def geocode(
         self,
-        pelias_api_key: Optional[str] = None,
-        geocodio_api_key: Optional[str] = None,
-        openai_api_key: Optional[str] = None,
-        brave_search_api_key: Optional[str] = None,
+        pelias_api_key: str | None = None,
+        geocodio_api_key: str | None = None,
+        openai_api_key: str | None = None,
+        brave_search_api_key: str | None = None,
         *,
         allow_web_search: bool = True,
-    ) -> Optional[GeocodingResult]:
+    ) -> GeocodingResult | None:
         """Geocode a named place as a POI.
 
         ``type: place`` always attempts resolution: explicit street from extract
@@ -714,19 +724,13 @@ class Place(Address):
                 result = await asyncio.to_thread(
                     geocodio_search, query=full_address, api_key=geocodio_api_key
                 )
-                conf = (
-                    result.result.confidence
-                    if result and result.result is not None
-                    else None
-                )
+                conf = result.result.confidence if result and result.result is not None else None
                 if (
                     result
                     and self._is_good_point_result(result)
                     and result.result is not None
                     and _label_has_requested_number(str(result.result.processed_str or ""))
-                    and is_acceptable_geocodio_accuracy(
-                        conf if isinstance(conf, dict) else None
-                    )
+                    and is_acceptable_geocodio_accuracy(conf if isinstance(conf, dict) else None)
                 ):
                     logger.info("Geocodio success for place %s", self.name)
                     self.geocoding_result = result
@@ -736,4 +740,3 @@ class Place(Address):
 
         logger.warning("All geocoding services failed for place %s", self.name)
         return None
-

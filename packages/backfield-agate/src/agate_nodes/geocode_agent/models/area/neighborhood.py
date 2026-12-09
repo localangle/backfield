@@ -1,5 +1,6 @@
 import logging
-from typing import Dict, Any, Optional
+from typing import Any
+
 from pydantic import Field
 
 from .area import Area
@@ -18,14 +19,19 @@ class Neighborhood(Area):
     ########## PRIVATE/HELPER METHODS ##########
 
     @staticmethod
-    def _is_degenerate_bbox(coords: Optional[Any]) -> bool:
+    def _is_degenerate_bbox(coords: Any | None) -> bool:
         """True when extent is a line or point (flat bbox or flat polygon ring)."""
         if not coords:
             return True
         if isinstance(coords, list) and len(coords) == 4 and all(
             isinstance(x, (int, float)) for x in coords
         ):
-            west, south, east, north = (float(coords[0]), float(coords[1]), float(coords[2]), float(coords[3]))
+            west, south, east, north = (
+                float(coords[0]),
+                float(coords[1]),
+                float(coords[2]),
+                float(coords[3]),
+            )
             return abs(east - west) < 1e-5 or abs(north - south) < 1e-5
         if isinstance(coords, list) and coords and isinstance(coords[0], list):
             ring = coords[0]
@@ -40,9 +46,11 @@ class Neighborhood(Area):
             return (max(xs) - min(xs)) < 1e-5 or (max(ys) - min(ys)) < 1e-5
         return True
 
-    def _prep(self) -> Dict[str, Any]:
+    def _prep(self) -> dict[str, Any]:
         """Prepare neighborhood data for geocoding."""
-        boundary_country = self.country if isinstance(self.country, str) and self.country.strip() else None
+        boundary_country = (
+            self.country if isinstance(self.country, str) and self.country.strip() else None
+        )
         query = f"{self.name}, {self.city}, {self.state}, {self.country}"
         return {
             "pelias_structured": {

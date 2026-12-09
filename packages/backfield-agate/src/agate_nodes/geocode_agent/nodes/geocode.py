@@ -233,19 +233,24 @@ def _create_model(location_type: str, location_text: str, components: dict, stat
             extra_context_parts.append(f"Geocode hints: {hints_line}")
         extra_context_parts.append(
             "This is a formal political district (ward, legislative district, or precinct). "
-            "Prefer a bbox covering the district if identifiable; otherwise estimate conservatively "
-            "within the stated city/state and do not swap the city for a same-named place elsewhere."
+            "Prefer a bbox covering the district if identifiable; "
+            "otherwise estimate conservatively "
+            "within the stated city/state and do not swap the city "
+            "for a same-named place elsewhere."
         )
         extra_context_parts.append(
             f"District components: kind={kind!r}, number={num!r}, ordinal={ord_!r}, scope={scope!r}"
         )
         extra_context_parts.append(
-            f"Jurisdiction hints: city={city_name!r}, state_name={state_name!r}, state_abbr={state_abbr!r}"
+            f"Jurisdiction hints: city={city_name!r}, state_name={state_name!r}, "
+            f"state_abbr={state_abbr!r}"
         )
         label_bits = [f"{kind} {num}".strip(), city_name, state_abbr or state_name or ""]
         name = location_text.strip() or ", ".join(b for b in label_bits if b)
         additional_context = "\n".join(extra_context_parts) if extra_context_parts else None
-        return Region(name=name or location_text, country=country_code, additional_context=additional_context)
+        return Region(
+            name=name or location_text, country=country_code, additional_context=additional_context
+        )
 
     if location_type.startswith("region"):
         extra_context_parts = []
@@ -259,7 +264,9 @@ def _create_model(location_type: str, location_text: str, components: dict, stat
         if hints_line:
             extra_context_parts.append(f"Geocode hints: {hints_line}")
         additional_context = "\n".join(extra_context_parts) if extra_context_parts else None
-        return Region(name=location_text, country=country_code, additional_context=additional_context)
+        return Region(
+            name=location_text, country=country_code, additional_context=additional_context
+        )
 
     if location_type == "natural":
         city_name = components.get("city", "")
@@ -310,7 +317,9 @@ def _create_model(location_type: str, location_text: str, components: dict, stat
 
     return None
 
+
 ########## GEOCODE NODES ##########
+
 
 async def resolve_cache_or_miss(state: AgentState) -> AgentState:
     """Populate ``geocoding_result`` from Stylebook / DB cache when configured; else leave unset."""
@@ -319,9 +328,7 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
     components = state.get("location_components", {})
 
     _adv_info(state, "Geocoding %s: %s", location_type, location_text)
-    component_address = (
-        str(components.get("address") or "") if isinstance(components, dict) else ""
-    )
+    component_address = str(components.get("address") or "") if isinstance(components, dict) else ""
     if location_type == "address" and (
         is_mail_only_address(location_text) or is_mail_only_address(component_address)
     ):
@@ -361,14 +368,19 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
                 src = (match_dict.get("confidence") or {}).get("source")
                 try:
                     if src == "canonical_db":
-                        geocoding_result = stylebook_match_to_geocoding_result(match_dict, location_text)
+                        geocoding_result = stylebook_match_to_geocoding_result(
+                            match_dict, location_text
+                        )
                     elif src == "location_cache":
-                        geocoding_result = cache_match_to_geocoding_result(match_dict, location_text)
+                        geocoding_result = cache_match_to_geocoding_result(
+                            match_dict, location_text
+                        )
                     else:
                         geocoding_result = None
                     if geocoding_result and not geocoding_result.result.geometry:
                         logger.warning(
-                            "DB cache match for '%s' has no geometry, falling back to external geocoding",
+                            "DB cache match for '%s' has no geometry, "
+                            "falling back to external geocoding",
                             location_text,
                         )
                         geocoding_result = None
@@ -414,14 +426,19 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
                 src = (match_dict.get("confidence") or {}).get("source")
                 try:
                     if src == "canonical_db":
-                        geocoding_result = stylebook_match_to_geocoding_result(match_dict, location_text)
+                        geocoding_result = stylebook_match_to_geocoding_result(
+                            match_dict, location_text
+                        )
                     elif src == "location_cache":
-                        geocoding_result = cache_match_to_geocoding_result(match_dict, location_text)
+                        geocoding_result = cache_match_to_geocoding_result(
+                            match_dict, location_text
+                        )
                     else:
                         geocoding_result = None
                     if geocoding_result and not geocoding_result.result.geometry:
                         logger.warning(
-                            "DB cache match for '%s' has no geometry, falling back to external geocoding",
+                            "DB cache match for '%s' has no geometry, "
+                            "falling back to external geocoding",
                             location_text,
                         )
                         geocoding_result = None
@@ -477,7 +494,9 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
                 service_token=service_api_token,
             )
             if canonical_match:
-                geocoding_result = stylebook_match_to_geocoding_result(canonical_match, location_text)
+                geocoding_result = stylebook_match_to_geocoding_result(
+                    canonical_match, location_text
+                )
                 _adv_info(
                     state,
                     "[CACHE HIT] Found canonical match for '%s': %s",
@@ -490,7 +509,9 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
             logger.warning("Error during canonical match for '%s': %s", location_text, e)
 
         if not geocoding_result:
-            _adv_info(state, "Checking LocationCache for '%s' before external geocoding", location_text)
+            _adv_info(
+                state, "Checking LocationCache for '%s' before external geocoding", location_text
+            )
             try:
                 cache_match = await asyncio.to_thread(
                     get_location_cache,
@@ -502,10 +523,13 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
                 )
                 if cache_match:
                     try:
-                        geocoding_result = cache_match_to_geocoding_result(cache_match, location_text)
+                        geocoding_result = cache_match_to_geocoding_result(
+                            cache_match, location_text
+                        )
                         if not geocoding_result.result.geometry:
                             logger.warning(
-                                "Cache match for '%s' has no geometry, falling back to external geocoding",
+                                "Cache match for '%s' has no geometry, "
+                                "falling back to external geocoding",
                                 location_text,
                             )
                             geocoding_result = None
@@ -517,7 +541,9 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
                                 cache_match.get("id", "unknown"),
                             )
                     except Exception as e:
-                        logger.warning("Error converting cache match for '%s': %s", location_text, e)
+                        logger.warning(
+                            "Error converting cache match for '%s': %s", location_text, e
+                        )
                         geocoding_result = None
                 else:
                     _adv_info(
@@ -611,7 +637,11 @@ async def resolve_cache_or_miss(state: AgentState) -> AgentState:
         and not isinstance(geocode_cache_bundle, dict)
         and not project_slug
     ):
-        _adv_info(state, "[CACHE SKIP] No DB cache bundle/resolve and no project slug for '%s'", location_text)
+        _adv_info(
+            state,
+            "[CACHE SKIP] No DB cache bundle/resolve and no project slug for '%s'",
+            location_text,
+        )
     else:
         _adv_info(
             state,

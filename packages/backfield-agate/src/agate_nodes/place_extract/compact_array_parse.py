@@ -62,7 +62,9 @@ def parse_compact_location_rows(
             parsed.append(entry)
             continue
         if not isinstance(row, list):
-            raise ValueError(f"Each location row must be an array or object, got {type(row).__name__}")
+            raise ValueError(
+                f"Each location row must be an array or object, got {type(row).__name__}"
+            )
         parsed.append(row_to_entry(row, expand_codes=expand_codes))
     return parsed
 

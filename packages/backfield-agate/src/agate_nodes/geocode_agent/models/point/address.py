@@ -8,6 +8,8 @@ from typing import Any
 from agate_utils.geocoding.geocoding_types import GeocodingResult
 from agate_utils.geocoding.geocodio import (
     geocode_search as geocodio_search,
+)
+from agate_utils.geocoding.geocodio import (
     is_acceptable_geocodio_accuracy,
 )
 from agate_utils.geocoding.pelias import (
