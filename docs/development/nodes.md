@@ -200,8 +200,9 @@ Component building reads everyday country names (`Vatican City`, `Gaza`, `Burma`
 the article pairs with that city, the state at the start of a political district name, or the
 article's anchor state for rows with no city. A city the article never pairs with a state gets no
 guessed state, so `Jerusalem` is never filed under the newsroom's state.
-When extract co-mentions a named venue with its street (comma or parenthetical),
-PlaceExtract emits one `place` row and attaches the street on
+When extract co-mentions a named venue with its street (comma or parenthetical), or
+a listing item gives a venue name immediately followed by its address (never paired
+across items), PlaceExtract emits one `place` row and attaches the street on
 `components.address`; compact expansion peels house-number parentheticals out of
 the place name. Independently extracted address and place rows still remain
 separate in GeocodeAgent reconciliation even when they share coordinates.

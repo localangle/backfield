@@ -93,12 +93,15 @@ Classify each included location with one type:
   | 500 block of Portland Ave. | `500 Portland Ave., Minneapolis, MN` |
 
   Wrong: `6500 block of South Hermitage Avenue, Chicago, IL`. Right: `6500 S Hermitage Ave, Chicago, IL`.
-- **Place + street co-mention (critical)** — When a named venue appears with its street beside it (comma or parentheses), emit **one `place` row only**. Do **not** also emit that street as a separate `address` row. Format `location` as venue name first, then the street as a comma segment, then city/state when inferable. Parenthetical story wording may normalize to the same comma-segment form. Put the street line in **`components.address`** (full mode); in compact mode, keep the street inside `location` so expansion can peel it.
+- **Place + street co-mention (critical)** — When a named venue appears with its street beside it (comma or parentheses), or a listing, directory, or roundup item gives a venue name immediately followed by its street address, emit **one `place` row only**. Do **not** also emit that street as a separate `address` row. Format `location` as venue name first, then the street as a comma segment, then city/state when inferable. Parenthetical story wording may normalize to the same comma-segment form. Put the street line in **`components.address`** (full mode); in compact mode, keep the street inside `location` so expansion can peel it.
 
   | Story wording | Output `location` (type `place`) |
   |---------------|----------------------------------|
   | Garfield Community Service Center, 10 S. Kedzie Ave. | `Garfield Community Service Center, 10 S. Kedzie Ave., Chicago, IL` |
   | North Shore Center for the Performing Arts (9501 Skokie Blvd.) | `North Shore Center for the Performing Arts, 9501 Skokie Blvd., Skokie, IL` |
+  | Listing item: Cafe Marie-Jeanne 1001 N. California Ave. | `Cafe Marie-Jeanne, 1001 N. California Ave., Chicago, IL` |
+
+  Pair a listing address only with the venue name directly before it in the same item. Never pair across items, and never pair when the address comes before the name.
 
   Wrong: two rows (`place` + `address`) for the same co-mention, or `address`-only that drops the venue name.
 - **Neighborhoods and regions**: include city and state in `location` when inferable (`Longfellow, Minneapolis, MN`; `South Minneapolis, Minneapolis, MN`). For every **`region_city`** or **`region_state`**, also emit the parent **`city`** or **`state`** as a **separate row**.
