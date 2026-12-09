@@ -14,6 +14,7 @@ from agate_runtime.upstream_input import flatten_upstream_inputs
 from agate_utils.llm import call_llm
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
 from agate_utils.text_units import TextUnit, UnitWindow, render_numbered_units, segment_text
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.extraction.chunked_entity_extract import (
@@ -58,7 +59,7 @@ class PersonExtractInput(BaseModel):
 
 
 class PersonExtractParams(BaseModel):
-    model: str = Field(default="gpt-4o-mini")
+    model: str = Field(default=DEFAULT_LLM_MODEL)
     aiModelConfigId: str | None = Field(default=None)
     prompt_file: str = Field(default="prompts/extract.md")
     prompt: str = Field(default="")
@@ -67,7 +68,7 @@ class PersonExtractParams(BaseModel):
     @model_validator(mode="after")
     def _coerce_empty_model_string(self) -> PersonExtractParams:
         if not (self.model or "").strip():
-            return self.model_copy(update={"model": "gpt-4o-mini"})
+            return self.model_copy(update={"model": DEFAULT_LLM_MODEL})
         return self
 
 

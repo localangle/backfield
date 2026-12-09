@@ -12,6 +12,7 @@ from agate_runtime.context import AgateEnvContext
 from agate_utils.llm import call_llm
 from agate_utils.prompt_placeholders import substitute_prompt_placeholders
 from agate_utils.text_chunking import DocumentChunk, envelope_from_payload
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.custom_extract.composer import (
@@ -47,7 +48,7 @@ class CustomExtractInput(BaseModel):
 
 
 class CustomExtractParams(BaseModel):
-    model: str = Field(default="gpt-4o-mini")
+    model: str = Field(default=DEFAULT_LLM_MODEL)
     aiModelConfigId: str | None = Field(default=None)
     record_type: str = Field(default="")
     label: str = Field(default="")
@@ -58,7 +59,7 @@ class CustomExtractParams(BaseModel):
     @model_validator(mode="after")
     def _coerce_empty_model_string(self) -> CustomExtractParams:
         if not (self.model or "").strip():
-            return self.model_copy(update={"model": "gpt-4o-mini"})
+            return self.model_copy(update={"model": DEFAULT_LLM_MODEL})
         return self
 
     def record_schema(self) -> CustomRecordSchema:

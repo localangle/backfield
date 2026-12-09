@@ -5,6 +5,7 @@ import os
 import time
 
 import anthropic
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from backfield_ai.json_clean import clean_json_response_text
 from openai import OpenAI
 
@@ -106,8 +107,8 @@ def call_llm(
 
     Args:
         prompt: The prompt to send to the LLM
-        model: The model name (e.g., 'gpt-4o-mini', 'claude-sonnet-4-5-20250929').
-               Defaults to os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+        model: The model name (e.g., 'gpt-6-luna', 'claude-sonnet-4-5-20250929').
+               Defaults to os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
         system_message: Optional system message. If not provided and force_json is True,
                        uses a default JSON system message.
         force_json: Whether to force JSON output (default: True)
@@ -169,7 +170,7 @@ def call_llm(
 
     # Get model from environment if not specified
     if not model:
-        model = os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+        model = os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
 
     system_message = merge_system_messages(
         system_message,
@@ -449,7 +450,7 @@ def call_llm_with_image(
             - Base64: from data URI prefix
             - Bytes: default to "image/jpeg"
         model: The OpenAI model name (e.g., 'gpt-4.1-mini', 'gpt-4.1').
-               Defaults to os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+               Defaults to os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
         system_message: Optional system message. If not provided and force_json is True,
                        uses a default JSON system message.
         force_json: Whether to force JSON output (default: True)
@@ -470,7 +471,7 @@ def call_llm_with_image(
 
     # Get model from environment if not specified
     if not model:
-        model = os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+        model = os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
 
     # Check if model is an OpenAI model
     if not model.startswith("gpt"):

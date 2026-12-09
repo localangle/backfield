@@ -19,6 +19,7 @@ from backfield_ai.constants import (
     AI_DEFAULT_ROLE_SEMANTIC_HYDE,
     AI_MODEL_KIND_EMBEDDING,
     AI_MODEL_KIND_GENERATIVE,
+    DEFAULT_LLM_MODEL,
 )
 from backfield_ai.embeddings import EmbeddingConfigurationError
 from backfield_ai.litellm_model import effective_litellm_model_row
@@ -145,7 +146,7 @@ def resolve_place_extract_litellm_model(
     params: Any,
 ) -> str:
     """LiteLLM model id for PlaceExtract (catalog pin or legacy ``model`` string)."""
-    fallback = str(getattr(params, "model", "") or "gpt-4o-mini")
+    fallback = str(getattr(params, "model", "") or DEFAULT_LLM_MODEL)
     config_id = getattr(params, "aiModelConfigId", None)
     if not config_id:
         return fallback

@@ -7,6 +7,7 @@ import os
 import time
 from typing import Any
 
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from backfield_ai.prompt_budget import assert_prompt_fits
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ def effective_llm_timeout(*, start_time: float, llm_timeout: int) -> float:
 def resolve_extract_litellm_model(params: Any, *, log_label: str) -> str:
     from agate_runtime.run_execution import current_project_id
 
-    model = str(getattr(params, "model", "") or "gpt-4o-mini")
+    model = str(getattr(params, "model", "") or DEFAULT_LLM_MODEL)
     project_id = current_project_id()
     if project_id is None:
         return model

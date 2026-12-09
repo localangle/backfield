@@ -8,7 +8,11 @@ from decimal import Decimal
 
 from backfield_ai.catalog_runtime import resolve_llm_auth_for_model_config
 from backfield_ai.completion import LiteLLMCompletionRejectedError, completion_text_sync
-from backfield_ai.constants import COST_ESTIMATE_SOURCE_NO_RESPONSE, DEFAULT_AI_CURRENCY
+from backfield_ai.constants import (
+    COST_ESTIMATE_SOURCE_NO_RESPONSE,
+    DEFAULT_AI_CURRENCY,
+    DEFAULT_LLM_MODEL,
+)
 from backfield_ai.json_clean import clean_json_response_text
 from backfield_ai.tracking_context import current_llm_tracking_context, persist_llm_attempt
 
@@ -79,7 +83,7 @@ def call_llm_tracked_sync(
 
     mc_norm = (model_config_id or "").strip() or None
 
-    raw_model = model or os.getenv("DEFAULT_MODEL", "gpt-4o-mini")
+    raw_model = model or os.getenv("DEFAULT_MODEL", DEFAULT_LLM_MODEL)
     lm_model = _legacy_to_litellm_model(raw_model.strip())
 
     track_ctx = current_llm_tracking_context()

@@ -15,6 +15,7 @@ from agate_utils.text_chunking import (
     ARTICLE_METADATA_PROMPT_TOKENS,
     TRANSIENT_CHUNK_ENVELOPE_KEY,
 )
+from backfield_ai.constants import DEFAULT_LLM_MODEL
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agate_nodes.article_metadata.category_labels import (
@@ -71,7 +72,7 @@ class ArticleMetadataInput(BaseModel):
 
 
 class ArticleMetadataParams(BaseModel):
-    model: str = Field(default="gpt-4o-mini")
+    model: str = Field(default=DEFAULT_LLM_MODEL)
     aiModelConfigId: str | None = Field(default=None)
     prompt_preset: str = Field(default="subject")
     meta_type: str = Field(default="")
@@ -81,7 +82,7 @@ class ArticleMetadataParams(BaseModel):
     @model_validator(mode="after")
     def _coerce_empty_model_string(self) -> ArticleMetadataParams:
         if not (self.model or "").strip():
-            return self.model_copy(update={"model": "gpt-4o-mini"})
+            return self.model_copy(update={"model": DEFAULT_LLM_MODEL})
         return self
 
 
