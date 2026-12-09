@@ -12,7 +12,6 @@ from backfield_db import (
     SubstrateArticle,
     SubstrateLocation,
     SubstrateLocationMention,
-    SubstrateLocationMentionOccurrence,
 )
 from backfield_entities.activity import (
     EVENT_CANONICAL_CREATED,
@@ -43,6 +42,7 @@ from stylebook_api.helpers.canonical_evidence_counts import (
 from stylebook_api.helpers.canonical_evidence_counts import (
     mention_counts_by_location_canonical as _mention_counts_by_canonical,
 )
+from stylebook_api.helpers.location_mention_text import first_occurrence_mention_text_by_mention_id
 from stylebook_api.mention_serialization import article_fields_for_linked_mention
 from stylebook_api.stylebook_permissions import require_stylebook_edit_access
 from stylebook_api.stylebook_scope import (
@@ -258,35 +258,6 @@ class LocationMentionsResponse(BaseModel):
     total: int
     limit: int
     offset: int
-
-
-def _first_occurrence_mention_text_by_mention_id(
-    session: Session, mention_ids: list[int]
-) -> dict[int, str]:
-    """First non-suppressed occurrence text per location mention (matches ``locations`` router)."""
-    if not mention_ids:
-        return {}
-    rows = session.exec(
-        select(SubstrateLocationMentionOccurrence)
-        .where(
-            col(SubstrateLocationMentionOccurrence.location_mention_id).in_(mention_ids),
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
-        )
-        .order_by(
-            col(SubstrateLocationMentionOccurrence.location_mention_id),
-            col(SubstrateLocationMentionOccurrence.occurrence_order).asc().nulls_last(),
-            col(SubstrateLocationMentionOccurrence.id),
-        )
-    ).all()
-    out: dict[int, str] = {}
-    for occ in rows:
-        mid = int(occ.location_mention_id)
-        if mid in out:
-            continue
-        txt = (occ.mention_text or "").strip()
-        if txt:
-            out[mid] = txt
-    return out
 
 
 @router.get(
@@ -922,7 +893,7 @@ def list_canonical_location_mentions(
         ).all()
     )
     mention_ids = [int(m.id) for m, _, _ in triples if m.id is not None]  # type: ignore[union-attr]
-    texts = _first_occurrence_mention_text_by_mention_id(session, mention_ids)
+    texts = first_occurrence_mention_text_by_mention_id(session, mention_ids)
 
     mentions_out: list[LinkedMention] = []
     for mention, article, loc in triples:

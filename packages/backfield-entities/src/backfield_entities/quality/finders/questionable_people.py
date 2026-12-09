@@ -221,7 +221,7 @@ def _organization_type_by_label(
     return out
 
 
-def _mention_counts_for_person_canonicals(
+def mention_counts_for_person_canonicals(
     session: Session,
     *,
     project_ids: list[int],
@@ -246,7 +246,7 @@ def _mention_counts_for_person_canonicals(
     return {str(cid): int(cnt) for cid, cnt in rows if cid is not None}
 
 
-def _linked_counts_for_person_canonicals(
+def linked_substrate_counts_for_person_canonicals(
     session: Session,
     *,
     project_ids: list[int],
@@ -402,12 +402,12 @@ def build_questionable_person_check_items(
         return []
 
     canonical_ids = [str(row.id) for row, _scored in prefiltered if row.id is not None]
-    mention_counts = _mention_counts_for_person_canonicals(
+    mention_counts = mention_counts_for_person_canonicals(
         session,
         project_ids=project_ids,
         canonical_ids=canonical_ids,
     )
-    linked_counts = _linked_counts_for_person_canonicals(
+    linked_counts = linked_substrate_counts_for_person_canonicals(
         session,
         project_ids=project_ids,
         canonical_ids=canonical_ids,

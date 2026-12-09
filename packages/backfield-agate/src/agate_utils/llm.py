@@ -4,6 +4,7 @@ import anthropic
 import time
 import os
 import base64
+from backfield_ai.json_clean import clean_json_response_text
 from openai import OpenAI
 from typing import Optional, Union
 
@@ -75,29 +76,6 @@ def _get_openai_client(api_key: Optional[str] = None, timeout: float = 300.0) ->
         raise ValueError("OPENAI_API_KEY must be provided (configure in project settings)")
     
     return OpenAI(api_key=api_key, timeout=timeout)
-
-
-def _clean_json_response(response_text: str) -> str:
-    """
-    Clean up markdown code blocks from LLM responses.
-    
-    Args:
-        response_text: Raw response text from LLM
-        
-    Returns:
-        Cleaned response text without markdown formatting
-    """
-    cleaned = response_text.strip()
-    
-    # Remove markdown code blocks if present
-    if cleaned.startswith("```json"):
-        cleaned = cleaned[7:]  # Remove ```json
-    if cleaned.startswith("```"):
-        cleaned = cleaned[3:]  # Remove ```
-    if cleaned.endswith("```"):
-        cleaned = cleaned[:-3]  # Remove trailing ```
-    
-    return cleaned.strip()
 
 
 def call_llm(
@@ -229,7 +207,7 @@ def call_llm(
                     reasoning_effort=reasoning_effort,
                 )
                 response_text = result.text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2**attempt
@@ -260,7 +238,7 @@ def call_llm(
                     ]
                 )
                 response_text = response.content[0].text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s
@@ -297,7 +275,7 @@ def call_llm(
                     force_json_response=bool(force_json),
                 )
                 response_text = result.text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2**attempt
@@ -334,7 +312,7 @@ def call_llm(
                     force_json_response=bool(force_json),
                 )
                 response_text = result.text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2**attempt
@@ -377,7 +355,7 @@ def call_llm(
                     force_json_response=bool(force_json),
                 )
                 response_text = result.text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2**attempt
@@ -419,7 +397,7 @@ def call_llm(
                     reasoning_effort=reasoning_effort,
                 )
                 response_text = result.text.strip()
-                return _clean_json_response(response_text) if force_json else response_text
+                return clean_json_response_text(response_text) if force_json else response_text
             except Exception as e:
                 if attempt < max_retries - 1:
                     wait_time = 2**attempt
@@ -563,7 +541,7 @@ def call_llm_with_image(
                 }],
             )
             response_text = response.output_text.strip()
-            return _clean_json_response(response_text) if force_json else response_text
+            return clean_json_response_text(response_text) if force_json else response_text
         except Exception as e:
             if attempt < max_retries - 1:
                 wait_time = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s

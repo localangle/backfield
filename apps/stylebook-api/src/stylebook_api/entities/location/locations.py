@@ -38,6 +38,7 @@ from sqlmodel import Session, col, func, select
 from stylebook_api.catalog_scope import StylebookSlugQuery
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.helpers.candidate_scope import require_candidate_project_in_stylebook
+from stylebook_api.helpers.location_mention_text import first_occurrence_mention_text_by_mention_id
 from stylebook_api.helpers.project_scope import project_by_slug, require_stylebook_id
 from stylebook_api.mention_occurrences import replace_mention_occurrences_for_article
 from stylebook_api.mention_serialization import article_fields_for_linked_mention
@@ -191,35 +192,6 @@ class PatchGeometryBody(BaseModel):
     """Set GeoJSON geometry, or null to clear the saved place pin/footprint."""
 
     geometry_json: dict[str, Any] | None  # required field; use explicit JSON null to clear
-
-
-def _first_occurrence_mention_text_by_mention_id(
-    session: Session, mention_ids: list[int]
-) -> dict[int, str]:
-    """First non-suppressed occurrence text per location mention (stable quote for UI)."""
-    if not mention_ids:
-        return {}
-    rows = session.exec(
-        select(SubstrateLocationMentionOccurrence)
-        .where(
-            col(SubstrateLocationMentionOccurrence.location_mention_id).in_(mention_ids),
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
-        )
-        .order_by(
-            col(SubstrateLocationMentionOccurrence.location_mention_id),
-            col(SubstrateLocationMentionOccurrence.occurrence_order).asc().nulls_last(),
-            col(SubstrateLocationMentionOccurrence.id),
-        )
-    ).all()
-    out: dict[int, str] = {}
-    for occ in rows:
-        mid = int(occ.location_mention_id)
-        if mid in out:
-            continue
-        txt = (occ.mention_text or "").strip()
-        if txt:
-            out[mid] = txt
-    return out
 
 
 def _mention_counts(session: Session, location_ids: list[int]) -> dict[int, int]:
@@ -814,7 +786,7 @@ def list_location_mentions(
     )
     pairs = list(session.exec(list_stmt).all())
     mention_ids = [int(m.id) for m, _ in pairs if m.id is not None]  # type: ignore[union-attr]
-    texts = _first_occurrence_mention_text_by_mention_id(session, mention_ids)
+    texts = first_occurrence_mention_text_by_mention_id(session, mention_ids)
 
     mentions_out: list[LinkedMention] = []
     for mention, article in pairs:
@@ -954,62 +926,3 @@ def replace_location_mention_occurrences(
             )
         )
     return ReplaceMentionOccurrencesResponse(occurrences=out)
-
-
-def _not_implemented() -> None:
-    raise HTTPException(
-        status_code=501,
-        detail="This Stylebook action is not implemented on Backfield substrate yet.",
-    )
-
-
-@router.post("/locations/{location_id}/merge")
-def merge_locations_stub(
-    location_id: int,
-    project_slug: str = Query(...),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> None:
-    proj = _project_by_slug(session, project_slug)
-    require_project_access(session, auth, int(proj.id))
-    _ = location_id
-    _not_implemented()
-
-
-@router.post("/locations/{location_id}/link")
-def link_location_stub(
-    location_id: int,
-    project_slug: str = Query(...),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> None:
-    proj = _project_by_slug(session, project_slug)
-    require_project_access(session, auth, int(proj.id))
-    _ = location_id
-    _not_implemented()
-
-
-@router.post("/locations/{location_id}/unlink")
-def unlink_location_stub(
-    location_id: int,
-    project_slug: str = Query(...),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> None:
-    proj = _project_by_slug(session, project_slug)
-    require_project_access(session, auth, int(proj.id))
-    _ = location_id
-    _not_implemented()
-
-
-@router.post("/locations/{location_id}/bulk-unlink")
-def bulk_unlink_stub(
-    location_id: int,
-    project_slug: str = Query(...),
-    session: Session = Depends(get_session),
-    auth: dict[str, Any] = Depends(get_auth),
-) -> None:
-    proj = _project_by_slug(session, project_slug)
-    require_project_access(session, auth, int(proj.id))
-    _ = location_id
-    _not_implemented()

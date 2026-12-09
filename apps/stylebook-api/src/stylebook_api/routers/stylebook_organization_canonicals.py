@@ -37,6 +37,10 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
 from stylebook_api.deps import get_auth, get_session
+from stylebook_api.helpers.canonical_evidence_counts import (
+    linked_substrate_counts_by_organization_canonical,
+    mention_counts_by_organization_canonical,
+)
 from stylebook_api.mention_serialization import article_fields_for_linked_mention
 from stylebook_api.stylebook_permissions import require_stylebook_edit_access
 from stylebook_api.stylebook_scope import (
@@ -115,58 +119,6 @@ class CreateCanonicalOrganizationBody(BaseModel):
 class PatchCanonicalOrganizationBody(BaseModel):
     label: str | None = None
     organization_type: str | None = None
-
-
-def _mention_counts_by_canonical(
-    session: Session, *, project_ids: list[int], canonical_ids: list[str]
-) -> dict[str, int]:
-    if not canonical_ids or not project_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstrateOrganization.stylebook_organization_canonical_id,
-            func.count(col(SubstrateOrganizationMention.id)),
-        )
-        .select_from(SubstrateOrganizationMention)
-        .join(
-            SubstrateOrganization,
-            SubstrateOrganization.id == SubstrateOrganizationMention.organization_id,
-        )
-        .where(
-            col(SubstrateOrganization.project_id).in_(project_ids),
-            col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
-        )
-        .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
-    ).all()
-    out: dict[str, int] = {}
-    for cid, cnt in rows:
-        if cid is not None:
-            out[str(cid)] = int(cnt)
-    return out
-
-
-def _linked_substrate_counts(
-    session: Session, *, project_ids: list[int], canonical_ids: list[str]
-) -> dict[str, int]:
-    if not canonical_ids or not project_ids:
-        return {}
-    rows = session.exec(
-        select(
-            SubstrateOrganization.stylebook_organization_canonical_id,
-            func.count(col(SubstrateOrganization.id)),
-        )
-        .where(
-            col(SubstrateOrganization.project_id).in_(project_ids),
-            col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-        )
-        .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
-    ).all()
-    out: dict[str, int] = {}
-    for cid, cnt in rows:
-        if cid is not None:
-            out[str(cid)] = int(cnt)
-    return out
 
 
 def _canonical_filters(
@@ -419,8 +371,12 @@ def list_canonical_organizations(
         ).all()
     )
     cids = [str(r.id) for r in rows if r.id is not None]
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=cids)
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=cids)
+    mc = mention_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=cids
+    )
+    lc = linked_substrate_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=cids
+    )
     out = [
         CanonicalOrganizationResponse.from_canonical(
             r,
@@ -486,8 +442,12 @@ def get_canonical_organization(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
+    lc = linked_substrate_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalOrganizationResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
@@ -543,8 +503,12 @@ def create_canonical_organization(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
+    lc = linked_substrate_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalOrganizationResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
@@ -618,8 +582,12 @@ def patch_canonical_organization(
         organization_id=int(sb.organization_id),
     )
     cid = str(canon.id)
-    mc = _mention_counts_by_canonical(session, project_ids=project_ids, canonical_ids=[cid])
-    lc = _linked_substrate_counts(session, project_ids=project_ids, canonical_ids=[cid])
+    mc = mention_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
+    lc = linked_substrate_counts_by_organization_canonical(
+        session, project_ids=project_ids, canonical_ids=[cid]
+    )
     return CanonicalOrganizationResponse.from_canonical(
         canon,
         linked_substrate_count=lc.get(cid, 0),
