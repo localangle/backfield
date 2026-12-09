@@ -169,6 +169,9 @@ Each Celery child owns a pool, so worker concurrency multiplies database capacit
   120 / 30.
 - `CANONICAL_ADJUDICATION_MAX_CONCURRENT`: parallel LLM calls per Backfield Output domain pass;
   default **12**.
+- `STYLEBOOK_REVIEW_MAX_CONCURRENT`: parallel LLM calls within one Stylebook review run; default
+  the smaller of `CANONICAL_ADJUDICATION_MAX_CONCURRENT` and **3**, so review progress writes stay
+  within the worker's small database pool.
 - `DBOUTPUT_MAX_CONCURRENT_PERSISTS`: Redis-backed cap on concurrent transactional persistence;
   default **12** (`0` disables). Embedding / connection inference run after the slot is released.
 - `DBOUTPUT_PERSIST_LOCK_TTL_S`: persistence-gate lock lifetime; default 1800.
