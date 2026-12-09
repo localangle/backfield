@@ -2,18 +2,14 @@
 
 import os
 
-_DEFAULT_JSON_SYSTEM_MESSAGE = (
-    "You are a helpful assistant that returns only structured JSON output."
-)
-_DEFAULT_PLAIN_SYSTEM_MESSAGE = (
-    "You are a helpful assistant that returns direct, concise responses "
-    "without markdown formatting or explanations."
-)
+from backfield_ai.system_messages import default_system_message, merge_system_messages
 
-
-def default_system_message(*, force_json: bool) -> str:
-    """Baseline system role when a call site does not supply ``system_message``."""
-    return _DEFAULT_JSON_SYSTEM_MESSAGE if force_json else _DEFAULT_PLAIN_SYSTEM_MESSAGE
+__all__ = [
+    "call_llm",
+    "default_system_message",
+    "merge_system_messages",
+    "resolve_project_system_prompt",
+]
 
 
 def resolve_project_system_prompt(explicit: str | None = None) -> str | None:
@@ -24,22 +20,6 @@ def resolve_project_system_prompt(explicit: str | None = None) -> str | None:
     from agate_runtime.run_execution import current_project_system_prompt
 
     return current_project_system_prompt()
-
-
-def merge_system_messages(
-    system_message: str | None,
-    project_system_prompt: str | None,
-    *,
-    force_json: bool,
-) -> str:
-    """Append the project system prompt after the node- or task-specific system message."""
-    base = str(system_message or "").strip()
-    if not base:
-        base = default_system_message(force_json=force_json)
-    overlay = str(project_system_prompt or "").strip()
-    if not overlay:
-        return base
-    return f"{base}\n\n{overlay}"
 
 
 def call_llm(
@@ -120,7 +100,7 @@ def call_llm(
         openrouter_api_key=openrouter_api_key,
         azure_api_key=azure_api_key,
         azure_api_base=azure_api_base,
-        project_system_prompt=project_system_prompt,
+        project_system_prompt=resolve_project_system_prompt(project_system_prompt),
         timeout=timeout,
         model_config_id=model_config_id,
         allow_max_tokens_bump=allow_max_tokens_bump,

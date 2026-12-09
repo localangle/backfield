@@ -14,6 +14,7 @@ from backfield_ai.constants import (
     DEFAULT_LLM_MODEL,
 )
 from backfield_ai.json_clean import clean_json_response_text
+from backfield_ai.system_messages import merge_system_messages
 from backfield_ai.tracking_context import current_llm_tracking_context, persist_llm_attempt
 
 logger = logging.getLogger(__name__)
@@ -102,12 +103,8 @@ def call_llm_tracked_sync(
                 fallback_litellm_model=lm_model,
             )
 
-    from agate_utils.llm import merge_system_messages, resolve_project_system_prompt
-
     system_message = merge_system_messages(
-        system_message,
-        resolve_project_system_prompt(project_system_prompt),
-        force_json=force_json,
+        system_message, project_system_prompt, force_json=force_json
     )
 
     messages: list[dict[str, str]] = [
