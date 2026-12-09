@@ -9,8 +9,8 @@ This is a **preview**. It is tagged `cleanup-preview`, so it is left out of `/pu
 and [`public.openapi.json`](public.openapi.json). The API Playground lists the read operations under
 **Cleanup (preview)**, with a Stylebook dropdown next to the project; opening runs, closing runs,
 starting reviews, writing recommendations, and apply routes are not offered there. The contract can change between
-versions: check `contract_version` in `capabilities` (currently `preview-2`). The design is in the Stylebook cleanup API plan
-under `docs/plan/`; this page describes what is built.
+versions: check `contract_version` in `capabilities` (currently `preview-2`). This page is the source of truth for what is
+built.
 
 You can apply merges, edits, aliases, dismissals, retirements, deletions, and candidate decisions
 so far. `capabilities.operations` lists what
@@ -205,9 +205,9 @@ not linked to a record yet; candidates in any project of this Stylebook can be d
 
 **The ledger.** Every applied item writes one action in the same transaction as the change. If the
 action cannot be written, the change is undone and the item reports `ledger_failed`. An action holds
-the request, the result, and the records as they were before (see
-[the ledger design note](../plan/stylebook-cleanup-api-ledger.md)). Dry runs, no-ops, and refused
-items write nothing. There is no undo route yet.
+the request, the result, and the records as they were before (table
+`stylebook_cleanup_action`). Dry runs, no-ops, and refused items write nothing. There is no undo
+route yet.
 
 **Limits.** An operator sets how many actions of each kind one run may apply
 (`capabilities.limits.run_ceilings`). Past it, items return `ceiling_reached`; open a new run to

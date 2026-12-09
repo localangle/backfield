@@ -274,7 +274,7 @@ Operations that change data (opening and closing runs, applying changes, startin
 writing recommendations) are not shown in the Playground. The
 Stylebook is
 always named in the path and must belong to the key's organization. The app's own `/openapi.json`
-lists them. The design is tracked in the Stylebook cleanup API plan under `docs/plan/`.
+lists them. See [`cleanup.md`](cleanup.md).
 
 The read routes (export, evidence, compare, checks, candidates, dismissals, integrity, capabilities),
 the apply routes (with runs and an action ledger), Stylebook reviews, and recommendation write-back

@@ -131,7 +131,7 @@ shared entity rows are not trusted because sibling batch items may reuse the sam
   same transaction as the change), and `stylebook_canonical_redirect` (`merged_into`: a merged-away
   canonical id to its survivor, unique per Stylebook, entity type, and old id). A dismissal made by a
   cleanup run also records `reason_code` and `run_id`. See
-  [`../plan/stylebook-cleanup-api-ledger.md`](../plan/stylebook-cleanup-api-ledger.md).
+  [`../api/cleanup.md`](../api/cleanup.md).
 
 Canonical ids are UUID strings. Canonical slugs are unique within a Stylebook, and aliases are
 unique by canonical plus normalized alias. A Stylebook belongs to one organization. The project's

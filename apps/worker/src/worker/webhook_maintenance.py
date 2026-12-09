@@ -1,7 +1,7 @@
 """One-shot webhook recovery and retention pass for scheduled invocation.
 
 Run once per invocation (cloud should schedule every ~60s, mirroring the
-metrics collector pattern in docs/OBSERVABILITY.md)::
+metrics collector pattern in docs/operations/observability.md)::
 
     python -m worker.webhook_maintenance
 

@@ -50,7 +50,7 @@ Redis and Celery.
   trusted service tokens; the separate public dependency accepts project keys only on Core API's
   `/public/v1` surface.
 - `packages/backfield-observability` owns runtime identity, CloudWatch EMF metric emission, and
-  shared lifecycle/external metric helpers. See [`../OBSERVABILITY.md`](../OBSERVABILITY.md).
+  shared lifecycle/external metric helpers. See [`../operations/observability.md`](../operations/observability.md).
 - `packages/backfield-cli` owns operator commands for stack lifecycle, migration, seeding, and
   data maintenance.
 - `packages/backfield-ui` owns shared React components and the output-key helpers used by Agate

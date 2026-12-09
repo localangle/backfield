@@ -16,7 +16,7 @@ working code defaults—override when diagnosing capacity, rate limits, or soft-
 ### Service identity and routing
 
 - `BACKFIELD_CLIENT`: trusted deployment slug used as the EMF `Client` dimension. Required when
-  application metrics are enabled; see [`../OBSERVABILITY.md`](../OBSERVABILITY.md).
+  application metrics are enabled; see [`observability.md`](observability.md).
 - `BACKFIELD_ENV`: deployment label on structured log lines; defaults to `development`. Core API
   also uses `BACKFIELD_ENV=production` to apply production cookie behavior.
 - `BACKFIELD_HTTP_PATH_PREFIX`: optional prefix stripped before API routing, such as `/api/agate`

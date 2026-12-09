@@ -1,7 +1,7 @@
 """Preview cleanup API (`/public/v1/projects/{project_slug}/stylebooks/{stylebook_slug}/cleanup`).
 
 Routes here carry the `cleanup-preview` tag, so they stay out of the published consumer contract
-(see `routers/public/openapi.py`). See `docs/plan/stylebook-cleanup-api.md`.
+(see `routers/public/openapi.py`). Contract: `docs/api/cleanup.md`.
 """
 
 from __future__ import annotations

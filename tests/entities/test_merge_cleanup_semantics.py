@@ -1,7 +1,6 @@
 """Merge semantics the cleanup API relies on, from the places and people case studies.
 
-Each test names the merge fix it covers (see docs/plan/stylebook-cleanup-api.md, "Shared merge
-fixes"). They run the real merge functions on SQLite.
+Each test names the merge fix it covers. They run the real merge functions on SQLite.
 """
 
 from __future__ import annotations
