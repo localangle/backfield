@@ -30,6 +30,7 @@ export default function RunsList() {
 
   useEffect(() => {
     loadData()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once on mount
   }, [])
 
   // Reset to page 1 when filters change

@@ -7,6 +7,6 @@ module.exports = {
   ignorePatterns: ['dist', 'node_modules', 'src/nodes'],
   rules: {
     'react-hooks/rules-of-hooks': 'error',
-    'react-hooks/exhaustive-deps': 'warn',
+    'react-hooks/exhaustive-deps': 'error',
   },
 }

@@ -170,16 +170,15 @@ export function ProcessedItemVerificationSection({
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [dirty])
 
-  const mergedRows = item.merged_locations ?? []
-  const staleEntries = item.stale_overlay_entries ?? []
+  const mergedRows = useMemo(() => item.merged_locations ?? [], [item.merged_locations])
   const staleAnchorSet = useMemo(() => {
     const s = new Set<string>()
-    for (const e of staleEntries) {
+    for (const e of item.stale_overlay_entries ?? []) {
       const a = typeof (e as { anchor?: unknown }).anchor === 'string' ? (e as { anchor: string }).anchor : ''
       if (a) s.add(a)
     }
     return s
-  }, [staleEntries])
+  }, [item.stale_overlay_entries])
   const article = item.article_context
   const articleIdForStylebook = resolveProcessedItemArticleId(
     article,
@@ -343,8 +342,10 @@ export function ProcessedItemVerificationSection({
     selectedOccurrenceClientId,
   ])
 
-  const storyHighlightRanges =
-    storyHighlightResult.kind === 'ranges' ? storyHighlightResult.ranges : []
+  const storyHighlightRanges = useMemo(
+    () => (storyHighlightResult.kind === 'ranges' ? storyHighlightResult.ranges : []),
+    [storyHighlightResult],
+  )
   const activeStoryHighlightRanges = useMemo(
     () =>
       addPlaceSelection
@@ -496,7 +497,7 @@ export function ProcessedItemVerificationSection({
     setGeometryAddMode(null)
     setEditPaneTab('map')
     setMapFocusBoundsKey((k) => k + 1)
-  }, [selectedAnchor, selectedRow, article?.body])
+  }, [selectedAnchor, selectedRow])
 
   useEffect(() => {
     if (!pendingGeometryStartAnchor || geometryEditing) return
@@ -562,11 +563,6 @@ export function ProcessedItemVerificationSection({
           })
           return false
         }
-        const articleId = resolveProcessedItemArticleId(
-          article,
-          item.input,
-          item.output ?? item.node_outputs ?? undefined,
-        )
         if (geometryDirty) {
           await updateSavedPlaceGeometry(persistedId, projectSlug, geometryDraft)
         }
@@ -575,11 +571,11 @@ export function ProcessedItemVerificationSection({
           location_type: fieldsForSave.type.trim() || null,
           formatted_address: fieldsForSave.formattedAddress.trim() || null,
         })
-        if (articleId !== null) {
+        if (articleIdForStylebook !== null) {
           await replaceSavedPlaceMentionOccurrences(
             persistedId,
             projectSlug,
-            articleId,
+            articleIdForStylebook,
             buildOccurrencesOverlayPayload(occurrencesWithSpans) as any,
           )
         }
@@ -630,7 +626,7 @@ export function ProcessedItemVerificationSection({
     geometrySaving,
     catalogProjectSlug,
     article,
-    item.input,
+    articleIdForStylebook,
     runId,
     item.id,
     item.overlay_version,

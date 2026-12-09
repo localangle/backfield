@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -106,6 +107,22 @@ const ProjectSettings = forwardRef<ProjectSettingsHandle, ProjectSettingsProps>(
     return {}
   })
 
+  const loadApiKeys = useCallback(async () => {
+    if (!project) return
+
+    try {
+      setLoading(true)
+      setError(null)
+      const keys = await listProjectApiKeys(project.id)
+      setApiKeys(keys)
+    } catch (err) {
+      setError('Failed to load API keys')
+      console.error('Failed to load API keys:', err)
+    } finally {
+      setLoading(false)
+    }
+  }, [project])
+
   useEffect(() => {
     if (variant !== 'inline' && !open) {
       setApiKeys([])
@@ -133,23 +150,7 @@ const ProjectSettings = forwardRef<ProjectSettingsHandle, ProjectSettingsProps>(
       return
     }
     loadApiKeys()
-  }, [open, project, variant, inlineScope])
-
-  const loadApiKeys = async () => {
-    if (!project) return
-    
-    try {
-      setLoading(true)
-      setError(null)
-      const keys = await listProjectApiKeys(project.id)
-      setApiKeys(keys)
-    } catch (err) {
-      setError('Failed to load API keys')
-      console.error('Failed to load API keys:', err)
-    } finally {
-      setLoading(false)
-    }
-  }
+  }, [open, project, variant, inlineScope, loadApiKeys])
 
 
   const handleAddKey = async () => {

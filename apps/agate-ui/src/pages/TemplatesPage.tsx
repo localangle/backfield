@@ -42,7 +42,7 @@ export default function TemplatesPage() {
         const [t, p] = await Promise.all([listTemplates(), listProjects()])
         setTemplates(t)
         setProjects(p)
-        if (p.length && !projectId) setProjectId(String(p[0].id))
+        if (p.length) setProjectId((current) => current || String(p[0].id))
       } catch (e) {
         console.error(e)
       } finally {
