@@ -29,7 +29,7 @@ class AgateGraph(SQLModel, table=True):
     name: str = Field(sa_column=Column(Text, nullable=False))
     description: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     spec_json: str = Field(sa_column=Column(Text, nullable=False))
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="RESTRICT", index=True)
     public_run_enabled: bool = Field(
         default=False,
         sa_column=Column(Boolean, nullable=False, server_default="false"),
@@ -155,7 +155,7 @@ class AgateProcessedItem(SQLModel, table=True):
     __table_args__ = (Index("ix_agate_processed_item_run_status", "run_id", "status"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    run_id: str = Field(foreign_key="agate_run.id")
+    run_id: str = Field(foreign_key="agate_run.id", ondelete="CASCADE")
     source_file: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     input_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     status: str = Field(
@@ -185,6 +185,7 @@ class AgateProcessedItem(SQLModel, table=True):
     substrate_article_id: int | None = Field(
         default=None,
         foreign_key="substrate_article.id",
+        ondelete="SET NULL",
         index=True,
     )
     #: S3 ingestion ledger revision claimed for this item (idempotent batch path).
@@ -209,6 +210,7 @@ class AgateNodeTiming(SQLModel, table=True):
     """Per-node wall-clock timing for a processed item graph execution."""
 
     __tablename__ = "agate_node_timing"
+    __table_args__ = (Index("ix_agate_node_timing_node_type", "node_type"),)
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
     run_id: str = Field(

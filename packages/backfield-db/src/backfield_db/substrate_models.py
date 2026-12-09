@@ -22,7 +22,7 @@ from sqlalchemy import (
 )
 from sqlmodel import Field, SQLModel
 
-from backfield_db.model_types import PostgresGeometry
+from backfield_db.model_types import JSONB_ON_POSTGRES, PostgresGeometry
 
 
 class SubstrateArticle(SQLModel, table=True):
@@ -44,7 +44,7 @@ class SubstrateArticle(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     external_source: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     external_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     url: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
@@ -57,7 +57,9 @@ class SubstrateArticle(SQLModel, table=True):
     s3_bucket: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     s3_key: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     text: str = Field(sa_column=Column(Text, nullable=False))
-    source_run_id: str | None = Field(default=None, foreign_key="agate_run.id", index=True)
+    source_run_id: str | None = Field(
+        default=None, foreign_key="agate_run.id", ondelete="SET NULL", index=True
+    )
     source_item_id: int | None = Field(default=None)
     added: bool = Field(default=False, index=True)
     edited: bool = Field(default=False, index=True)
@@ -79,7 +81,7 @@ class SubstrateImage(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
+    article_id: int = Field(foreign_key="substrate_article.id", ondelete="CASCADE", index=True)
     image_id: str = Field(sa_column=Column(Text, nullable=False, index=True))
     url: str = Field(sa_column=Column(Text, nullable=False))
     caption: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -124,7 +126,7 @@ class SubstrateLocation(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     name: str = Field(sa_column=Column(Text, nullable=False))
     normalized_name: str = Field(sa_column=Column(Text, nullable=False, index=True))
     location_type: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -135,6 +137,7 @@ class SubstrateLocation(SQLModel, table=True):
     stylebook_location_canonical_id: str | None = Field(
         default=None,
         foreign_key="stylebook_location_canonical.id",
+        ondelete="SET NULL",
         index=True,
     )
     canonical_link_status: str = Field(
@@ -175,7 +178,7 @@ class SubstrateLocation(SQLModel, table=True):
     # GeocodeAgent structured router audit (from ``agate_geocode_router_audit``).
     geocode_router_audit_json: dict[str, Any] | list[Any] | None = Field(
         default=None,
-        sa_column=Column(JSON, nullable=True),
+        sa_column=Column(JSONB_ON_POSTGRES, nullable=True),
     )
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -205,8 +208,8 @@ class SubstrateLocationMention(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    location_id: int = Field(foreign_key="substrate_location.id", index=True)
+    article_id: int = Field(foreign_key="substrate_article.id", ondelete="CASCADE", index=True)
+    location_id: int = Field(foreign_key="substrate_location.id", ondelete="CASCADE", index=True)
     role_in_story: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     nature: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     nature_secondary_tags_json: list[str] = Field(
@@ -251,7 +254,9 @@ class SubstrateLocationMentionOccurrence(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    location_mention_id: int = Field(foreign_key="substrate_location_mention.id", index=True)
+    location_mention_id: int = Field(
+        foreign_key="substrate_location_mention.id", ondelete="CASCADE", index=True
+    )
     source_kind: str = Field(
         default="system_extraction",
         sa_column=Column(Text, nullable=False, server_default="system_extraction"),
@@ -303,7 +308,7 @@ class SubstratePerson(SQLModel, table=True):
             "public_figure",
         ),
         Index(
-            "idx_substrate_person_project_sort_key",
+            "ix_substrate_person_project_sort_key",
             "project_id",
             "sort_key",
         ),
@@ -320,7 +325,7 @@ class SubstratePerson(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     name: str = Field(sa_column=Column(Text, nullable=False))
     normalized_name: str = Field(sa_column=Column(Text, nullable=False, index=True))
     title: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -338,6 +343,7 @@ class SubstratePerson(SQLModel, table=True):
     stylebook_person_canonical_id: str | None = Field(
         default=None,
         foreign_key="stylebook_person_canonical.id",
+        ondelete="SET NULL",
         index=True,
     )
     canonical_link_status: str = Field(
@@ -387,8 +393,8 @@ class SubstratePersonMention(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    person_id: int = Field(foreign_key="substrate_person.id", index=True)
+    article_id: int = Field(foreign_key="substrate_article.id", ondelete="CASCADE", index=True)
+    person_id: int = Field(foreign_key="substrate_person.id", ondelete="CASCADE", index=True)
     role_in_story: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     nature: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     nature_secondary_tags_json: list[str] = Field(
@@ -433,7 +439,9 @@ class SubstratePersonMentionOccurrence(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    person_mention_id: int = Field(foreign_key="substrate_person_mention.id", index=True)
+    person_mention_id: int = Field(
+        foreign_key="substrate_person_mention.id", ondelete="CASCADE", index=True
+    )
     source_kind: str = Field(
         default="system_extraction",
         sa_column=Column(Text, nullable=False, server_default="system_extraction"),
@@ -492,7 +500,7 @@ class SubstrateOrganization(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     name: str = Field(sa_column=Column(Text, nullable=False))
     normalized_name: str = Field(sa_column=Column(Text, nullable=False, index=True))
     organization_type: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -503,6 +511,7 @@ class SubstrateOrganization(SQLModel, table=True):
     stylebook_organization_canonical_id: str | None = Field(
         default=None,
         foreign_key="stylebook_organization_canonical.id",
+        ondelete="SET NULL",
         index=True,
     )
     canonical_link_status: str = Field(
@@ -552,8 +561,10 @@ class SubstrateOrganizationMention(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    article_id: int = Field(foreign_key="substrate_article.id", index=True)
-    organization_id: int = Field(foreign_key="substrate_organization.id", index=True)
+    article_id: int = Field(foreign_key="substrate_article.id", ondelete="CASCADE", index=True)
+    organization_id: int = Field(
+        foreign_key="substrate_organization.id", ondelete="CASCADE", index=True
+    )
     role_in_story: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     nature: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     nature_secondary_tags_json: list[str] = Field(
@@ -595,12 +606,13 @@ class SubstrateOrganizationMentionOccurrence(SQLModel, table=True):
             "source_kind",
             "suppressed",
         ),
+        Index("ix_sub_org_mention_occ_org_mention_id", "organization_mention_id"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
     organization_mention_id: int = Field(
         foreign_key="substrate_organization_mention.id",
-        index=True,
+        ondelete="CASCADE",
     )
     source_kind: str = Field(
         default="system_extraction",
@@ -647,7 +659,7 @@ class SubstrateLocationCache(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     query_text: str = Field(sa_column=Column(Text, nullable=False))
     normalized_query: str = Field(sa_column=Column(Text, nullable=False, index=True))
     query_fingerprint: str = Field(sa_column=Column(Text, nullable=False))

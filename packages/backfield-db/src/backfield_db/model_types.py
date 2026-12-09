@@ -5,10 +5,12 @@ from __future__ import annotations
 from uuid import uuid4
 
 from geoalchemy2 import Geometry
-from sqlalchemy import (
-    Text,
-)
+from sqlalchemy import JSON, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import TypeDecorator
+
+#: JSONB on Postgres, plain JSON elsewhere (SQLite tests).
+JSONB_ON_POSTGRES = JSON().with_variant(JSONB(), "postgresql")
 
 
 def new_uuid() -> str:

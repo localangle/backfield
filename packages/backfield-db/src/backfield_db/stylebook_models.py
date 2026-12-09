@@ -27,7 +27,7 @@ from sqlalchemy import (
 )
 from sqlmodel import Field, SQLModel
 
-from backfield_db.model_types import PostgresGeometry, new_uuid
+from backfield_db.model_types import JSONB_ON_POSTGRES, PostgresGeometry, new_uuid
 
 
 class Stylebook(SQLModel, table=True):
@@ -48,7 +48,9 @@ class Stylebook(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
+    organization_id: int = Field(
+        foreign_key="backfield_organization.id", ondelete="CASCADE", index=True
+    )
     slug: str = Field(sa_column=Column(Text, nullable=False))
     name: str = Field(sa_column=Column(Text, nullable=False))
     is_default: bool = Field(
@@ -77,8 +79,8 @@ class StylebookMembership(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
-    user_id: int = Field(foreign_key="backfield_user.id", index=True)
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="CASCADE", index=True)
+    user_id: int = Field(foreign_key="backfield_user.id", ondelete="CASCADE", index=True)
     role: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -98,8 +100,10 @@ class StylebookSlugRedirect(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
+    organization_id: int = Field(
+        foreign_key="backfield_organization.id", ondelete="CASCADE", index=True
+    )
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="CASCADE", index=True)
     old_slug: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -598,10 +602,17 @@ class StylebookLocationCanonical(SQLModel, table=True):
             "slug",
             name="uq_stylebook_location_canonical_stylebook_slug",
         ),
+        Index("ix_stylebook_location_canonical_city_name", "city_name"),
+        Index(
+            "ix_stylebook_location_canonical_country_subdivision",
+            "country_code",
+            "subdivision_code",
+        ),
+        Index("ix_stylebook_location_canonical_district_key", "district_key"),
     )
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="CASCADE", index=True)
     label: str = Field(sa_column=Column(Text, nullable=False))
     slug: str = Field(sa_column=Column(Text, nullable=False))
     location_type: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -609,6 +620,7 @@ class StylebookLocationCanonical(SQLModel, table=True):
     primary_substrate_location_id: int | None = Field(
         default=None,
         foreign_key="substrate_location.id",
+        ondelete="SET NULL",
         index=True,
     )
     status: str = Field(
@@ -625,7 +637,7 @@ class StylebookLocationCanonical(SQLModel, table=True):
     )
     geometry_json: dict | None = Field(
         default=None,
-        sa_column=Column(JSON, nullable=True),
+        sa_column=Column(JSONB_ON_POSTGRES, nullable=True),
     )
     h3_cell: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     h3_resolution: int | None = Field(default=None, sa_column=Column(Integer, nullable=True))
@@ -662,7 +674,9 @@ class StylebookLocationAlias(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    location_canonical_id: str = Field(foreign_key="stylebook_location_canonical.id", index=True)
+    location_canonical_id: str = Field(
+        foreign_key="stylebook_location_canonical.id", ondelete="CASCADE", index=True
+    )
     alias_text: str = Field(sa_column=Column(Text, nullable=False))
     normalized_alias: str = Field(sa_column=Column(Text, nullable=False))
     provenance: str = Field(sa_column=Column(Text, nullable=False))
@@ -697,9 +711,10 @@ class StylebookLocationMeta(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     stylebook_location_canonical_id: str = Field(
         foreign_key="stylebook_location_canonical.id",
+        ondelete="CASCADE",
         index=True,
     )
     meta_type: str = Field(sa_column=Column(Text, nullable=False, index=True))
@@ -747,7 +762,7 @@ class StylebookPersonCanonical(SQLModel, table=True):
     )
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="CASCADE", index=True)
     label: str = Field(sa_column=Column(Text, nullable=False))
     slug: str = Field(sa_column=Column(Text, nullable=False))
     title: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
@@ -761,6 +776,7 @@ class StylebookPersonCanonical(SQLModel, table=True):
     primary_substrate_person_id: int | None = Field(
         default=None,
         foreign_key="substrate_person.id",
+        ondelete="SET NULL",
         index=True,
     )
     status: str = Field(
@@ -794,7 +810,9 @@ class StylebookPersonAlias(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    person_canonical_id: str = Field(foreign_key="stylebook_person_canonical.id", index=True)
+    person_canonical_id: str = Field(
+        foreign_key="stylebook_person_canonical.id", ondelete="CASCADE", index=True
+    )
     alias_text: str = Field(sa_column=Column(Text, nullable=False))
     normalized_alias: str = Field(sa_column=Column(Text, nullable=False))
     provenance: str = Field(sa_column=Column(Text, nullable=False))
@@ -829,9 +847,10 @@ class StylebookPersonMeta(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     stylebook_person_canonical_id: str = Field(
         foreign_key="stylebook_person_canonical.id",
+        ondelete="CASCADE",
         index=True,
     )
     meta_type: str = Field(sa_column=Column(Text, nullable=False, index=True))
@@ -870,17 +889,18 @@ class StylebookOrganizationCanonical(SQLModel, table=True):
             "stylebook_id",
             "organization_type",
         ),
+        Index("ix_sb_org_canon_primary_substrate_org_id", "primary_substrate_organization_id"),
     )
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="CASCADE", index=True)
     label: str = Field(sa_column=Column(Text, nullable=False))
     slug: str = Field(sa_column=Column(Text, nullable=False))
     organization_type: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     primary_substrate_organization_id: int | None = Field(
         default=None,
         foreign_key="substrate_organization.id",
-        index=True,
+        ondelete="SET NULL",
     )
     status: str = Field(
         default="active",
@@ -915,6 +935,7 @@ class StylebookOrganizationAlias(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     organization_canonical_id: str = Field(
         foreign_key="stylebook_organization_canonical.id",
+        ondelete="CASCADE",
         index=True,
     )
     alias_text: str = Field(sa_column=Column(Text, nullable=False))
@@ -948,13 +969,14 @@ class StylebookOrganizationMeta(SQLModel, table=True):
             "value_type IN ('text', 'number', 'boolean')",
             name="ck_stylebook_organization_meta_value_type",
         ),
+        Index("ix_sb_org_meta_sb_org_canonical_id", "stylebook_organization_canonical_id"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     stylebook_organization_canonical_id: str = Field(
         foreign_key="stylebook_organization_canonical.id",
-        index=True,
+        ondelete="CASCADE",
     )
     meta_type: str = Field(sa_column=Column(Text, nullable=False, index=True))
     value_type: str = Field(sa_column=Column(Text, nullable=False))
@@ -1029,7 +1051,7 @@ class StylebookConnection(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     stylebook_id: int | None = Field(
         default=None,
         foreign_key="stylebook.id",
@@ -1098,7 +1120,6 @@ class StylebookConnectionEvidence(SQLModel, table=True):
             Integer,
             ForeignKey("substrate_article.id", ondelete="SET NULL"),
             nullable=True,
-            index=True,
         ),
     )
     description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))

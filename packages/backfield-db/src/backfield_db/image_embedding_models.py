@@ -19,7 +19,7 @@ class SubstrateImageEmbedding(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    substrate_image_id: int = Field(foreign_key="substrate_image.id", index=True)
+    substrate_image_id: int = Field(foreign_key="substrate_image.id", index=True, unique=True)
     generated_text: str = Field(sa_column=Column(Text, nullable=False))
     vision_model: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     vision_ai_model_config_id: str | None = Field(

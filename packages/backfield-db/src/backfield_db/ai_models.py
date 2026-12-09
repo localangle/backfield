@@ -74,6 +74,7 @@ class BackfieldAiModelConfig(SQLModel, table=True):
     integration_secret_id: int | None = Field(
         default=None,
         foreign_key="backfield_organization_integration_secret.id",
+        ondelete="RESTRICT",
         nullable=True,
     )
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
@@ -241,6 +242,7 @@ class BackfieldAiCallRecord(SQLModel, table=True):
     model_config_id: str | None = Field(
         default=None,
         foreign_key="backfield_ai_model_config.id",
+        ondelete="SET NULL",
         index=True,
     )
     model_config_snapshot_json: dict[str, Any] | None = Field(

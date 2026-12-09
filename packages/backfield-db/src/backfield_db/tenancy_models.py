@@ -48,13 +48,16 @@ class BackfieldWorkspace(SQLModel, table=True):
         ForeignKeyConstraint(
             ["organization_id", "stylebook_id"],
             ["stylebook.organization_id", "stylebook.id"],
+            ondelete="RESTRICT",
             name="fk_backfield_workspace_org_stylebook",
         ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
-    stylebook_id: int = Field(foreign_key="stylebook.id", index=True)
+    organization_id: int = Field(
+        foreign_key="backfield_organization.id", ondelete="CASCADE", index=True
+    )
+    stylebook_id: int = Field(foreign_key="stylebook.id", ondelete="RESTRICT", index=True)
     name: str = Field(sa_column=Column(Text, nullable=False))
     slug: str = Field(sa_column=Column(Text, nullable=False, index=True))
     created_at: datetime = Field(
@@ -92,8 +95,10 @@ class BackfieldOrganizationMembership(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="backfield_user.id", index=True)
-    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
+    user_id: int = Field(foreign_key="backfield_user.id", ondelete="CASCADE", index=True)
+    organization_id: int = Field(
+        foreign_key="backfield_organization.id", ondelete="CASCADE", index=True
+    )
     role: str = Field(
         sa_column=Column(Text, nullable=False),
         description="e.g. org_admin, member",
@@ -116,23 +121,31 @@ class BackfieldProject(SQLModel, table=True):
         ForeignKeyConstraint(
             ["organization_id", "workspace_id"],
             ["backfield_workspace.organization_id", "backfield_workspace.id"],
+            ondelete="RESTRICT",
             name="fk_backfield_project_org_workspace",
         ),
         ForeignKeyConstraint(
             ["organization_id", "stylebook_id"],
             ["stylebook.organization_id", "stylebook.id"],
+            ondelete="RESTRICT",
             name="fk_backfield_project_org_stylebook",
         ),
+        Index("ix_backfield_project_org_stylebook", "organization_id", "stylebook_id"),
+        Index("ix_backfield_project_org_workspace", "organization_id", "workspace_id"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    organization_id: int = Field(foreign_key="backfield_organization.id", index=True)
+    organization_id: int = Field(
+        foreign_key="backfield_organization.id", ondelete="RESTRICT", index=True
+    )
     workspace_id: int = Field(
         foreign_key="backfield_workspace.id",
+        ondelete="RESTRICT",
         index=True,
     )
     stylebook_id: int = Field(
         foreign_key="stylebook.id",
+        ondelete="RESTRICT",
         index=True,
     )
     name: str = Field(sa_column=Column(Text, nullable=False))
@@ -216,8 +229,8 @@ class BackfieldProjectMembership(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="backfield_user.id", index=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    user_id: int = Field(foreign_key="backfield_user.id", ondelete="CASCADE", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     role: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -233,8 +246,8 @@ class BackfieldWorkspaceMembership(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="backfield_user.id", index=True)
-    workspace_id: int = Field(foreign_key="backfield_workspace.id", index=True)
+    user_id: int = Field(foreign_key="backfield_user.id", ondelete="CASCADE", index=True)
+    workspace_id: int = Field(foreign_key="backfield_workspace.id", ondelete="CASCADE", index=True)
     created_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     )
@@ -242,16 +255,21 @@ class BackfieldWorkspaceMembership(SQLModel, table=True):
 
 class BackfieldApiCredential(SQLModel, table=True):
     __tablename__ = "backfield_api_credential"
-    __table_args__ = (UniqueConstraint("key_prefix", name="uq_backfield_api_cred_prefix"),)
+    __table_args__ = (
+        UniqueConstraint("key_prefix", name="uq_backfield_api_cred_prefix"),
+        UniqueConstraint("key_prefix", name="uq_backfield_api_cred_prefix"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
-    user_id: int | None = Field(default=None, foreign_key="backfield_user.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
+    user_id: int | None = Field(
+        default=None, foreign_key="backfield_user.id", ondelete="SET NULL", index=True
+    )
     credential_type: str = Field(
         sa_column=Column(Text, nullable=False),
         description="user or service",
     )
-    key_prefix: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    key_prefix: str = Field(sa_column=Column(Text, nullable=False))
     key_hash: str = Field(sa_column=Column(Text, nullable=False))
     label: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     scopes: str = Field(
@@ -272,7 +290,7 @@ class BackfieldProjectSecret(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    project_id: int = Field(foreign_key="backfield_project.id", index=True)
+    project_id: int = Field(foreign_key="backfield_project.id", ondelete="CASCADE", index=True)
     key: str = Field(sa_column=Column(Text, nullable=False))
     value_encrypted: str = Field(sa_column=Column(Text, nullable=False))
     created_at: datetime = Field(

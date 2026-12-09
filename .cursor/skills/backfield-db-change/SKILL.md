@@ -19,7 +19,8 @@ description: Review and implement Backfield database changes. Use when editing S
 ## Checklist
 
 - [ ] Table names use the owning app prefix.
-- [ ] Models, migrations, and docs agree on names and behavior.
+- [ ] Models, migrations, and docs agree on names and behavior; after `make migrate-host`,
+  `make migrate-check` reports no drift (see `docs/operations/migrations.md`).
 - [ ] Expected lookup, join, and filter paths have an intentional indexing decision.
 - [ ] API and worker code stay aligned with the DB contract.
 - [ ] `make lint` and `make test` pass.
