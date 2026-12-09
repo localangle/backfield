@@ -78,9 +78,14 @@ When a location would otherwise create a canonical but a type-compatible point c
 place under another name. Likewise, when an active canonical in a compatible jurisdiction has the
 same leading name but matching never offered it (an incompatible type, such as `Broadway` the
 street versus a `Broadway` city region, or a canonical that fails its own consistency check), the
-create defers with a `same_name_unmatched` reason and suggests that canonical. The self-consistency
-check ignores a trailing parenthetical note on `formatted_address`, such as
-`(LLM natural estimate)`.
+create defers with a `same_name_unmatched` reason and suggests that canonical.
+
+A named place, point, or natural canonical fails its self-consistency check only when its
+`formatted_address` names another place. A trailing parenthetical note such as
+`(LLM natural estimate)` is ignored, and the address may repeat the name (allowing accents,
+punctuation, `St.`/`Saint`, and a shorter or longer form such as `Juilliard School`), name a
+container from the label (`Houston, TX` for `Colt Stadium, Houston, TX`), or be a street line
+(a house number, cross streets, or a street name).
 
 Locations without a safe match may recommend a geography-free canonical. Automatic ingest keeps
 that recommendation pending when geography is missing or review-required, and keeps address-like
