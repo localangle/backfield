@@ -215,7 +215,8 @@ soft-timeouts appear.
   Defaults: `{"reads":600,"search":60,"runs":5,"cleanup_export":30}`. Project-aggregate buckets are
   four times each per-key limit. Redis errors fail open.
 - Legacy single-bucket vars (`BACKFIELD_PUBLIC_RATE_LIMIT_READS_PER_MINUTE`, `_SEARCH_`, `_RUNS_`,
-  `_CLEANUP_EXPORT_`) still work when set.
+  `_CLEANUP_EXPORT_`) still work when set; a bucket named in the JSON object wins over its legacy
+  var.
 - `BACKFIELD_CLEANUP_SNIPPET_MAX_CHARS`: longest cleanup evidence snippet; default 500 (`0` off).
 - `BACKFIELD_CLEANUP_CEILINGS`: optional JSON object overriding per-run apply caps. Defaults:
   `{"merge":5000,"edit":5000,"alias":5000,"dismissal":5000,"decision":5000,"retirement":500,"deletion":200}`.

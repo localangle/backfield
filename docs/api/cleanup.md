@@ -256,7 +256,7 @@ instance caps the length with `BACKFIELD_CLEANUP_SNIPPET_MAX_CHARS` (default 500
 snippet text while still returning mention text and article references). The effective cap is in
 `capabilities.limits`.
 
-**Rate limits.** The export has its own bucket (`BACKFIELD_PUBLIC_RATE_LIMIT_CLEANUP_EXPORT_PER_MINUTE`,
+**Rate limits.** The export has its own bucket (`cleanup_export` in `BACKFIELD_PUBLIC_RATE_LIMITS`,
 default 30). Everything else, including starting a review, uses the standard read bucket. See
 [runtime configuration](../operations/runtime-configuration.md).
 

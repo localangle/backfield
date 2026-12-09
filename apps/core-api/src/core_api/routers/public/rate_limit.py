@@ -72,22 +72,8 @@ def _enabled() -> bool:
 
 
 def _limits() -> dict[str, int]:
-    """Per-bucket per-minute limits. JSON blob wins; legacy single-key env still works."""
+    """Per-bucket per-minute limits: defaults, then legacy single-key env, then the JSON blob."""
     out = dict(_DEFAULT_LIMITS)
-    raw = os.getenv("BACKFIELD_PUBLIC_RATE_LIMITS", "").strip()
-    if raw:
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            data = None
-        if isinstance(data, dict):
-            for key, default in _DEFAULT_LIMITS.items():
-                if key not in data:
-                    continue
-                try:
-                    out[key] = int(data[key])
-                except (TypeError, ValueError):
-                    out[key] = default
     for key, env_name in _LEGACY_LIMIT_ENV.items():
         legacy = os.getenv(env_name, "").strip()
         if not legacy:
@@ -96,6 +82,19 @@ def _limits() -> dict[str, int]:
             out[key] = int(legacy)
         except ValueError:
             continue
+    raw = os.getenv("BACKFIELD_PUBLIC_RATE_LIMITS", "").strip()
+    try:
+        data = json.loads(raw) if raw else None
+    except json.JSONDecodeError:
+        data = None
+    if isinstance(data, dict):
+        for key in _DEFAULT_LIMITS:
+            if key not in data:
+                continue
+            try:
+                out[key] = int(data[key])
+            except (TypeError, ValueError):
+                continue
     return out
 
 

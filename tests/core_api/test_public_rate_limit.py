@@ -169,6 +169,18 @@ def test_cleanup_export_has_its_own_bucket(monkeypatch: pytest.MonkeyPatch) -> N
     assert rate_limit._limit_for_request(_request(evidence_path))[0] == "read"
 
 
+def test_json_limits_win_over_legacy_single_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BACKFIELD_PUBLIC_RATE_LIMIT_READS_PER_MINUTE", "11")
+    monkeypatch.setenv("BACKFIELD_PUBLIC_RATE_LIMIT_SEARCH_PER_MINUTE", "22")
+    monkeypatch.setenv("BACKFIELD_PUBLIC_RATE_LIMITS", '{"reads": 33, "search": "lots"}')
+
+    limits = rate_limit._limits()
+
+    assert limits["reads"] == 33
+    assert limits["search"] == 22
+    assert limits["runs"] == 5
+
+
 def test_cleanup_check_run_start_uses_the_read_bucket_not_the_run_trigger_bucket() -> None:
     cleanup_run = "/public/v1/projects/p/stylebooks/s/cleanup/checks/some-check/runs"
     agate_run = "/public/v1/projects/p/flows/f/runs"
