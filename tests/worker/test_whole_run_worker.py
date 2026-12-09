@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 
+from backfield_ai.tracking_context import current_llm_tracking_context
 from backfield_db import (
     AgateGraph,
     AgateRun,
@@ -94,11 +95,16 @@ def test_whole_run_sets_organization_context_and_fails_cleanly(
     def execute_with_context(*_args, **_kwargs):
         assert current_organization_id() == organization_id
         assert current_run_execution() is not None
+        tracking = current_llm_tracking_context()
+        assert tracking is not None
+        assert tracking.organization_id == organization_id
+        assert tracking.run_id == successful_id
         return {"output": {"data": "done"}}
 
     monkeypatch.setattr(run_jobs, "execute_graph", execute_with_context)
     run_jobs.execute_agate_run(successful_id)
     assert current_run_execution() is None
+    assert current_llm_tracking_context() is None
     assert "BACKFIELD_ORGANIZATION_ID" not in os.environ
 
     with Session(engine) as session:
