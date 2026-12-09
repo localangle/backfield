@@ -12,7 +12,10 @@ from backfield_db import (
 )
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
+from worker.jobs import stylebook as stylebook_jobs
+from worker.jobs import webhooks as webhook_jobs
 
 
 def test_whole_run_sets_organization_context_and_fails_cleanly(
@@ -79,12 +82,12 @@ def test_whole_run_sets_organization_context_and_fails_cleanly(
         successful_id = str(successful.id)
         failed_id = str(failed.id)
 
-    monkeypatch.setattr(worker_tasks, "get_engine", lambda: engine)
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_args, **_kwargs: {},
-    )
+    for job_module in (run_jobs, s3_jobs, stylebook_jobs, webhook_jobs):
+        monkeypatch.setattr(job_module, "get_engine", lambda: engine)
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(
+            job_module, "merge_project_and_org_llm_api_keys", lambda *_args, **_kwargs: {}
+        )
 
     from agate_runtime.run_execution import current_organization_id, current_run_execution
 
@@ -93,8 +96,8 @@ def test_whole_run_sets_organization_context_and_fails_cleanly(
         assert current_run_execution() is not None
         return {"output": {"data": "done"}}
 
-    monkeypatch.setattr(worker_tasks, "execute_graph", execute_with_context)
-    worker_tasks.execute_agate_run(successful_id)
+    monkeypatch.setattr(run_jobs, "execute_graph", execute_with_context)
+    run_jobs.execute_agate_run(successful_id)
     assert current_run_execution() is None
     assert "BACKFIELD_ORGANIZATION_ID" not in os.environ
 
@@ -103,12 +106,13 @@ def test_whole_run_sets_organization_context_and_fails_cleanly(
         assert successful_row is not None
         assert successful_row.status == "succeeded"
 
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("setup failed")),
-    )
-    worker_tasks.execute_agate_run(failed_id)
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(
+            job_module,
+            "merge_project_and_org_llm_api_keys",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("setup failed")),
+        )
+    run_jobs.execute_agate_run(failed_id)
     with Session(engine) as session:
         failed_row = session.get(AgateRun, failed_id)
         assert failed_row is not None

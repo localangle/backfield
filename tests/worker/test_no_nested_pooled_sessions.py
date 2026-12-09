@@ -13,9 +13,9 @@ only in the worker log and ``status == "running"`` stopped meaning "still
 working".
 
 ``null_pool_session()`` exists for exactly this case and says so in its
-docstring. This test enforces the rule across the whole module rather than
-pinning the two handlers that were wrong, so a future nested session anywhere in
-``tasks.py`` fails here instead of in production.
+docstring. This test enforces the rule across every worker job module rather
+than pinning the two handlers that were wrong, so a future nested session
+anywhere in ``worker/jobs/`` fails here instead of in production.
 """
 
 from __future__ import annotations
@@ -23,14 +23,10 @@ from __future__ import annotations
 import ast
 import pathlib
 
-TASKS = (
-    pathlib.Path(__file__).resolve().parents[2]
-    / "apps"
-    / "worker"
-    / "src"
-    / "worker"
-    / "tasks.py"
+JOBS_DIR = (
+    pathlib.Path(__file__).resolve().parents[2] / "apps" / "worker" / "src" / "worker" / "jobs"
 )
+JOB_MODULES = sorted(JOBS_DIR.glob("*.py"))
 
 
 def _opens_pooled_session(node: ast.With) -> bool:
@@ -52,7 +48,7 @@ def _opens_pooled_session(node: ast.With) -> bool:
 
 
 def _nested_pooled_sessions(tree: ast.AST) -> list[tuple[str, int, int]]:
-    """Every (function, outer line, inner line) where a pooled Session nests."""
+    """Every (module, function, outer line, inner line) where a pooled Session nests."""
     found: list[tuple[str, int, int]] = []
 
     for func in ast.walk(tree):
@@ -77,22 +73,29 @@ def _nested_pooled_sessions(tree: ast.AST) -> list[tuple[str, int, int]]:
     return found
 
 
-def test_tasks_module_is_parseable() -> None:
+def test_job_modules_are_parseable() -> None:
     """Guards the guard: a parse failure must not read as 'no violations'."""
-    assert TASKS.is_file(), f"{TASKS} not found"
-    tree = ast.parse(TASKS.read_text())
-    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+    assert JOB_MODULES, f"no job modules found in {JOBS_DIR}"
+    functions = [
+        n
+        for path in JOB_MODULES
+        for n in ast.walk(ast.parse(path.read_text()))
+        if isinstance(n, ast.FunctionDef)
+    ]
     assert len(functions) > 20, "parsed far fewer functions than expected"
 
 
 def test_no_pooled_session_is_opened_inside_another() -> None:
-    tree = ast.parse(TASKS.read_text())
-    violations = _nested_pooled_sessions(tree)
+    violations = [
+        (path.name, *violation)
+        for path in JOB_MODULES
+        for violation in _nested_pooled_sessions(ast.parse(path.read_text()))
+    ]
     assert not violations, (
         "a pooled Session(engine) is opened while another is still held; on the "
         "worker (pool_size=1, max_overflow=0) that cannot be served and will time "
         "out. Use null_pool_session() for the inner one. Offenders "
-        "(function, outer line, inner line): " + repr(violations)
+        "(module, function, outer line, inner line): " + repr(violations)
     )
 
 

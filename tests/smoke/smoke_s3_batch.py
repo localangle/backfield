@@ -21,7 +21,9 @@ from backfield_db import (
 )
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, SQLModel, create_engine, select
-from worker import tasks as worker_tasks
+from worker.celery_app import celery_app
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -100,11 +102,11 @@ def main() -> int:
     import backfield_db.session as db_session
 
     original_engine = db_session._engine
-    original_get_engine = worker_tasks.get_engine
-    original_s3_client = worker_tasks._s3_client_from_env
-    original_execute_graph = worker_tasks.execute_graph
-    original_always_eager = worker_tasks.celery_app.conf.task_always_eager
-    original_eager_propagates = worker_tasks.celery_app.conf.task_eager_propagates
+    original_get_engine = run_jobs.get_engine
+    original_s3_client = s3_jobs._s3_client_from_env
+    original_execute_graph = run_jobs.execute_graph
+    original_always_eager = celery_app.conf.task_always_eager
+    original_eager_propagates = celery_app.conf.task_eager_propagates
 
     try:
         db_session._engine = None
@@ -112,11 +114,12 @@ def main() -> int:
         engine = create_engine(url, connect_args={"check_same_thread": False})
         SQLModel.metadata.create_all(engine)
 
-        worker_tasks.get_engine = lambda: engine
-        worker_tasks._s3_client_from_env = lambda: _FakeS3()
-        worker_tasks.execute_graph = _stub_execute_graph
-        worker_tasks.celery_app.conf.task_always_eager = True
-        worker_tasks.celery_app.conf.task_eager_propagates = True
+        for job_module in (run_jobs, s3_jobs):
+            job_module.get_engine = lambda: engine
+        s3_jobs._s3_client_from_env = lambda: _FakeS3()
+        run_jobs.execute_graph = _stub_execute_graph
+        celery_app.conf.task_always_eager = True
+        celery_app.conf.task_eager_propagates = True
         os.environ["AWS_ACCESS_KEY_ID"] = "smoke-ak"
         os.environ["AWS_SECRET_ACCESS_KEY"] = "smoke-sk"
 
@@ -155,7 +158,7 @@ def main() -> int:
             session.commit()
             session.refresh(run)
 
-        worker_tasks.execute_s3_batch_setup(run.id)
+        s3_jobs.execute_s3_batch_setup(run.id)
 
         with Session(engine) as session:
             run_row = session.get(AgateRun, run.id)
@@ -195,11 +198,12 @@ def main() -> int:
         log(f"Run: {run.id}")
         return 0
     finally:
-        worker_tasks.get_engine = original_get_engine
-        worker_tasks._s3_client_from_env = original_s3_client
-        worker_tasks.execute_graph = original_execute_graph
-        worker_tasks.celery_app.conf.task_always_eager = original_always_eager
-        worker_tasks.celery_app.conf.task_eager_propagates = original_eager_propagates
+        for job_module in (run_jobs, s3_jobs):
+            job_module.get_engine = original_get_engine
+        s3_jobs._s3_client_from_env = original_s3_client
+        run_jobs.execute_graph = original_execute_graph
+        celery_app.conf.task_always_eager = original_always_eager
+        celery_app.conf.task_eager_propagates = original_eager_propagates
         db_session._engine = original_engine
         temp_dir.cleanup()
 

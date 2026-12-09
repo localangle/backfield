@@ -18,7 +18,7 @@ from backfield_db import (
 )
 from sqlalchemy import delete, event
 from sqlmodel import Session, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -35,7 +35,7 @@ def test_competing_finalizers_mutate_parent_once(monkeypatch) -> None:
     barrier = Barrier(2)
     mutation_lock = Lock()
     parent_updates: list[str] = []
-    original_parent_status = worker_tasks.parent_run_status
+    original_parent_status = run_jobs.parent_run_status
 
     def synchronized_parent_status(session: Session, run_id: str) -> str | None:
         status = original_parent_status(session, run_id)
@@ -48,7 +48,7 @@ def test_competing_finalizers_mutate_parent_once(monkeypatch) -> None:
             with mutation_lock:
                 parent_updates.append(normalized)
 
-    monkeypatch.setattr(worker_tasks, "parent_run_status", synchronized_parent_status)
+    monkeypatch.setattr(run_jobs, "parent_run_status", synchronized_parent_status)
     event.listen(engine, "before_cursor_execute", capture_parent_updates)
 
     organization_id: int | None = None
@@ -115,7 +115,7 @@ def test_competing_finalizers_mutate_parent_once(monkeypatch) -> None:
         def finalize() -> None:
             assert run_id is not None
             with Session(engine) as session:
-                worker_tasks._finalize_s3_parent_run(session, run_id)
+                run_jobs.finalize_s3_parent_run_in_session(session, run_id)
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(finalize) for _ in range(2)]

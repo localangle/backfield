@@ -14,7 +14,8 @@ from backfield_db import (
     BackfieldProject,
 )
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -94,28 +95,25 @@ def test_finalize_preserves_cancelled_run(race_engine):
         run = session.get(AgateRun, run_id)
         assert item is not None and run is not None
         item.status = "failed"
-        item.error_message = worker_tasks._RUN_CANCELLED_MESSAGE + " (was running)"
+        item.error_message = run_jobs._RUN_CANCELLED_MESSAGE + " (was running)"
         run.status = "failed"
-        run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+        run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
         session.add(item)
         session.add(run)
         session.commit()
 
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
         session.refresh(run)
         assert run.status == "failed"
-        assert run.error_message == worker_tasks._RUN_CANCELLED_MESSAGE
+        assert run.error_message == run_jobs._RUN_CANCELLED_MESSAGE
 
 
 def test_execute_processed_item_respects_midflight_cancel(race_engine, monkeypatch):
     engine, item_id, run_id = race_engine
-    monkeypatch.setattr(
-        worker_tasks,
-        "merge_project_and_org_llm_api_keys",
-        lambda *_a, **_k: {},
-    )
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(job_module, "merge_project_and_org_llm_api_keys", lambda *_a, **_k: {})
 
-    original_execute = worker_tasks.execute_graph
+    original_execute = run_jobs.execute_graph
 
     def _cancel_then_succeed(spec, **kwargs):
         with Session(engine) as session:
@@ -123,16 +121,16 @@ def test_execute_processed_item_respects_midflight_cancel(race_engine, monkeypat
             run = session.get(AgateRun, run_id)
             assert item is not None and run is not None
             item.status = "failed"
-            item.error_message = worker_tasks._RUN_CANCELLED_MESSAGE + " (was running)"
+            item.error_message = run_jobs._RUN_CANCELLED_MESSAGE + " (was running)"
             run.status = "failed"
-            run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+            run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
             session.add(item)
             session.add(run)
             session.commit()
         return original_execute(spec, **kwargs)
 
-    with patch.object(worker_tasks, "execute_graph", side_effect=_cancel_then_succeed):
-        worker_tasks.execute_processed_item(item_id)
+    with patch.object(run_jobs, "execute_graph", side_effect=_cancel_then_succeed):
+        run_jobs.execute_processed_item(item_id)
 
     with Session(engine) as session:
         item = session.get(AgateProcessedItem, item_id)
@@ -140,7 +138,7 @@ def test_execute_processed_item_respects_midflight_cancel(race_engine, monkeypat
         assert item is not None and run is not None
         assert item.status == "failed"
         assert item.error_message and item.error_message.startswith(
-            worker_tasks._RUN_CANCELLED_MESSAGE
+            run_jobs._RUN_CANCELLED_MESSAGE
         )
         assert run.status == "failed"
-        assert run.error_message == worker_tasks._RUN_CANCELLED_MESSAGE
+        assert run.error_message == run_jobs._RUN_CANCELLED_MESSAGE

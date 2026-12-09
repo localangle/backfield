@@ -13,7 +13,10 @@ from backfield_db import (
     SubstrateArticle,
     SubstrateLocation,
 )
-from worker import tasks as worker_tasks
+from worker import celery_app as worker_celery
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
+from worker.jobs import stylebook as stylebook_jobs
 
 
 def test_agate_tables_use_app_prefix():
@@ -48,9 +51,11 @@ def test_expected_indexes_exist():
 
 def test_queue_and_task_contracts_match():
     assert runs.celery_app.main == "agate_worker"
-    assert worker_tasks.celery_app.main == "agate_worker"
-    assert worker_tasks.execute_agate_run.name == "worker.tasks.execute_agate_run"
-    assert worker_tasks.execute_s3_batch_setup.name == "worker.tasks.execute_s3_batch_setup"
-    assert worker_tasks.execute_processed_item.name == "worker.tasks.execute_processed_item"
-    assert worker_tasks.finalize_s3_parent_run.name == "worker.tasks.finalize_s3_parent_run"
-    assert worker_tasks.reindex_semantic_documents.name == "worker.tasks.reindex_semantic_documents"
+    assert worker_celery.celery_app.main == "agate_worker"
+    assert run_jobs.execute_agate_run.name == "worker.tasks.execute_agate_run"
+    assert s3_jobs.execute_s3_batch_setup.name == "worker.tasks.execute_s3_batch_setup"
+    assert run_jobs.execute_processed_item.name == "worker.tasks.execute_processed_item"
+    assert s3_jobs.finalize_s3_parent_run.name == "worker.tasks.finalize_s3_parent_run"
+    assert (
+        stylebook_jobs.reindex_semantic_documents.name == "worker.tasks.reindex_semantic_documents"
+    )

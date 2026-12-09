@@ -10,8 +10,10 @@ import pytest
 from agate_runtime.s3_batch import S3ObjectListing
 from backfield_db import AgateProcessedItem, AgateRun
 from sqlmodel import Session, select
+from worker import celery_app as worker_celery
 from worker import s3_batch_dispatch, s3_batch_intake
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
 
 from tests.worker.s3_batch_helpers import FakeBody
 
@@ -124,7 +126,7 @@ class _ManyObjectsS3:
 @pytest.fixture
 def streaming_setup(batch_engine, monkeypatch):
     engine, graph_id = batch_engine
-    worker_tasks.celery_app.conf.task_always_eager = False
+    worker_celery.celery_app.conf.task_always_eager = False
     redis = _FakeRedis()
     queued: list[tuple[int, int]] = []
 
@@ -139,8 +141,8 @@ def streaming_setup(batch_engine, monkeypatch):
     monkeypatch.setenv("S3_BATCH_MAX_INFLIGHT", "6")
     monkeypatch.setenv("S3_BATCH_RAMP_SECONDS", "60")
     monkeypatch.setattr(s3_batch_dispatch, "_redis_client_or_none", lambda: redis)
-    monkeypatch.setattr(worker_tasks, "execute_processed_item", _RecordingTask)
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: _ManyObjectsS3(10))
+    monkeypatch.setattr(run_jobs, "execute_processed_item", _RecordingTask)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: _ManyObjectsS3(10))
 
     with Session(engine) as session:
         run = AgateRun(graph_id=graph_id, status="pending")
@@ -154,7 +156,7 @@ def streaming_setup(batch_engine, monkeypatch):
 def test_large_prefix_streams_chunks_and_fills_the_window(streaming_setup) -> None:
     engine, run_id, redis, queued = streaming_setup
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -191,7 +193,7 @@ def test_finalization_waits_for_intake_to_finish(streaming_setup) -> None:
         )
         session.commit()
 
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
         session.expire_all()
         assert session.get(AgateRun, run_id).status == "running"  # type: ignore[union-attr]
 
@@ -200,7 +202,7 @@ def test_finalization_waits_for_intake_to_finish(streaming_setup) -> None:
         session.add(run)
         session.commit()
 
-        worker_tasks._finalize_s3_parent_run(session, run_id)
+        run_jobs.finalize_s3_parent_run_in_session(session, run_id)
         session.expire_all()
         assert session.get(AgateRun, run_id).status == "succeeded"  # type: ignore[union-attr]
 
@@ -218,16 +220,16 @@ def test_cancel_during_streaming_intake_stops_loading(streaming_setup, monkeypat
                     run = cancel_session.get(AgateRun, run_id)
                     assert run is not None
                     run.status = "failed"
-                    run.error_message = worker_tasks._RUN_CANCELLED_MESSAGE
+                    run.error_message = run_jobs._RUN_CANCELLED_MESSAGE
                     cancel_session.add(run)
                     cancel_session.commit()
             return super().get_object(**kwargs)
 
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: _CancelAfterFirstChunk(10))
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: _CancelAfterFirstChunk(10))
     # Sequential reads make the cancel point deterministic.
     monkeypatch.setenv("S3_BATCH_FETCH_WORKERS", "1")
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)
@@ -246,14 +248,15 @@ def test_small_prefix_keeps_single_pass_without_completion_flag(
     engine, run_id, redis, queued = streaming_setup
     monkeypatch.setenv("S3_BATCH_INTAKE_CHUNK_SIZE", "50")
     monkeypatch.setenv("S3_BATCH_MAX_INFLIGHT", "100")
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: _ManyObjectsS3(3))
-    monkeypatch.setattr(
-        worker_tasks,
-        "queue_execute_processed_item_chord",
-        lambda _run_id, ids: queued.extend((item_id, 0) for item_id in ids),
-    )
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: _ManyObjectsS3(3))
+    for job_module in (run_jobs, s3_jobs):
+        monkeypatch.setattr(
+            job_module,
+            "queue_execute_processed_item_chord",
+            lambda _run_id, ids: queued.extend((item_id, 0) for item_id in ids),
+        )
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         run = session.get(AgateRun, run_id)

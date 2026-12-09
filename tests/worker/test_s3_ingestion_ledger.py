@@ -22,7 +22,11 @@ from backfield_db import (
 )
 from backfield_entities.catalog.bootstrap import ensure_default_stylebook_for_organization
 from sqlmodel import Session, SQLModel, create_engine, select
-from worker import tasks as worker_tasks
+from worker import celery_app as worker_celery
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
+from worker.jobs import stylebook as stylebook_jobs
+from worker.jobs import webhooks as webhook_jobs
 from worker.s3_ingestion_ledger import (
     S3_INGESTION_EXTERNAL_SOURCE,
     claim_ledger_revision,
@@ -101,10 +105,11 @@ def ledger_engine(tmp_path, monkeypatch):
 
     engine = create_engine(url, connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(worker_tasks, "get_engine", lambda: engine)
+    for job_module in (run_jobs, s3_jobs, stylebook_jobs, webhook_jobs):
+        monkeypatch.setattr(job_module, "get_engine", lambda: engine)
 
-    worker_tasks.celery_app.conf.task_always_eager = True
-    worker_tasks.celery_app.conf.task_eager_propagates = True
+    worker_celery.celery_app.conf.task_always_eager = True
+    worker_celery.celery_app.conf.task_eager_propagates = True
 
     with Session(engine) as session:
         org = BackfieldOrganization(name="O", slug="o-ledger")
@@ -128,17 +133,15 @@ def ledger_engine(tmp_path, monkeypatch):
 
     yield engine, gid, pid
 
-    worker_tasks.celery_app.conf.task_always_eager = False
-    worker_tasks.celery_app.conf.task_eager_propagates = False
+    worker_celery.celery_app.conf.task_always_eager = False
+    worker_celery.celery_app.conf.task_eager_propagates = False
     db_session._engine = None
 
 
 def _run_setup(engine, graph_id: str, s3: _MutableS3, monkeypatch) -> str:
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: s3)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: s3)
     monkeypatch.setattr(
-        worker_tasks,
-        "execute_graph",
-        lambda *args, **kwargs: {"s3_input": {"text": "stub"}},  # noqa: ARG005
+        run_jobs, "execute_graph", lambda *args, **kwargs: {"s3_input": {"text": "stub"}}
     )
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ak")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sk")
@@ -150,7 +153,7 @@ def _run_setup(engine, graph_id: str, s3: _MutableS3, monkeypatch) -> str:
         session.refresh(run)
         run_id = str(run.id)
 
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
     return run_id
 
 
@@ -422,8 +425,8 @@ def test_failed_revision_retries_after_mark_failed(ledger_engine, monkeypatch):
     def _failing_graph(*_args, **_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: s3)
-    monkeypatch.setattr(worker_tasks, "execute_graph", _failing_graph)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: s3)
+    monkeypatch.setattr(run_jobs, "execute_graph", _failing_graph)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ak")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "sk")
 
@@ -433,7 +436,7 @@ def test_failed_revision_retries_after_mark_failed(ledger_engine, monkeypatch):
         session.commit()
         session.refresh(run)
         run_id = str(run.id)
-    worker_tasks.execute_s3_batch_setup(run_id)
+    s3_jobs.execute_s3_batch_setup(run_id)
 
     with Session(engine) as session:
         ledger = session.exec(select(AgateS3IngestionLedger)).one()

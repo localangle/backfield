@@ -21,7 +21,7 @@ from backfield_db import (
 )
 from sqlalchemy import delete
 from sqlmodel import Session, create_engine, select
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -112,7 +112,7 @@ def test_cancel_wins_before_worker_stores_completion() -> None:
             assert item_id is not None
             assert claimed_at is not None
             with Session(engine) as session:
-                stored = worker_tasks._update_processed_item_outcome_if_active(
+                stored = run_jobs._update_processed_item_outcome_if_active(
                     session,
                     item_id=item_id,
                     run_id=run_id,

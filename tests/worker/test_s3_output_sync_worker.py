@@ -14,7 +14,10 @@ from backfield_db import (
     BackfieldProject,
 )
 from sqlmodel import Session, SQLModel, create_engine
-from worker import tasks as worker_tasks
+from worker.jobs import runs as run_jobs
+from worker.jobs import s3 as s3_jobs
+from worker.jobs import stylebook as stylebook_jobs
+from worker.jobs import webhooks as webhook_jobs
 
 from tests.project_helpers import project_ownership_fields
 
@@ -70,7 +73,8 @@ def sync_engine(tmp_path, monkeypatch):
 
     engine = create_engine(url, connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(worker_tasks, "get_engine", lambda: engine)
+    for job_module in (run_jobs, s3_jobs, stylebook_jobs, webhook_jobs):
+        monkeypatch.setattr(job_module, "get_engine", lambda: engine)
 
     with Session(engine) as session:
         org = BackfieldOrganization(name="O", slug="o-s3sync")
@@ -142,7 +146,7 @@ def _result_json(text: str = "Original text.") -> str:
 def test_sync_uploads_reviewed_output_when_present(sync_engine, monkeypatch) -> None:
     engine, graph_id = sync_engine
     fake = _FakeS3()
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: fake)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: fake)
 
     reviewed = json.loads(_result_json())
     reviewed["s3_output"]["consolidated"]["text"] = "Reviewed text."
@@ -154,7 +158,7 @@ def test_sync_uploads_reviewed_output_when_present(sync_engine, monkeypatch) -> 
             reviewed_output_json=json.dumps(reviewed),
         )
 
-    worker_tasks.sync_processed_item_s3_output(item_id)
+    s3_jobs.sync_processed_item_s3_output(item_id)
 
     assert len(fake.put_calls) == 1
     call = fake.put_calls[0]
@@ -177,12 +181,12 @@ def test_sync_uploads_reviewed_output_when_present(sync_engine, monkeypatch) -> 
 def test_sync_uploads_original_output_without_review(sync_engine, monkeypatch) -> None:
     engine, graph_id = sync_engine
     fake = _FakeS3()
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: fake)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: fake)
 
     with Session(engine) as session:
         item_id = _insert_item(session, graph_id, result_json=_result_json())
 
-    worker_tasks.sync_processed_item_s3_output(item_id)
+    s3_jobs.sync_processed_item_s3_output(item_id)
 
     assert len(fake.put_calls) == 1
     body = json.loads(fake.put_calls[0]["Body"].decode("utf-8"))
@@ -192,7 +196,7 @@ def test_sync_uploads_original_output_without_review(sync_engine, monkeypatch) -
 def test_sync_skips_item_without_s3_output_payload(sync_engine, monkeypatch) -> None:
     engine, graph_id = sync_engine
     fake = _FakeS3()
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: fake)
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: fake)
 
     with Session(engine) as session:
         item_id = _insert_item(
@@ -201,18 +205,18 @@ def test_sync_skips_item_without_s3_output_payload(sync_engine, monkeypatch) -> 
             result_json=json.dumps({"json_output": {"consolidated": {"text": "Hi"}}}),
         )
 
-    worker_tasks.sync_processed_item_s3_output(item_id)
+    s3_jobs.sync_processed_item_s3_output(item_id)
     assert fake.put_calls == []
 
 
 def test_sync_records_error_when_upload_fails(sync_engine, monkeypatch) -> None:
     engine, graph_id = sync_engine
-    monkeypatch.setattr(worker_tasks, "_s3_client_from_env", lambda: _FailingS3())
+    monkeypatch.setattr(s3_jobs, "_s3_client_from_env", lambda: _FailingS3())
 
     with Session(engine) as session:
         item_id = _insert_item(session, graph_id, result_json=_result_json())
 
-    worker_tasks.sync_processed_item_s3_output(item_id)
+    s3_jobs.sync_processed_item_s3_output(item_id)
 
     with Session(engine) as session:
         item = session.get(AgateProcessedItem, item_id)

@@ -190,8 +190,8 @@ def clear_batch_pending_ids(run_id: str) -> None:
 
 def _enqueue_processed_item(item_id: int, *, countdown_s: int = 0) -> bool:
     """Queue ``execute_processed_item``. Returns False if Celery enqueue failed."""
-    # Imported here because ``worker.tasks`` imports this module for its dispatch helpers.
-    from worker.tasks import execute_processed_item
+    # Imported here because the run jobs import this module for their dispatch helpers.
+    from worker.jobs.runs import execute_processed_item
 
     queue = os.environ.get("CELERY_QUEUE", "agate")
     options: dict[str, Any] = {"countdown": countdown_s} if countdown_s > 0 else {}
@@ -311,8 +311,9 @@ def queue_execute_processed_item_chord(run_id: str, ordered_ids: list[int]) -> N
     """
     if not ordered_ids:
         return
-    # Imported here because ``worker.tasks`` imports this module for its dispatch helpers.
-    from worker.tasks import execute_processed_item, finalize_s3_parent_run
+    # Imported here because the run and S3 jobs import this module for their dispatch helpers.
+    from worker.jobs.runs import execute_processed_item
+    from worker.jobs.s3 import finalize_s3_parent_run
 
     queue = os.environ.get("CELERY_QUEUE", "agate")
     max_inflight = batch_max_inflight()
