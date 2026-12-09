@@ -20,7 +20,7 @@ from backfield_entities.editorial_text import normalize_editorial_prose
 from backfield_entities.entities.person.persist import unlink_substrate_from_canonical
 from backfield_entities.entities.person.types import PERSON_NATURE_VALUES
 from backfield_entities.ingest.semantic_indexing.cleanup import delete_semantic_documents_for_person
-from sqlalchemy import func
+from sqlalchemy import false, func
 from sqlmodel import Session, col, select
 
 from worker.substrate.common import _WS_RE, _utcnow
@@ -180,7 +180,7 @@ def dispose_orphan_substrates_after_retired_mentions(
                 .select_from(SubstratePersonMention)
                 .where(
                     SubstratePersonMention.person_id == int(pid),
-                    SubstratePersonMention.deleted == False,  # noqa: E712
+                    SubstratePersonMention.deleted == false(),
                 )
             )
             or 0

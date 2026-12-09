@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backfield_db import Stylebook
+from sqlalchemy import true
 from sqlmodel import Session, select
 
 
@@ -11,7 +12,7 @@ def ensure_default_stylebook_for_organization(session: Session, organization_id:
     row = session.exec(
         select(Stylebook).where(
             Stylebook.organization_id == organization_id,
-            Stylebook.is_default == True,  # noqa: E712
+            Stylebook.is_default == true(),
         )
     ).first()
     if row is not None:

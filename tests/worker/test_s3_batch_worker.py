@@ -485,7 +485,7 @@ def test_execute_s3_batch_setup_fanout_and_finalize(batch_engine, monkeypatch):
 
     monkeypatch.setattr(s3_jobs, "_s3_client_from_env", _fake_s3)
 
-    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):  # noqa: ARG001
+    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):
         return {"s3_input": {"text": "stub"}}
 
     monkeypatch.setattr(run_jobs, "execute_graph", _stub_execute_graph)
@@ -585,7 +585,7 @@ def test_execute_run_replay_setup_clones_items(batch_engine, monkeypatch):
 
     monkeypatch.setattr(s3_jobs, "_s3_client_from_env", _fake_s3)
 
-    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):  # noqa: ARG001
+    def _stub_execute_graph(spec, node_runners=None, *, before_each_node=None, **kwargs):
         return {"s3_input": {"text": "stub"}}
 
     monkeypatch.setattr(run_jobs, "execute_graph", _stub_execute_graph)

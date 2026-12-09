@@ -75,7 +75,7 @@ def resolve_extract_litellm_model(params: Any, *, log_label: str) -> str:
                 project_id,
                 params,
             )
-    except Exception as exc:  # noqa: BLE001 - catalog optional in unit tests
+    except Exception as exc:
         logger.warning(
             "[%s] could not resolve catalog AI model; using legacy id: %s",
             log_label,

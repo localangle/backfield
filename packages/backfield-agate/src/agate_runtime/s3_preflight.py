@@ -158,7 +158,7 @@ def _read_object_bytes(s3_client: Any, *, bucket: str, key: str) -> bytes | None
     try:
         body: bytes = s3_client.get_object(Bucket=bucket, Key=key)["Body"].read()
         return body
-    except Exception:  # noqa: BLE001 — any read failure means the worker would skip it too
+    except Exception:
         return None
 
 

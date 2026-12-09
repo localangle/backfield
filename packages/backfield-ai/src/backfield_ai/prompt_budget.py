@@ -53,7 +53,7 @@ def resolve_model_context_limits(litellm_model: str) -> ModelContextLimits:
         import litellm
 
         info = litellm.get_model_info(model)
-    except Exception as exc:  # noqa: BLE001 - provider metadata is best-effort
+    except Exception as exc:
         logger.debug("LiteLLM get_model_info failed for %s: %s", model, exc)
         info = None
 
@@ -89,7 +89,7 @@ def count_message_tokens(litellm_model: str, messages: list[dict[str, str]]) -> 
         counted = litellm.token_counter(model=model, messages=messages)
         if isinstance(counted, int) and counted >= 0:
             return counted
-    except Exception as exc:  # noqa: BLE001 - best-effort counter
+    except Exception as exc:
         logger.debug("LiteLLM token_counter failed for %s: %s", model, exc)
 
     total_chars = sum(len(str(message.get("content", ""))) for message in messages)

@@ -8,6 +8,7 @@ from backfield_db import (
     SubstrateOrganizationMention,
     SubstrateOrganizationMentionOccurrence,
 )
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 MAX_SAMPLE_MENTIONS = 3
@@ -71,8 +72,8 @@ def sample_mention_texts_for_organization_canonicals(
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
-            SubstrateOrganizationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
+            SubstrateOrganizationMentionOccurrence.suppressed == false(),
         )
         .order_by(col(SubstrateOrganizationMentionOccurrence.id).desc())
     ).all()
@@ -109,7 +110,7 @@ def mention_counts_for_organization_canonicals(
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
     ).all()

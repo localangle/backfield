@@ -10,6 +10,7 @@ from backfield_db import (
     SubstratePerson,
     SubstratePersonMention,
 )
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 
@@ -28,7 +29,7 @@ def mention_counts_by_location_canonical(
         .where(
             col(SubstrateLocation.project_id).in_(project_ids),
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
     ).all()
@@ -77,7 +78,7 @@ def mention_counts_by_person_canonical(
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
     ).all()
@@ -129,7 +130,7 @@ def mention_counts_by_organization_canonical(
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
     ).all()

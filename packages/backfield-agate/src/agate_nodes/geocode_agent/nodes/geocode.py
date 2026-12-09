@@ -682,7 +682,7 @@ async def orchestrate_external_geocode(state: AgentState) -> AgentState:
 
         eval_cfg = state.get("evaluation_ai_model_config_id")
         if eval_cfg:
-            setattr(model, "_evaluation_ai_model_config_id", eval_cfg)
+            model._evaluation_ai_model_config_id = eval_cfg
 
         geo_lm = state.get("geographic_reasoning_llm_model")
         geo_cfg = state.get("geographic_reasoning_ai_model_config_id")
@@ -690,14 +690,14 @@ async def orchestrate_external_geocode(state: AgentState) -> AgentState:
         geo_est_cfg = state.get("geographic_estimation_ai_model_config_id")
         if isinstance(model, (Place, Address, Region, NaturalPlace, StreetRoad, Intersection)):
             if geo_lm:
-                setattr(model, "_geographic_reasoning_llm_model", geo_lm)
+                model._geographic_reasoning_llm_model = geo_lm
             if geo_cfg:
-                setattr(model, "_geographic_reasoning_ai_model_config_id", geo_cfg)
+                model._geographic_reasoning_ai_model_config_id = geo_cfg
             if isinstance(model, (Intersection, Region, NaturalPlace, StreetRoad)):
                 if geo_est_lm:
-                    setattr(model, "_geographic_estimation_llm_model", geo_est_lm)
+                    model._geographic_estimation_llm_model = geo_est_lm
                 if geo_est_cfg:
-                    setattr(model, "_geographic_estimation_ai_model_config_id", geo_est_cfg)
+                    model._geographic_estimation_ai_model_config_id = geo_est_cfg
 
         geocode_kwargs: dict = {
             "pelias_api_key": pelias_api_key,

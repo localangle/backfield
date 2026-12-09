@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from backfield_db import SubstrateArticle
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 from backfield_entities.public.article_geo_search import group_and_page_articles_by_mention_pairs
@@ -37,9 +38,9 @@ def collect_mention_article_pairs(
     filters = [
         entity_canonical_col == canonical_id,
         entity_model.project_id == project_id,
-        mention_model.deleted == False,  # noqa: E712
+        mention_model.deleted == false(),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
     nature_values = normalize_natures(natures)
     if nature_values:

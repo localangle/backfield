@@ -7,7 +7,7 @@ from datetime import date
 
 from backfield_db import SubstrateArticle, SubstrateLocation, SubstrateLocationMention
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import false, text
 from sqlmodel import Session, col, select
 
 from backfield_entities.public.article_geo_search import group_and_page_articles_by_mention_pairs
@@ -131,7 +131,7 @@ def filter_allowed_article_ids(
     stmt = select(SubstrateArticle.id).where(
         col(SubstrateArticle.id).in_(article_ids),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     )
     stmt = _apply_public_article_list_filters(
         stmt,
@@ -219,8 +219,8 @@ def _sqlite_matching_pairs(
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateLocationMention.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstrateLocationMention.deleted == false(),
         )
     )
     location_type = (params.location_type or "").strip()

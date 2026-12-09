@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from backfield_db import SubstrateArticle
 from pydantic import BaseModel
+from sqlalchemy import false
 from sqlmodel import Session, select
 
 from backfield_entities.public.article_metadata import distinct_meta_categories
@@ -27,7 +28,7 @@ def _distinct_article_field(
         select(column)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             column.isnot(None),
             column != "",
         )

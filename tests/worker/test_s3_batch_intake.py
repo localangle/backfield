@@ -132,7 +132,7 @@ def streaming_setup(batch_engine, monkeypatch):
 
     class _RecordingTask:
         @staticmethod
-        def apply_async(*, args: list[int], queue: str, countdown: int = 0) -> None:  # noqa: ARG004
+        def apply_async(*, args: list[int], queue: str, countdown: int = 0) -> None:
             queued.append((args[0], countdown))
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ak")

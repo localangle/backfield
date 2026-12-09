@@ -83,7 +83,6 @@ _LOCATION_STOP_WORDS: frozenset[str] = frozenset(
         "drive",
         "ln",
         "lane",
-        "ct",
         "court",
         "pl",
         "place",

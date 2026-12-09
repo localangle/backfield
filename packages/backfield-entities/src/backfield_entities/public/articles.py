@@ -16,7 +16,7 @@ from backfield_db import (
     SubstratePersonMention,
 )
 from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
-from sqlalchemy import func, literal, or_
+from sqlalchemy import false, func, literal, or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.ingest.article_external_identity import (
@@ -300,7 +300,7 @@ def public_articles_for_ids(
 def _active_articles_for_project(session: Session, project_id: int):
     return select(SubstrateArticle).where(
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     )
 
 
@@ -383,17 +383,17 @@ def _apply_public_article_list_filters(
         has_mentions_value = "location"
     if has_mentions_value == "location":
         mention_stmt = select(SubstrateLocationMention.article_id).where(
-            SubstrateLocationMention.deleted == False  # noqa: E712
+            SubstrateLocationMention.deleted == false()
         )
         stmt = stmt.where(col(SubstrateArticle.id).in_(mention_stmt))
     elif has_mentions_value == "person":
         mention_stmt = select(SubstratePersonMention.article_id).where(
-            SubstratePersonMention.deleted == False  # noqa: E712
+            SubstratePersonMention.deleted == false()
         )
         stmt = stmt.where(col(SubstrateArticle.id).in_(mention_stmt))
     elif has_mentions_value == "organization":
         mention_stmt = select(SubstrateOrganizationMention.article_id).where(
-            SubstrateOrganizationMention.deleted == False  # noqa: E712
+            SubstrateOrganizationMention.deleted == false()
         )
         stmt = stmt.where(col(SubstrateArticle.id).in_(mention_stmt))
 
@@ -547,7 +547,7 @@ def get_public_article(
         select(SubstrateArticle).where(
             SubstrateArticle.id == article_id,
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
     ).first()
     if article is None or article.id is None:

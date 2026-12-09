@@ -58,6 +58,7 @@ from backfield_entities.review.recommendation import (
     assign_tier,
     candidate_recommendation_from_reasons,
 )
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 from worker.substrate.canonical.adjudication import (
@@ -159,9 +160,9 @@ def _article_context_for_person(
         .join(SubstrateArticle, SubstrateArticle.id == SubstratePersonMention.article_id)
         .where(
             SubstratePersonMention.person_id == person_id,
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
         .order_by(col(SubstratePersonMention.updated_at).desc())
         .limit(1)

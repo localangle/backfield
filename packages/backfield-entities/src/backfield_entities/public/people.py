@@ -15,7 +15,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import case, exists, literal, or_
+from sqlalchemy import case, exists, false, literal, or_
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -166,7 +166,7 @@ def _mention_counts_by_canonical(
         .where(
             SubstratePerson.project_id == project_id,
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
     ).all()
@@ -191,7 +191,7 @@ def _story_counts_by_canonical(
         .where(
             SubstratePerson.project_id == project_id,
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
     ).all()
@@ -241,7 +241,7 @@ def _person_filters(
                 SubstratePerson.stylebook_person_canonical_id == StylebookPersonCanonical.id,
                 SubstratePerson.project_id == project_id,
                 SubstratePersonMention.person_id == SubstratePerson.id,
-                SubstratePersonMention.deleted == False,  # noqa: E712
+                SubstratePersonMention.deleted == false(),
                 col(SubstratePersonMention.nature).in_(natures),
             )
         )
@@ -253,7 +253,7 @@ def _person_filters(
             .where(
                 SubstratePerson.project_id == project_id,
                 col(SubstratePerson.stylebook_person_canonical_id).is_not(None),
-                SubstratePersonMention.deleted == False,  # noqa: E712
+                SubstratePersonMention.deleted == false(),
             )
             .group_by(SubstratePerson.stylebook_person_canonical_id)
             .having(func.count(col(SubstratePersonMention.id)) >= params.min_mentions)
@@ -420,9 +420,9 @@ def list_public_person_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstratePerson.stylebook_person_canonical_id == str(canon.id),
         SubstratePerson.project_id == project_id,
-        SubstratePersonMention.deleted == False,  # noqa: E712
+        SubstratePersonMention.deleted == false(),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
 
     count_stmt = (

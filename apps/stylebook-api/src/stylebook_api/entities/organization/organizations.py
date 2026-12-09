@@ -30,6 +30,7 @@ from backfield_entities.ingest.semantic_indexing.cleanup import (
 from backfield_entities.occurrence_spans import find_proven_occurrence_span
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import false
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -436,7 +437,7 @@ def delete_substrate_organization(
 
     mention_filters: list[ColumnElement[bool]] = [
         SubstrateOrganizationMention.organization_id == organization_id,
-        SubstrateOrganizationMention.deleted == False,  # noqa: E712
+        SubstrateOrganizationMention.deleted == false(),
     ]
     if article_id is not None:
         mention_filters.append(SubstrateOrganizationMention.article_id == article_id)
@@ -454,7 +455,7 @@ def delete_substrate_organization(
             .select_from(SubstrateOrganizationMention)
             .where(
                 SubstrateOrganizationMention.organization_id == organization_id,
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
             )
         )
         or 0

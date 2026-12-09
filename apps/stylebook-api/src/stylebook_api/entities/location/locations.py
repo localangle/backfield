@@ -31,6 +31,7 @@ from backfield_entities.ingest.semantic_indexing.reindex import (
 from backfield_entities.occurrence_spans import find_proven_occurrence_span
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import false
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
@@ -201,7 +202,7 @@ def _mention_counts(session: Session, location_ids: list[int]) -> dict[int, int]
         select(SubstrateLocationMention.location_id, func.count(col(SubstrateLocationMention.id)))
         .where(
             col(SubstrateLocationMention.location_id).in_(location_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocationMention.location_id)
     ).all()
@@ -661,7 +662,7 @@ def delete_location(
 
     mention_filters: list[ColumnElement[bool]] = [
         SubstrateLocationMention.location_id == location_id,
-        SubstrateLocationMention.deleted == False,  # noqa: E712
+        SubstrateLocationMention.deleted == false(),
     ]
     if article_id is not None:
         mention_filters.append(SubstrateLocationMention.article_id == article_id)
@@ -679,7 +680,7 @@ def delete_location(
             .select_from(SubstrateLocationMention)
             .where(
                 SubstrateLocationMention.location_id == location_id,
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
             )
         )
         or 0
@@ -755,9 +756,9 @@ def list_location_mentions(
 
     base_where: list[ColumnElement[bool]] = [
         SubstrateLocationMention.location_id == location_id,
-        SubstrateLocationMention.deleted == False,  # noqa: E712
+        SubstrateLocationMention.deleted == false(),
         SubstrateArticle.project_id == int(proj.id),
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
 
     count_stmt = (

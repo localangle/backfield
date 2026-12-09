@@ -15,7 +15,7 @@ from backfield_db import (
     SubstrateOrganizationMentionOccurrence,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import case, exists, literal
+from sqlalchemy import case, exists, false, literal
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -145,7 +145,7 @@ def _mention_counts_by_canonical(
         .where(
             SubstrateOrganization.project_id == project_id,
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
     ).all()
@@ -173,7 +173,7 @@ def _story_counts_by_canonical(
         .where(
             SubstrateOrganization.project_id == project_id,
             col(SubstrateOrganization.stylebook_organization_canonical_id).in_(canonical_ids),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
     ).all()
@@ -206,7 +206,7 @@ def _organization_filters(
                 == StylebookOrganizationCanonical.id,
                 SubstrateOrganization.project_id == project_id,
                 SubstrateOrganizationMention.organization_id == SubstrateOrganization.id,
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
                 col(SubstrateOrganizationMention.nature).in_(natures),
             )
         )
@@ -221,7 +221,7 @@ def _organization_filters(
             .where(
                 SubstrateOrganization.project_id == project_id,
                 col(SubstrateOrganization.stylebook_organization_canonical_id).is_not(None),
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
             )
             .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
             .having(func.count(col(SubstrateOrganizationMention.id)) >= params.min_mentions)
@@ -402,9 +402,9 @@ def list_public_organization_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstrateOrganization.stylebook_organization_canonical_id == str(canon.id),
         SubstrateOrganization.project_id == project_id,
-        SubstrateOrganizationMention.deleted == False,  # noqa: E712
+        SubstrateOrganizationMention.deleted == false(),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
 
     count_stmt = (

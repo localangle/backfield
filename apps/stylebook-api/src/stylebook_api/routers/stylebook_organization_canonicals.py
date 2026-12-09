@@ -32,7 +32,7 @@ from backfield_entities.entities.organization.types import (
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, exists, literal
+from sqlalchemy import case, exists, false, literal
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -162,7 +162,7 @@ def _canonical_filters(
                     == StylebookOrganizationCanonical.id,
                     col(SubstrateOrganization.project_id).in_(project_ids),
                     SubstrateOrganizationMention.organization_id == SubstrateOrganization.id,
-                    SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                    SubstrateOrganizationMention.deleted == false(),
                     SubstrateOrganizationMention.nature == nf,
                 )
             )
@@ -180,7 +180,7 @@ def _min_mentions_subquery(*, project_ids: list[int], min_mentions: int) -> Any:
         .where(
             col(SubstrateOrganization.project_id).in_(project_ids),
             col(SubstrateOrganization.stylebook_organization_canonical_id).is_not(None),
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateOrganizationMention.deleted == false(),
         )
         .group_by(SubstrateOrganization.stylebook_organization_canonical_id)
         .having(func.count(col(SubstrateOrganizationMention.id)) >= min_mentions)
@@ -255,7 +255,7 @@ def _first_occurrence_mention_text_by_organization_mention_id(
         select(SubstrateOrganizationMentionOccurrence)
         .where(
             col(SubstrateOrganizationMentionOccurrence.organization_mention_id).in_(mention_ids),
-            SubstrateOrganizationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateOrganizationMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstrateOrganizationMentionOccurrence.organization_mention_id),
@@ -693,9 +693,9 @@ def list_canonical_linked_substrates(
                 )
                 .where(
                     col(SubstrateOrganizationMention.organization_id).in_(organization_ids),
-                    SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                    SubstrateOrganizationMention.deleted == false(),
                     col(SubstrateArticle.project_id).in_(project_ids),
-                    SubstrateArticle.deleted == False,  # noqa: E712
+                    SubstrateArticle.deleted == false(),
                 )
                 .group_by(col(SubstrateOrganizationMention.organization_id))
             ).all()
@@ -757,9 +757,9 @@ def list_canonical_organization_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstrateOrganization.stylebook_organization_canonical_id == str(canon.id),
         col(SubstrateOrganization.project_id).in_(project_ids),
-        SubstrateOrganizationMention.deleted == False,  # noqa: E712
+        SubstrateOrganizationMention.deleted == false(),
         col(SubstrateArticle.project_id).in_(project_ids),
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
     if substrate_organization_id is not None:
         base_where.append(col(SubstrateOrganization.id) == int(substrate_organization_id))

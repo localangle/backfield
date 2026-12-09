@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from backfield_db import StylebookLocationAlias, StylebookLocationCanonical
-from sqlalchemy import or_
+from sqlalchemy import false, or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
@@ -54,7 +54,7 @@ def _sqlite_recall_chunk(
         )
         .where(
             StylebookLocationCanonical.stylebook_id == stylebook_id,
-            StylebookLocationAlias.suppressed == False,  # noqa: E712
+            StylebookLocationAlias.suppressed == false(),
             or_(*conds),
         )
         .distinct()
@@ -170,7 +170,7 @@ def load_canonical_match_features(
             by_id[str(c.id)] = c
     alias_filters = [
         col(StylebookLocationAlias.location_canonical_id).in_(canonical_ids),
-        StylebookLocationAlias.suppressed == False,  # noqa: E712
+        StylebookLocationAlias.suppressed == false(),
     ]
     if trusted_alias_only:
         alias_filters.append(StylebookLocationAlias.provenance != "substrate_ingest")

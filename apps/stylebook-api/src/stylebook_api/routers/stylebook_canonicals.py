@@ -30,7 +30,7 @@ from backfield_entities.geo.geometry_bind import GeometryBindError, assign_geojs
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, literal
+from sqlalchemy import case, false, literal
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -180,7 +180,7 @@ def _min_mentions_subquery(*, project_ids: list[int], min_mentions: int) -> Any:
         .where(
             col(SubstrateLocation.project_id).in_(project_ids),
             col(SubstrateLocation.stylebook_location_canonical_id).is_not(None),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
         .having(func.count(col(SubstrateLocationMention.id)) >= min_mentions)
@@ -785,9 +785,9 @@ def list_canonical_linked_substrates(
                 .join(SubstrateArticle, SubstrateArticle.id == SubstrateLocationMention.article_id)
                 .where(
                     col(SubstrateLocationMention.location_id).in_(location_ids),
-                    SubstrateLocationMention.deleted == False,  # noqa: E712
+                    SubstrateLocationMention.deleted == false(),
                     col(SubstrateArticle.project_id).in_(project_ids),
-                    SubstrateArticle.deleted == False,  # noqa: E712
+                    SubstrateArticle.deleted == false(),
                 )
                 .group_by(col(SubstrateLocationMention.location_id))
             ).all()
@@ -855,9 +855,9 @@ def list_canonical_location_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstrateLocation.stylebook_location_canonical_id == str(canon.id),
         col(SubstrateLocation.project_id).in_(project_ids),
-        SubstrateLocationMention.deleted == False,  # noqa: E712
+        SubstrateLocationMention.deleted == false(),
         col(SubstrateArticle.project_id).in_(project_ids),
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
     if substrate_location_id is not None:
         base_where.append(col(SubstrateLocation.id) == int(substrate_location_id))

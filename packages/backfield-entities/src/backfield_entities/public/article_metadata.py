@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from backfield_db import SubstrateArticle, SubstrateArticleMeta
 from pydantic import BaseModel, Field
+from sqlalchemy import false
 from sqlmodel import Session, select
 
 from backfield_entities.public.article_scope import get_public_article_row
@@ -40,7 +41,7 @@ def distinct_meta_categories(
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateArticleMeta.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             SubstrateArticleMeta.meta_type == meta_type_value,
             SubstrateArticleMeta.category != "",
         )
@@ -61,7 +62,7 @@ def list_public_article_meta_types(
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateArticleMeta.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
             SubstrateArticleMeta.meta_type != "",
         )
         .distinct()

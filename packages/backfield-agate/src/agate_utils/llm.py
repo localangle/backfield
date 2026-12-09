@@ -250,7 +250,7 @@ def call_llm(
                 else:
                     raise Exception(
                         f"Anthropic API call failed after {max_retries} attempts: {str(e)}"
-                    )
+                    ) from e
 
     elif model.strip().lower().startswith("gemini") or model.strip().lower().startswith("gemini/"):
         from backfield_ai.completion import completion_text_sync
@@ -568,7 +568,7 @@ def call_llm_with_image(
             else:
                 raise Exception(
                     f"OpenAI API call with image failed after {max_retries} attempts: {str(e)}"
-                )
+                ) from e
 
     # Should never reach here, but for type safety
     raise Exception("Unexpected error in call_llm_with_image")

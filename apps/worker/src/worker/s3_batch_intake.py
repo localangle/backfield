@@ -86,7 +86,7 @@ def fetch_object(s3_client: Any, *, bucket: str, listing: S3ObjectListing) -> Fe
             raw_bytes=raw_bytes,
             version_id=str(version_id) if version_id is not None else None,
         )
-    except Exception as exc:  # noqa: BLE001 — callers classify read failures as skipped
+    except Exception as exc:
         return FetchedObject(listing=listing, error=exc)
 
 

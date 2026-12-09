@@ -13,7 +13,7 @@ from backfield_db import (
     StylebookPersonAlias,
     StylebookPersonCanonical,
 )
-from sqlalchemy import func, or_, text
+from sqlalchemy import false, func, or_, text
 from sqlmodel import Session, col, select
 
 from backfield_entities.matching.contract import MatchEntityType
@@ -130,7 +130,7 @@ def _postgres_fuzzy(
         GROUP BY c.id
         ORDER BY sim DESC, c.id
         LIMIT :lim
-        """  # noqa: S608 - table names come from the fixed _TABLES map
+        """
     )
     rows = session.execute(stmt, {"q": query, "sid": stylebook_id, "lim": limit}).all()
     return [(str(row[0]), float(row[1] or 0.0)) for row in rows]
@@ -162,7 +162,7 @@ def _sqlite_fuzzy(
     alias_ids = session.exec(
         select(canonical.id)  # type: ignore[attr-defined]
         .join(alias, tables.alias_fk_column == canonical.id)  # type: ignore[attr-defined]
-        .where(*base_filters, alias.suppressed == False, or_(*alias_conditions))  # type: ignore[attr-defined]  # noqa: E712
+        .where(*base_filters, alias.suppressed == false(), or_(*alias_conditions))  # type: ignore[attr-defined]
         .distinct()
         .limit(limit)
     ).all()

@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 
 from backfield_db import BackfieldProject, StylebookConnection
 from pydantic import BaseModel, Field
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_
+from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link import (
@@ -227,7 +227,7 @@ def _counts(
             session,
             select(models.alias.id)
             .join(canonical, canonical.id == alias_canonical)
-            .where(canonical.stylebook_id == stylebook_id, models.alias.suppressed == False),  # noqa: E712
+            .where(canonical.stylebook_id == stylebook_id, models.alias.suppressed == false()),
         ),
         open_connections=_count(
             session,

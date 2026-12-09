@@ -80,7 +80,7 @@ def _register_pg_timeout_listeners(engine: Engine) -> None:
         return
 
     @event.listens_for(engine, "after_begin")
-    def _set_local_timeouts(session, transaction, connection) -> None:  # noqa: ARG001
+    def _set_local_timeouts(session, transaction, connection) -> None:
         if stmt_ms is not None:
             connection.execute(text(f"SET LOCAL statement_timeout = '{stmt_ms}ms'"))
         if lock_ms is not None:

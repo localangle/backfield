@@ -21,7 +21,7 @@ from backfield_db import (
     SubstratePersonMentionOccurrence,
 )
 from pydantic import BaseModel
-from sqlalchemy import func, literal, or_, union_all
+from sqlalchemy import false, func, literal, or_, union_all
 from sqlmodel import Session, col, select
 
 from backfield_entities.public.article_hub import (
@@ -204,8 +204,8 @@ def _location_mention_arm(
         .join(SubstrateLocation, SubstrateLocation.id == SubstrateLocationMention.location_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstrateLocationMention.deleted == false(),
         )
     )
     stmt = _apply_article_filters_to_mention_arm(stmt, params)
@@ -255,8 +255,8 @@ def _person_mention_arm(
         .join(SubstratePerson, SubstratePerson.id == SubstratePersonMention.person_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstratePersonMention.deleted == false(),
         )
     )
     stmt = _apply_article_filters_to_mention_arm(stmt, params)
@@ -311,8 +311,8 @@ def _organization_mention_arm(
         )
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstrateOrganizationMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstrateOrganizationMention.deleted == false(),
         )
     )
     stmt = _apply_article_filters_to_mention_arm(stmt, params)
@@ -618,7 +618,7 @@ def get_public_mention(
         select(SubstrateArticle).where(
             SubstrateArticle.id == item.article.id,
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
         )
     ).first()
     if article is None:
@@ -648,8 +648,8 @@ def _distinct_natures_for_arm(
         .join(entity_model, entity_model.id == entity_fk_col)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            mention_model.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            mention_model.deleted == false(),
             mention_model.nature.isnot(None),
             mention_model.nature != "",
         )
@@ -675,8 +675,8 @@ def _distinct_entity_field_for_arm(
         .join(entity_model, entity_model.id == entity_fk_col)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            mention_model.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            mention_model.deleted == false(),
             field_col.isnot(None),
             field_col != "",
         )
@@ -699,8 +699,8 @@ def _entity_types_with_mentions(session: Session, *, project_id: int) -> list[st
             .join(SubstrateArticle, SubstrateArticle.id == mention_model.article_id)
             .where(
                 SubstrateArticle.project_id == project_id,
-                SubstrateArticle.deleted == False,  # noqa: E712
-                mention_model.deleted == False,  # noqa: E712
+                SubstrateArticle.deleted == false(),
+                mention_model.deleted == false(),
             )
         ).one()
         if int(count) > 0:

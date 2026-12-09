@@ -7,7 +7,7 @@ from datetime import date
 
 from backfield_db import SubstrateArticle, SubstrateLocation, SubstrateLocationMention
 from pydantic import BaseModel, Field
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, false, text
 from sqlmodel import Session, col, select
 
 from backfield_entities.public.article_geo_cell_detail import (
@@ -204,8 +204,8 @@ def _sqlite_matching_triples(
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateLocationMention.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstrateLocationMention.deleted == false(),
         )
     )
     location_type = (filters.location_type or "").strip()

@@ -49,5 +49,5 @@ def test_resolve_description_model_honors_legacy_model_string() -> None:
 
 
 def test_resolve_embedding_model_config_id_requires_explicit_or_project_default() -> None:
-    with pytest.raises(Exception):
+    with pytest.raises(EmbeddingConfigurationError):
         _resolve_embedding_model_config_id({}, project_id=999_999)

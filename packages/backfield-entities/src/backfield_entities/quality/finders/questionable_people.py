@@ -15,6 +15,7 @@ from backfield_db import (
     SubstratePersonMention,
     SubstratePersonMentionOccurrence,
 )
+from sqlalchemy import false
 from sqlmodel import Session, col, func, select
 
 from backfield_entities.quality.dismissals import canonical_dismissal_key, load_dismissed_keys
@@ -239,7 +240,7 @@ def mention_counts_for_person_canonicals(
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
     ).all()
@@ -297,8 +298,8 @@ def _sample_mentions_for_person_canonicals(
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).in_(canonical_ids),
-            SubstratePersonMention.deleted == False,  # noqa: E712
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
         .order_by(col(SubstratePersonMentionOccurrence.id).desc())
     ).all()

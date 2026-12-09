@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from backfield_db import SubstrateLocationMentionOccurrence
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 
@@ -16,7 +17,7 @@ def first_occurrence_mention_text_by_mention_id(
         select(SubstrateLocationMentionOccurrence)
         .where(
             col(SubstrateLocationMentionOccurrence.location_mention_id).in_(mention_ids),
-            SubstrateLocationMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstrateLocationMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstrateLocationMentionOccurrence.location_mention_id),

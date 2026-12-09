@@ -134,7 +134,7 @@ class CsvPeopleImporter:
                             label=str(canon.label),
                         )
                     )
-            except Exception as exc:  # noqa: BLE001 - per-row boundary
+            except Exception as exc:
                 failed.append(ImportCsvFailedRow(row_index=i, error=str(exc)))
 
         if created:

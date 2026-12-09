@@ -8,7 +8,7 @@ from backfield_db import SubstrateLocation, SubstrateLocationMention
 from backfield_entities.entities.linking.substrate_actions import (
     dispose_orphan_substrate_without_requeue,
 )
-from sqlalchemy import func
+from sqlalchemy import false, func
 from sqlmodel import Session, select
 
 
@@ -62,7 +62,7 @@ def replace_machine_geography_for_article(
                 .select_from(SubstrateLocationMention)
                 .where(
                     SubstrateLocationMention.location_id == int(lid),
-                    SubstrateLocationMention.deleted == False,  # noqa: E712
+                    SubstrateLocationMention.deleted == false(),
                 )
             )
             or 0

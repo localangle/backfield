@@ -47,30 +47,36 @@ def _opens_pooled_session(node: ast.With) -> bool:
     return False
 
 
-def _nested_pooled_sessions(tree: ast.AST) -> list[tuple[str, int, int]]:
-    """Every (module, function, outer line, inner line) where a pooled Session nests."""
+def _nested_pooled_sessions_in_function(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[tuple[str, int, int]]:
     found: list[tuple[str, int, int]] = []
 
-    for func in ast.walk(tree):
-        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    def visit(node: ast.AST, outer_line: int | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            # Do not descend into a nested function: it runs with its own
+            # call stack and may legitimately open its own session.
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if isinstance(child, ast.With) and _opens_pooled_session(child):
+                if outer_line is not None:
+                    found.append((func.name, outer_line, child.lineno))
+                visit(child, child.lineno)
+            else:
+                visit(child, outer_line)
 
-        def visit(node: ast.AST, outer_line: int | None) -> None:
-            for child in ast.iter_child_nodes(node):
-                # Do not descend into a nested function: it runs with its own
-                # call stack and may legitimately open its own session.
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                if isinstance(child, ast.With) and _opens_pooled_session(child):
-                    if outer_line is not None:
-                        found.append((func.name, outer_line, child.lineno))
-                    visit(child, child.lineno)
-                else:
-                    visit(child, outer_line)
-
-        visit(func, None)
-
+    visit(func, None)
     return found
+
+
+def _nested_pooled_sessions(tree: ast.AST) -> list[tuple[str, int, int]]:
+    """Every (function, outer line, inner line) where a pooled Session nests."""
+    return [
+        violation
+        for func in ast.walk(tree)
+        if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for violation in _nested_pooled_sessions_in_function(func)
+    ]
 
 
 def test_job_modules_are_parseable() -> None:

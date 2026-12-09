@@ -8,7 +8,7 @@ from datetime import date
 
 from backfield_db import SubstrateArticle, SubstrateLocation, SubstrateLocationMention
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import false, text
 from sqlmodel import Session, col, select
 
 from backfield_entities.geo.h3_index import EARTH_RADIUS_KM, POINT_H3_RESOLUTION
@@ -273,8 +273,8 @@ def _sqlite_candidate_rows(
         .join(SubstrateArticle, SubstrateArticle.id == SubstrateLocationMention.article_id)
         .where(
             SubstrateArticle.project_id == project_id,
-            SubstrateArticle.deleted == False,  # noqa: E712
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateArticle.deleted == false(),
+            SubstrateLocationMention.deleted == false(),
         )
     )
     location_type = (params.location_type or "").strip()

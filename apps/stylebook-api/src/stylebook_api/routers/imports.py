@@ -60,7 +60,7 @@ def _enforce_request_size_limit(request: Request, *, approx_payload: object | No
         return
     try:
         n2 = len(json.dumps(approx_payload).encode("utf-8"))
-    except Exception:  # noqa: BLE001 - best-effort size guard
+    except Exception:
         return
     if n2 > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="payload exceeds 25MB")
@@ -380,7 +380,7 @@ class _GeoJsonLocationsImporter:
                     )
             except _ImportMetaJsonError as e:
                 failed.append(ImportGeoJSONFailedRow(feature_index=i, error=e.message))
-            except Exception as e:  # noqa: BLE001 - boundary layer; surface message per-row
+            except Exception as e:
                 failed.append(ImportGeoJSONFailedRow(feature_index=i, error=str(e)))
 
         if created:
@@ -678,7 +678,7 @@ def import_geojson_stylebook(
                 )
         except _ImportMetaJsonError as e:
             failed.append(ImportGeoJSONFailedRow(feature_index=i, error=e.message))
-        except Exception as e:  # noqa: BLE001 - per-row boundary
+        except Exception as e:
             failed.append(ImportGeoJSONFailedRow(feature_index=i, error=str(e)))
 
     if created:

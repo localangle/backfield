@@ -17,7 +17,7 @@ from backfield_db import (
     SubstrateLocationMentionOccurrence,
 )
 from pydantic import BaseModel, Field
-from sqlalchemy import case, exists, literal, or_
+from sqlalchemy import case, exists, false, literal, or_
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -152,7 +152,7 @@ def _mention_counts_by_canonical(
         .where(
             SubstrateLocation.project_id == project_id,
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
     ).all()
@@ -177,7 +177,7 @@ def _story_counts_by_canonical(
         .where(
             SubstrateLocation.project_id == project_id,
             col(SubstrateLocation.stylebook_location_canonical_id).in_(canonical_ids),
-            SubstrateLocationMention.deleted == False,  # noqa: E712
+            SubstrateLocationMention.deleted == false(),
         )
         .group_by(SubstrateLocation.stylebook_location_canonical_id)
     ).all()
@@ -223,7 +223,7 @@ def location_filters(
                 SubstrateLocation.stylebook_location_canonical_id == StylebookLocationCanonical.id,
                 SubstrateLocation.project_id == project_id,
                 SubstrateLocationMention.location_id == SubstrateLocation.id,
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
                 col(SubstrateLocationMention.nature).in_(natures),
             )
         )
@@ -235,7 +235,7 @@ def location_filters(
             .where(
                 SubstrateLocation.project_id == project_id,
                 col(SubstrateLocation.stylebook_location_canonical_id).is_not(None),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
+                SubstrateLocationMention.deleted == false(),
             )
             .group_by(SubstrateLocation.stylebook_location_canonical_id)
             .having(func.count(col(SubstrateLocationMention.id)) >= params.min_mentions)
@@ -416,9 +416,9 @@ def list_public_location_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstrateLocation.stylebook_location_canonical_id == str(canon.id),
         SubstrateLocation.project_id == project_id,
-        SubstrateLocationMention.deleted == False,  # noqa: E712
+        SubstrateLocationMention.deleted == false(),
         SubstrateArticle.project_id == project_id,
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
 
     count_stmt = (

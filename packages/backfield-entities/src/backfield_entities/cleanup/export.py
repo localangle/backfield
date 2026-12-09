@@ -10,7 +10,7 @@ from datetime import date, datetime
 
 from backfield_db import SubstrateArticle
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, func
+from sqlalchemy import exists, false, func
 from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.cursor import decode_cursor, encode_cursor
@@ -94,7 +94,7 @@ class ExportFilters(BaseModel):
 
 def mention_article_conditions(models: CleanupEntityModels, filters: ExportFilters) -> list[object]:
     """WHERE fragments restricting mentions to active ones inside the date range."""
-    conditions: list[object] = [models.mention.deleted == False]  # noqa: E712
+    conditions: list[object] = [models.mention.deleted == false()]
     if filters.mentioned_from is not None:
         conditions.append(SubstrateArticle.pub_date >= filters.mentioned_from)
     if filters.mentioned_to is not None:
@@ -187,7 +187,7 @@ def canonical_alias_counts(
         select(alias_canonical, func.count(models.alias.id))
         .where(
             col(alias_canonical).in_(canonical_ids),
-            models.alias.suppressed == False,  # noqa: E712
+            models.alias.suppressed == false(),
         )
         .group_by(alias_canonical)
     ).all()

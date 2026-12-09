@@ -265,7 +265,7 @@ def test_decide_organization_defers_on_ambiguous_strong_matches() -> None:
     engine = _engine()
     with Session(engine) as session:
         sb_id, pid = _seed_stylebook(session)
-        for i, slug in enumerate(("union-a", "union-b")):
+        for slug in ("union-a", "union-b"):
             session.add(
                 StylebookOrganizationCanonical(
                     stylebook_id=sb_id,

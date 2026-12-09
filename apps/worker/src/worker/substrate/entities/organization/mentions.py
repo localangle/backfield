@@ -26,7 +26,7 @@ from backfield_entities.entities.organization.types import ORGANIZATION_NATURE_V
 from backfield_entities.ingest.semantic_indexing.cleanup import (
     delete_semantic_documents_for_organization,
 )
-from sqlalchemy import func
+from sqlalchemy import false, func
 from sqlmodel import Session, col, select
 
 from worker.substrate.common import _WS_RE, _utcnow
@@ -185,7 +185,7 @@ def dispose_orphan_substrates_after_retired_mentions(
                 .select_from(SubstrateOrganizationMention)
                 .where(
                     SubstrateOrganizationMention.organization_id == int(oid),
-                    SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                    SubstrateOrganizationMention.deleted == false(),
                 )
             )
             or 0

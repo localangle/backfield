@@ -591,7 +591,9 @@ def patch_org_model_config(
         try:
             new_sid = int(new_raw)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="integration_secret_id must be an integer")
+            raise HTTPException(
+                status_code=400, detail="integration_secret_id must be an integer"
+            ) from None
         if new_sid <= 0:
             raise HTTPException(status_code=400, detail="integration_secret_id must be positive")
         assert_integration_secret_assignable_for_catalog_model(
@@ -735,7 +737,7 @@ def run_org_model_connection_test(
             )
         row.latest_test_status = "succeeded"
         row.latest_test_error = None
-    except Exception as exc:  # noqa: BLE001 — safe summary only on config row
+    except Exception as exc:
         row.latest_test_status = "failed"
         row.latest_test_error = str(exc)[:2000]
     row.latest_tested_at = now

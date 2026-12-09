@@ -20,6 +20,7 @@ from backfield_db import (
 )
 from backfield_db.semantic_indexing import SEMANTIC_EMBEDDING_STATUS_PENDING
 from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
+from sqlalchemy import false, true
 from sqlmodel import Session, SQLModel, col, create_engine, select
 from worker.substrate import persist_from_consolidated
 from worker.substrate.entities.registry import get_persist_handler, registered_consolidated_keys
@@ -402,7 +403,7 @@ def test_organizations_reingest_retires_stale_system_mentions() -> None:
         county_mention = session.exec(
             select(SubstrateOrganizationMention).where(
                 SubstrateOrganizationMention.organization_id == old_county_id,
-                SubstrateOrganizationMention.deleted == False,  # noqa: E712
+                SubstrateOrganizationMention.deleted == false(),
             )
         ).one()
         county_occ = session.exec(
@@ -587,7 +588,7 @@ def test_organizations_replace_reconciles_omissions_and_preserves_editorial_asso
         retired_shared_mention = session.exec(
             select(SubstrateOrganizationMention).where(
                 SubstrateOrganizationMention.organization_id == int(shared_organization.id),
-                SubstrateOrganizationMention.deleted == True,  # noqa: E712
+                SubstrateOrganizationMention.deleted == true(),
             )
         ).one()
         occurrences = session.exec(
@@ -831,7 +832,7 @@ def test_dispose_orphan_organization_linked_to_non_default_stylebook() -> None:
         default_sb = session.exec(
             select(Stylebook).where(
                 Stylebook.organization_id == project.organization_id,
-                Stylebook.is_default == True,  # noqa: E712
+                Stylebook.is_default == true(),
             )
         ).one()
         pinned_sb = Stylebook(

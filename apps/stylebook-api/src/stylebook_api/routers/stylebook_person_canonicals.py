@@ -32,7 +32,7 @@ from backfield_entities.entities.person.types import (
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, exists, literal
+from sqlalchemy import case, exists, false, literal
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, func, select
 
@@ -198,7 +198,7 @@ def _canonical_filters(
                     SubstratePerson.stylebook_person_canonical_id == StylebookPersonCanonical.id,
                     col(SubstratePerson.project_id).in_(project_ids),
                     SubstratePersonMention.person_id == SubstratePerson.id,
-                    SubstratePersonMention.deleted == False,  # noqa: E712
+                    SubstratePersonMention.deleted == false(),
                     SubstratePersonMention.nature == nf,
                 )
             )
@@ -213,7 +213,7 @@ def _min_mentions_subquery(*, project_ids: list[int], min_mentions: int) -> Any:
         .where(
             col(SubstratePerson.project_id).in_(project_ids),
             col(SubstratePerson.stylebook_person_canonical_id).is_not(None),
-            SubstratePersonMention.deleted == False,  # noqa: E712
+            SubstratePersonMention.deleted == false(),
         )
         .group_by(SubstratePerson.stylebook_person_canonical_id)
         .having(func.count(col(SubstratePersonMention.id)) >= min_mentions)
@@ -291,7 +291,7 @@ def _first_occurrence_mention_text_by_person_mention_id(
         select(SubstratePersonMentionOccurrence)
         .where(
             col(SubstratePersonMentionOccurrence.person_mention_id).in_(mention_ids),
-            SubstratePersonMentionOccurrence.suppressed == False,  # noqa: E712
+            SubstratePersonMentionOccurrence.suppressed == false(),
         )
         .order_by(
             col(SubstratePersonMentionOccurrence.person_mention_id),
@@ -730,9 +730,9 @@ def list_canonical_linked_substrates(
                 .join(SubstrateArticle, SubstrateArticle.id == SubstratePersonMention.article_id)
                 .where(
                     col(SubstratePersonMention.person_id).in_(person_ids),
-                    SubstratePersonMention.deleted == False,  # noqa: E712
+                    SubstratePersonMention.deleted == false(),
                     col(SubstrateArticle.project_id).in_(project_ids),
-                    SubstrateArticle.deleted == False,  # noqa: E712
+                    SubstrateArticle.deleted == false(),
                 )
                 .group_by(col(SubstratePersonMention.person_id))
             ).all()
@@ -797,9 +797,9 @@ def list_canonical_person_mentions(
     base_where: list[ColumnElement[bool]] = [
         SubstratePerson.stylebook_person_canonical_id == str(canon.id),
         col(SubstratePerson.project_id).in_(project_ids),
-        SubstratePersonMention.deleted == False,  # noqa: E712
+        SubstratePersonMention.deleted == false(),
         col(SubstrateArticle.project_id).in_(project_ids),
-        SubstrateArticle.deleted == False,  # noqa: E712
+        SubstrateArticle.deleted == false(),
     ]
     if substrate_person_id is not None:
         base_where.append(col(SubstratePerson.id) == int(substrate_person_id))

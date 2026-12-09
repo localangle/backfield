@@ -19,6 +19,7 @@ from backfield_events.cursor import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
+from sqlalchemy import false
 from sqlmodel import Session, col, select
 
 from core_api.deps import get_session
@@ -117,7 +118,7 @@ def list_public_events(
         select(BackfieldEvent)
         .where(
             BackfieldEvent.project_id == int(project.id),
-            BackfieldEvent.is_test == False,  # noqa: E712
+            BackfieldEvent.is_test == false(),
             col(BackfieldEvent.id) > after_sequence,
             col(BackfieldEvent.created_at) >= retention_floor,
         )
