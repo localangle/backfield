@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from agate_nodes.organization_extract.compact_expand import ORG_COMPACT_LEGEND
 
-COMPACT_OUTPUT_INSTRUCTIONS = """\
+COMPACT_OUTPUT_INSTRUCTIONS = (
+    """\
 Return ONLY compact JSON with this shape:
 {"organizations": [[name, type_code, role_in_story, nature_code, mentions, extras?], ...]}
 
@@ -37,6 +38,8 @@ Rules for compact output:
 - Do NOT emit nature_secondary_tags or organization_boundary in the core array.
 - Put organization_boundary in extras.b only for borderline cousin mentions.
 - Put nature_secondary_tags in extras.st only when non-empty.
+- Put also_known_as in extras.aka only when the article itself gives the organization
+  another name.
 - **Mentions point at numbered units; they never contain article text.** The article is
   shown as numbered units (`[12] Some sentence.`). This replaces any earlier description
   in this prompt of copying sentences or writing mention objects. Each mention is
@@ -47,4 +50,6 @@ Rules for compact output:
   The unit numbers in the example below are illustrative. `quote` is 1 only for a direct quotation.
 - If no organizations qualify, return {"organizations": []}.
 
-""" + ORG_COMPACT_LEGEND
+"""
+    + ORG_COMPACT_LEGEND
+)

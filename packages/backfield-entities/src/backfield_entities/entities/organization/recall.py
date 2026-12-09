@@ -26,11 +26,14 @@ from backfield_entities.matching.semantic import (
     semantic_similarity_by_canonical,
 )
 from backfield_entities.text.match_normalize import escape_ilike_metacharacters
+from backfield_entities.text.other_names import other_names_from_details
 
 ORGANIZATION_RECALL_MIN_SCORE = 40
 ORGANIZATION_RECALL_DEFAULT_LIMIT = 24
 # Exact label (100) or acronym expansion (90) is rules-level evidence of the same organization.
 ORGANIZATION_STRONG_NAME_SCORE = 90
+# Shortlist score for a canonical found only through an article-stated other name.
+ORGANIZATION_OTHER_NAME_SCORE = 90.0
 ORGANIZATION_FUZZY_POOL = 60
 
 
@@ -236,6 +239,91 @@ def _active_organization_canonicals(
     )
 
 
+# Acronyms this short (``UN``) match only exactly; fuzzy lookups on them pull in loose candidates.
+_EXACT_ONLY_OTHER_NAME_MAX_LENGTH = 2
+
+
+def organization_other_names(organization: SubstrateOrganization) -> list[str]:
+    """Other names the article gives for this organization (``also_known_as``)."""
+    return other_names_from_details(
+        organization.source_details_json,
+        primary_name=str(organization.name or organization.normalized_name or ""),
+    )
+
+
+def _other_name_canonicals(
+    session: Session, *, stylebook_id: int, organization: SubstrateOrganization
+) -> list[StylebookOrganizationCanonical]:
+    """Active canonicals whose label or alias names an article-stated other name."""
+    found: dict[str, StylebookOrganizationCanonical] = {}
+    for other_name in organization_other_names(organization):
+        norm = normalize_organization_text(other_name)
+        if not norm:
+            continue
+        exact_ids = set(
+            canonical_ids_from_organization_name_keys(
+                session, stylebook_id=stylebook_id, name_or_norm=norm
+            )
+        )
+        fuzzy_ids: set[str] = set()
+        if len(norm.replace(" ", "")) > _EXACT_ONLY_OTHER_NAME_MAX_LENGTH:
+            fuzzy_ids = {
+                cid
+                for cid, _sim in fuzzy_canonical_ids(
+                    session,
+                    entity_type="organization",
+                    stylebook_id=stylebook_id,
+                    queries=[norm],
+                    limit=ORGANIZATION_FUZZY_POOL,
+                )
+            }
+        for canon in _active_organization_canonicals(
+            session, stylebook_id=stylebook_id, canonical_ids=exact_ids | fuzzy_ids
+        ):
+            cid = str(canon.id)
+            _total, name_score = _score_canonical_for_organization(
+                norm=norm, type_norm=None, canon=canon
+            )
+            if cid in exact_ids or name_score >= ORGANIZATION_STRONG_NAME_SCORE:
+                found.setdefault(cid, canon)
+    return sorted(found.values(), key=lambda canon: (str(canon.label).lower(), str(canon.id)))
+
+
+def organization_canonical_ids_only_via_other_names(
+    session: Session, *, stylebook_id: int, organization: SubstrateOrganization
+) -> set[str]:
+    """Shortlisted canonicals that no lookup on the organization's own name surfaced."""
+    if not organization_other_names(organization):
+        return set()
+    shortlist = organization_match_shortlist(
+        session, stylebook_id=stylebook_id, organization=organization
+    )
+    return {
+        entry.canonical_id for entry in shortlist.entries if entry.channels == ["article_alias"]
+    }
+
+
+def _add_other_name_entries(
+    session: Session,
+    *,
+    stylebook_id: int,
+    organization: SubstrateOrganization,
+    entries: list[MatchEntry],
+) -> None:
+    by_id = {entry.canonical_id: entry for entry in entries}
+    for canon in _other_name_canonicals(
+        session, stylebook_id=stylebook_id, organization=organization
+    ):
+        cid = str(canon.id)
+        entry = by_id.get(cid)
+        if entry is None:
+            entry = MatchEntry(canonical_id=cid, label=str(canon.label), score=0.0)
+            entries.append(entry)
+            by_id[cid] = entry
+        entry.score = max(entry.score, ORGANIZATION_OTHER_NAME_SCORE)
+        merge_channel(entry, "article_alias", "article_other_name")
+
+
 def organization_match_shortlist(
     session: Session,
     *,
@@ -329,6 +417,9 @@ def organization_match_shortlist(
             merge_channel(entry, "semantic", "similar_mention_context")
         entries.append(entry)
 
+    _add_other_name_entries(
+        session, stylebook_id=stylebook_id, organization=organization, entries=entries
+    )
     entries.sort(key=lambda entry: (-entry.score, entry.label.lower(), entry.canonical_id))
     shortlist.entries = entries[:limit]
     return shortlist

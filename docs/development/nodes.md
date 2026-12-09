@@ -115,14 +115,16 @@ Decide explicitly whether output is:
 Use Pydantic models for structured boundaries and test output shape and failures.
 LLM work must flow through the existing call and usage tracking paths.
 
-### Other names (Person Extract)
+### Other names (Person and Organization Extract)
 
-Person Extract keeps `name` as the name the article mainly uses and lists any other names the
-article itself gives for the same person in `also_known_as` (a legal name behind a stage name, a
-nickname the story introduces, a former name). In the compact format the list rides in the
-extras object as `aka`. Names never come from general knowledge. Ingest stores up to three on the
-person's `source_details_json`, combined across articles, and matching uses them as described in
-[canonicalization](../architecture/canonicalization.md).
+Person Extract and Organization Extract keep `name` as the name the article mainly uses and list
+any other names the article itself gives for the same entity in `also_known_as`: a legal name
+behind a stage name or a nickname the story introduces for people, an acronym beside its full name
+or a former name for organizations. In the compact format the list rides in the extras object as
+`aka`. Names never come from general knowledge. When Organization Extract stitches an acronym to
+its full name across chunks, it keeps the other form in `also_known_as`. Ingest stores up to three
+on the row's `source_details_json`, combined across articles, and matching uses them as described
+in [canonicalization](../architecture/canonicalization.md).
 
 ### Person Enrich
 

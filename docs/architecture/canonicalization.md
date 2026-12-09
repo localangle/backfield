@@ -50,8 +50,9 @@ and `channels`. Retrieval channels:
   search, so Stylebooks without semantic indexing still match;
 - proximity (`proximity`, locations only): point canonicals within 50 m of a point location.
   Polygons and containment never count, and proximity alone is never `strong`;
-- article alias (`article_alias`, people): exact and fuzzy lookups on up to three other names the
-  article gives for the mention (`also_known_as`). These entries are never `strong`.
+- article alias (`article_alias`, people and organizations): exact and fuzzy lookups on up to
+  three other names the article gives for the mention (`also_known_as`). Organization names of two
+  characters or fewer match exactly only. These entries are never `strong`.
 
 `strong` means rules alone treat the entry as the same entity. The per-type rules below still
 decide; the matcher only replaces how candidates are found, so recall no longer scans the whole
@@ -144,6 +145,10 @@ candidates, policy creates a canonical; ambiguous recall is offered for review o
 Generated acronyms are recall-only evidence and use separate provenance; they cannot independently
 drive exact linking, and collisions defer. Literal acronym labels and editor-accepted aliases remain
 trusted identity evidence.
+
+Other names the article gives for an organization (an acronym beside its full name, a former name)
+follow the person rule: a match found only through one of them defers with a `matched_other_name`
+suggestion, including when the AI review picks that candidate.
 
 AI-assisted organization adjudication is closed-list. The normal link threshold is 0.9; the
 explicit compatible-type path uses its separate 0.75 threshold. Name-variant recall may run for

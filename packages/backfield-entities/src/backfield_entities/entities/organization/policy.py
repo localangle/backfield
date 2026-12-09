@@ -10,11 +10,13 @@ from sqlmodel import Session, col, select
 from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
     CanonicalPersistPlan,
+    other_name_defer_plan,
 )
 from backfield_entities.entities.organization.recall import (
     ORGANIZATION_RECALL_DEFAULT_LIMIT,
     canonical_ids_from_organization_name_keys,
     organization_match_shortlist,
+    organization_other_names,
     retrieve_organization_canonical_candidates,
 )
 from backfield_entities.entities.organization.types import (
@@ -374,9 +376,7 @@ def replan_organization_canonical_after_name_variants(
 ) -> CanonicalPersistPlan:
     """Re-run link/defer/materialize using LLM-suggested alternate names for recall."""
     cleaned = tuple(
-        s
-        for s in (str(v).strip() for v in variant_names)
-        if s and normalize_organization_text(s)
+        s for s in (str(v).strip() for v in variant_names) if s and normalize_organization_text(s)
     )
     plan = decide_organization_canonical_persist_plan(
         session,
@@ -463,13 +463,20 @@ def decide_organization_canonical_persist_plan(
             best_canonical_id=strong_matches[0],
         )
 
-    recall = retrieve_organization_canonical_candidates(
+    shortlist = organization_match_shortlist(
         session,
         stylebook_id=stylebook_id,
         organization=organization,
         limit=ORGANIZATION_RECALL_DEFAULT_LIMIT,
         extra_lookup_names=extra_lookup_names,
     )
+    recall = shortlist.as_pairs()
+    if recall and all(entry.channels == ["article_alias"] for entry in shortlist.entries):
+        return other_name_defer_plan(
+            other_names=organization_other_names(organization),
+            canonical_ids=[cid for cid, _label in recall],
+            kind="organization",
+        )
     if not recall:
         return CanonicalPersistPlan(
             decision=CanonicalPersistDecision.MATERIALIZE_NEW,
