@@ -154,7 +154,7 @@ ui-bootstrap:
 
 ui-typecheck:
 	cd packages/backfield-ui && npm ci
-	cd apps/agate-ui && npm ci && npm run sync-nodes && npx tsc --noEmit
+	cd apps/agate-ui && npm ci && npm run sync-nodes && npx tsc --noEmit && npm run lint
 	cd apps/stylebook-ui && npm ci && npx tsc --noEmit
 	cd apps/api-playground && npm ci && npm run lint
 

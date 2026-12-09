@@ -76,16 +76,14 @@ export default function NodePanel({
   skipDeleteConfirmation = false,
 }: NodePanelProps) {
   const { showConfirm } = useAppMessage()
-  if (!selectedNode) return null
-
-  const nodeMeta = nodeMetadata.find((m) => m.type === selectedNode.type)
-  const nodePanelTitle = nodeMeta?.label ?? getNodeLabel(String(selectedNode.type))
-  const nodeType = String(selectedNode.type ?? '')
+  const nodeType = String(selectedNode?.type ?? '')
+  const selectedNodeId = selectedNode?.id
 
   const rawNodeOutputs = currentRun?.node_outputs as Record<string, unknown> | undefined
-  const selectedNodeOutput = rawNodeOutputs
-    ? getNodeOutputById(rawNodeOutputs, selectedNode.id, nodeOutputLookupSpec ?? undefined)
-    : undefined
+  const selectedNodeOutput =
+    rawNodeOutputs && selectedNodeId != null
+      ? getNodeOutputById(rawNodeOutputs, selectedNodeId, nodeOutputLookupSpec ?? undefined)
+      : undefined
 
   const hasRunOutput = selectedNodeOutput !== undefined && selectedNodeOutput !== null
   const panelTabs = useMemo(
@@ -97,7 +95,12 @@ export default function NodePanel({
   useEffect(() => {
     if (panelTabs.length === 0) return
     setActiveTab(panelTabs[0]!)
-  }, [panelTabs, selectedNode.id])
+  }, [panelTabs, selectedNodeId])
+
+  if (!selectedNode) return null
+
+  const nodeMeta = nodeMetadata.find((m) => m.type === selectedNode.type)
+  const nodePanelTitle = nodeMeta?.label ?? getNodeLabel(String(selectedNode.type))
 
   const handleDelete = () => {
     if (skipDeleteConfirmation) {
