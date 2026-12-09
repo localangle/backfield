@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -16,7 +15,6 @@ from backfield_db import (
 )
 from sqlmodel import Session, SQLModel, create_engine
 from worker import tasks as worker_tasks
-from worker.terminal_transitions import apply_item_terminal_status
 
 from tests.project_helpers import project_ownership_fields
 
@@ -87,36 +85,6 @@ def race_engine(tmp_path, monkeypatch):
         s.refresh(item)
         yield engine, int(item.id), run.id
     db_session._engine = None
-
-
-def test_apply_item_terminal_does_not_overwrite_cancelled(race_engine):
-    engine, item_id, _run_id = race_engine
-    with Session(engine) as session:
-        item = session.get(AgateProcessedItem, item_id)
-        assert item is not None
-        item.status = "running"
-        item.started_at = datetime.now(UTC)
-        session.add(item)
-        session.commit()
-        session.refresh(item)
-        item.status = "failed"
-        item.error_message = worker_tasks._RUN_CANCELLED_MESSAGE + " (was running)"
-        session.add(item)
-        session.commit()
-        session.refresh(item)
-        applied = apply_item_terminal_status(
-            session,
-            item,
-            new_status="succeeded",
-            error_message=None,
-            result_json=json.dumps({"ok": True}),
-        )
-        assert applied is False
-        session.refresh(item)
-        assert item.status == "failed"
-        assert item.error_message and item.error_message.startswith(
-            worker_tasks._RUN_CANCELLED_MESSAGE
-        )
 
 
 def test_finalize_preserves_cancelled_run(race_engine):

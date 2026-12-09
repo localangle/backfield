@@ -25,11 +25,6 @@ from backfield_db import (
 from backfield_entities.quality.cluster_partition import (
     MAX_MENTION_SAMPLES_IN_PROMPT,
     CleanupClusterMember,
-    ClusterProposalDraft,
-    build_cluster_partition_prompt,
-    build_proposals_from_partition,
-    cluster_id_for_member_ids,
-    parse_cluster_partition_response,
 )
 from sqlmodel import Session, col, func, select
 
@@ -39,7 +34,6 @@ from worker.substrate.canonical.llm_call_policy import (
 )
 from worker.substrate.review.llm_auth import (
     call_llm_kwargs_from_overlay,
-    is_llm_auth_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -461,41 +455,3 @@ def run_cluster_partition_llm(
     return data
 
 
-def propose_for_cluster(
-    *,
-    check_id: str,
-    members: list[CleanupClusterMember],
-    model: str,
-    model_config_id: str | None,
-    api_key_overlay: dict[str, str],
-) -> list[ClusterProposalDraft]:
-    if len(members) < 2:
-        return []
-    cluster_id = cluster_id_for_member_ids([member.id for member in members])
-    prompt = build_cluster_partition_prompt(check_id=check_id, members=members)
-    try:
-        llm_data = run_cluster_partition_llm(
-            prompt=prompt,
-            model=model,
-            model_config_id=model_config_id,
-            api_key_overlay=api_key_overlay,
-        )
-    except Exception as exc:
-        if is_llm_auth_error(exc):
-            raise
-        logger.exception(
-            "review run cluster LLM failed check_id=%s cluster_id=%s",
-            check_id,
-            cluster_id,
-        )
-        return []
-    valid_ids = {member.id for member in members}
-    groups = parse_cluster_partition_response(llm_data, valid_member_ids=valid_ids)
-    if groups is None:
-        return []
-    return build_proposals_from_partition(
-        check_id=check_id,
-        cluster_id=cluster_id,
-        members=members,
-        groups=groups,
-    )
