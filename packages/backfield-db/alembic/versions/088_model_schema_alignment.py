@@ -57,10 +57,13 @@ def _recreate_project_workspace_fk(ondelete: str) -> None:
 
 
 def upgrade() -> None:
-    for name, table, column in _MISSING_INDEXES:
-        op.create_index(name, table, [column])
+    # Concurrent DDL keeps substrate and article writes available during release migration.
+    with op.get_context().autocommit_block():
+        for name, table, column in _MISSING_INDEXES:
+            op.create_index(name, table, [column], postgresql_concurrently=True)
     for name, table, _column in _DUPLICATE_UNIQUE_CONSTRAINTS:
-        op.drop_constraint(name, table, type_="unique")
+        # Not every older database has the implicit `<table>_<column>_key` constraint.
+        op.execute(f'ALTER TABLE "{table}" DROP CONSTRAINT IF EXISTS "{name}"')
     _recreate_project_workspace_fk("RESTRICT")
 
 
