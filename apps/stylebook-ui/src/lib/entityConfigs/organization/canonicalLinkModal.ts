@@ -9,7 +9,10 @@ import {
 } from "@/lib/api"
 import type { LinkPickTableRow } from "@/components/LinkPickTable"
 import { placeExtractTypeLabel } from "@/lib/place-extract-type-label"
-import type { CanonicalLinkModalConfig } from "@/lib/entityConfigs/canonicalLinkModalTypes"
+import {
+  MATCHED_OTHER_NAME_NOTE,
+  type CanonicalLinkModalConfig,
+} from "@/lib/entityConfigs/canonicalLinkModalTypes"
 
 function canonicalToSuggestedRow(c: CanonicalOrganization): SuggestedOrganizationCanonicalItem {
   return {
@@ -27,7 +30,7 @@ function suggestionToPickRow(s: SuggestedOrganizationCanonicalItem): LinkPickTab
       s.organization_type && String(s.organization_type).trim()
         ? placeExtractTypeLabel(s.organization_type)
         : "—",
-    address: "—",
+    address: s.matched_other_name ? MATCHED_OTHER_NAME_NOTE : "—",
   }
 }
 

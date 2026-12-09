@@ -1,5 +1,8 @@
 import type { LinkPickTableRow } from "@/components/LinkPickTable"
 
+/** Shown beside a suggestion found through another name the article gives. */
+export const MATCHED_OTHER_NAME_NOTE = "Matches another name in the article"
+
 export type CanonicalLinkModalTableConfig = {
   primaryColumnLabel?: string
   secondaryColumnLabel?: string

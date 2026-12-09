@@ -186,6 +186,8 @@ export interface SuggestedPersonCanonicalItem {
   label: string
   /** The server would link to this record without asking. */
   strong?: boolean
+  /** Found through another name the article gives, not the candidate's own name. */
+  matched_other_name?: boolean
   person_type?: string | null
   title?: string | null
   affiliation?: string | null

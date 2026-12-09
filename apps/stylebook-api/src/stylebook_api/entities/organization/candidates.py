@@ -561,6 +561,8 @@ class SuggestedCanonicalItem(BaseModel):
     canonical_id: str
     label: str
     strong: bool = False
+    # Found through another name the article gives, not the organization's own name.
+    matched_other_name: bool = False
     organization_type: str | None = None
 
 
@@ -627,6 +629,7 @@ def candidates_suggested_canonicals(
                 canonical_id=str(cid),
                 label=lab,
                 strong=entry.strong,
+                matched_other_name="article_alias" in entry.channels,
                 organization_type=ot,
             )
         )

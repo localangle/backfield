@@ -83,6 +83,8 @@ in [`cleanup.md`](cleanup.md#reviews-and-recommendations)), `changed_since_revie
 it once and links the rest. Person and organization candidates also carry `other_names`, the
 other names the article gives for them (empty when it gives none). Suggested-canonical responses mark a match `strong` when automatic
 matching would link to it without asking; the create dialog's "link instead" prompt uses that flag.
+Person and organization suggestions also set `matched_other_name` when the match came only through
+another name the article gives, and the link dialog notes it beside that entry.
 Recommendations come from ingest and from Stylebook reviews and change nothing until accepted.
 
 ## Connections and metadata

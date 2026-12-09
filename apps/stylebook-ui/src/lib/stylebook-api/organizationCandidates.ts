@@ -181,6 +181,8 @@ export interface SuggestedOrganizationCanonicalItem {
   label: string
   /** The server would link to this record without asking. */
   strong?: boolean
+  /** Found through another name the article gives, not the candidate's own name. */
+  matched_other_name?: boolean
   organization_type?: string | null
 }
 

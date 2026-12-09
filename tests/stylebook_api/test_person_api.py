@@ -25,6 +25,7 @@ from backfield_entities.canonical.link import (
     CANONICAL_LINK_LINKED,
     CANONICAL_LINK_PENDING,
 )
+from backfield_entities.entities.person.persist import create_standalone_canonical
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
@@ -911,3 +912,37 @@ def test_candidate_decision_errors_keep_their_http_statuses(
     assert created.status_code == 200
     assert accepted_twice.status_code == 409
     assert deferred_after_link.status_code == 409
+
+
+def test_suggested_canonicals_mark_a_match_through_another_name(
+    client: TestClient,
+    stylebook_test_engine: Engine,
+) -> None:
+    with Session(stylebook_test_engine) as s:
+        proj = s.exec(select(BackfieldProject).where(BackfieldProject.slug == "demo-proj")).one()
+        ws = s.get(BackfieldWorkspace, int(proj.workspace_id))  # type: ignore[arg-type]
+        canonical = create_standalone_canonical(
+            s, stylebook_id=int(ws.stylebook_id), label="Eric Jaglicic"
+        )
+        s.commit()
+        canonical_id = str(canonical.id)
+        sid = _add_pending_person(
+            s,
+            project_id=int(proj.id),
+            name="Blaxican",
+            normalized_name="blaxican",
+            fingerprint="fp-blaxican-other-name",
+        )
+        person = s.get(SubstratePerson, sid)
+        person.source_details_json = {"also_known_as": ["Eric Jaglicic"]}  # type: ignore[union-attr]
+        s.commit()
+
+    r = client.get(
+        f"/v1/people/candidates/{sid}/suggested-canonicals?project_slug=demo-proj",
+        headers=_service_headers(),
+    )
+    assert r.status_code == 200
+    suggestions = r.json()["suggestions"]
+    assert [s["canonical_id"] for s in suggestions] == [canonical_id]
+    assert suggestions[0]["matched_other_name"] is True
+    assert suggestions[0]["strong"] is False
