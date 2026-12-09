@@ -6,7 +6,9 @@ and organization administration screens.
 ## Guided flow builder
 
 Create, edit, and run routes share `GuidedFlowBuilder.tsx` and
-`components/flow-builder/`.
+`components/flow-builder/`. The page owns the step and selection state; pure graph helpers
+live in `guidedFlowModel.ts`, and loading, saving, add-node insertion, deletion, and
+bookend editing live in `use*.ts` hooks beside it.
 
 - The sequence is **Choose an input** → **Choose an output** → **Build your flow**.
 - Input bookends are Text, JSON, and S3. Output bookends are JSON Output, Backfield

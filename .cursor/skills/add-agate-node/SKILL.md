@@ -141,7 +141,7 @@ Each slice is a thin vertical path — demoable on its own.
 |-------|------|
 | Node package | `packages/backfield-agate/src/agate_nodes/<snake>/` |
 | Runtime registration | `packages/backfield-agate/src/agate_runtime/nodes/` + `NODE_RUNNERS` |
-| Worker | `apps/worker/src/worker/tasks.py` (uses registry; `DBOutput` special-cased) |
+| Worker | `apps/worker/src/worker/jobs/runs.py` (uses registry; `DBOutput` special-cased) |
 | Graph UI source | `agate_nodes/<snake>/ui/` |
 | Panel tabs (app) | `apps/agate-ui/src/lib/nodePanelTabs.ts` |
 | Sync | `apps/agate-ui/scripts/sync-nodes.js` |

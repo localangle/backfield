@@ -38,7 +38,7 @@ s3_output         text_input
 | Runtime re-export | `packages/backfield-agate/src/agate_runtime/nodes/<snake_case>.py` |
 | Runner registry | `packages/backfield-agate/src/agate_runtime/nodes/__init__.py` |
 | Async runner registry | `packages/backfield-agate/src/agate_runtime/runners.py` |
-| Worker execution | `apps/worker/src/worker/tasks.py` |
+| Worker execution | `apps/worker/src/worker/jobs/runs.py` |
 | Synced UI copy | `apps/agate-ui/src/nodes/<snake_case>/` |
 | Generated UI registry | `apps/agate-ui/src/nodes/registry.ts` |
 | Panel shell | `apps/agate-ui/src/components/NodePanel.tsx` |

@@ -8,7 +8,10 @@ description: Review and implement Backfield database changes. Use when editing S
 ## Quick Start
 
 1. Read `docs/architecture/database.md`, `docs/operations/migrations.md`, and the relevant runtime-configuration or deployment section.
-2. Inspect the owning models in `packages/backfield-db`.
+2. Inspect the owning models in `packages/backfield-db/src/backfield_db/`. Tables are grouped by
+   prefix: `tenancy_models.py`, `stylebook_models.py`, `ai_models.py`, `substrate_models.py`,
+   `agate_models.py`, and `event_models.py`, plus a few single-table `*_models.py` modules. New
+   models are exported from `backfield_db/__init__.py` and imported in `alembic/env.py`.
 3. Check affected API and worker call sites for naming or contract drift.
 4. Treat indexing decisions as part of the change, not an afterthought.
 5. Update database docs when schema behavior changes.

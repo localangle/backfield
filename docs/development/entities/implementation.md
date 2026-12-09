@@ -177,6 +177,7 @@ apps/stylebook-api/src/stylebook_api/
     stylebook_person_canonicals.py
     stylebook_organization_canonicals.py
     stylebook_cleanup.py
+    stylebook_cleanup_actions.py
     imports.py
     connections.py
 
