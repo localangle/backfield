@@ -44,6 +44,22 @@ def test_publish_waits_for_every_check() -> None:
     assert needs == job_names - {"publish-artifacts"}
 
 
+def test_test_job_runs_every_shard() -> None:
+    test_job = _CI.split("\n  test:\n", 1)[1].split("\n    steps:", 1)[0]
+    shards = re.search(r"shard: \[([\d, ]+)\]", test_job)
+    assert shards is not None
+    shard_numbers = [int(number) for number in shards.group(1).split(",")]
+    shard_count = len(shard_numbers)
+    assert shard_numbers == list(range(1, shard_count + 1))
+    assert f"BACKFIELD_TEST_SHARD: ${{{{ matrix.shard }}}}/{shard_count}" in test_job
+    assert "fail-fast: false" in test_job
+
+
+def test_ci_cancels_superseded_pull_request_runs_only() -> None:
+    assert "cancel-in-progress: true" in _CI
+    assert "github.event.pull_request.number || github.run_id" in _CI
+
+
 def test_ci_sets_default_read_permissions() -> None:
     assert "permissions:" in _CI
     assert "contents: read" in _CI

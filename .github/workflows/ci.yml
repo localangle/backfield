@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that PR's older run. Pushes to main each get their own
+# group, so no main run (or its artifact publish) is ever cancelled or queued behind another.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CANONICAL_REPO: localangle/backfield
 
@@ -28,8 +34,16 @@ jobs:
       - name: Workflow policy checks
         run: uv run pytest tests/test_ci_workflow_policy.py -q
 
+  # Each shard runs a stable, hash-based third of every test suite (see the root conftest.py).
   test:
+    name: test (shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      BACKFIELD_TEST_SHARD: ${{ matrix.shard }}/3
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
