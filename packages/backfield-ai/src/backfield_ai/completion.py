@@ -352,7 +352,7 @@ def _gpt5_reasoning_effort_for_simple_completion(litellm_model: str) -> str | No
     try:
         info = litellm.get_model_info(litellm_model)
     except Exception:
-        logger.warning(
+        logger.debug(
             "Could not resolve GPT-5 reasoning_effort for %s",
             litellm_model,
             exc_info=True,
