@@ -17,11 +17,13 @@ export default defineConfig({
     // Vite can resolve the package's nested copy and Link/NavLink lose Router context
     // ("Cannot destructure property 'basename' of useContext(...) as it is null").
     dedupe: ["react", "react-dom", "react-router", "react-router-dom"],
-    alias: {
-      "@": path.resolve(appRoot, "./src"),
-      "react-router-dom": path.resolve(appRoot, "./node_modules/react-router-dom"),
-      "react-router": path.resolve(appRoot, "./node_modules/react-router"),
-    },
+    // Exact-match the router packages so subpath imports such as react-router/dom
+    // still resolve through package exports.
+    alias: [
+      { find: "@", replacement: path.resolve(appRoot, "./src") },
+      { find: /^react-router-dom$/, replacement: path.resolve(appRoot, "./node_modules/react-router-dom") },
+      { find: /^react-router$/, replacement: path.resolve(appRoot, "./node_modules/react-router") },
+    ],
   },
   test: {
     environment: "jsdom",

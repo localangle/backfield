@@ -16,11 +16,13 @@ export default defineConfig({
     // Keep a single react-router instance so @backfield/ui Link/NavLink share
     // BrowserRouter context from this app (avoids null basename context crashes).
     dedupe: ['react', 'react-dom', 'react-router', 'react-router-dom'],
-    alias: {
-      '@': path.resolve(appRoot, './src'),
-      'react-router-dom': path.resolve(appRoot, './node_modules/react-router-dom'),
-      'react-router': path.resolve(appRoot, './node_modules/react-router'),
-    },
+    // Exact-match the router packages so subpath imports such as react-router/dom
+    // still resolve through package exports.
+    alias: [
+      { find: '@', replacement: path.resolve(appRoot, './src') },
+      { find: /^react-router-dom$/, replacement: path.resolve(appRoot, './node_modules/react-router-dom') },
+      { find: /^react-router$/, replacement: path.resolve(appRoot, './node_modules/react-router') },
+    ],
   },
   server: {
     host: '0.0.0.0',

@@ -124,7 +124,7 @@ def test_installed_litellm_map_includes_current_jev_presets() -> None:
         "typesafe:jev-1.13.0",
         "typesafe:jev-latest",
         "typesafe:jev-preview",
-        "openrouter:typesafe-jev-1.13",
+        "openrouter:~typesafe-jev-latest",
     } <= set(decision)
     for template in decision.values():
         slug = template.provider_model_id.rsplit("/", 1)[-1].lower()

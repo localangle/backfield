@@ -1649,7 +1649,7 @@ def test_ai_models_decision_curated_create(client: TestClient) -> None:
     assert {o["curated_id"] for o in decision_opts} >= {
         "typesafe:jev-latest",
         "typesafe:jev-preview",
-        "openrouter:typesafe-jev-1.13",
+        "openrouter:~typesafe-jev-latest",
     }
 
     created = client.post(
