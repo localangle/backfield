@@ -233,6 +233,15 @@ make up-detached
 
 Compose bind-mounts app and package source while retaining image-built `node_modules` in anonymous volumes. Stale volumes or images can break that alignment.
 
+## PostgreSQL cannot resize a shared memory segment
+
+`could not resize shared memory segment ... No space left on device` (often with
+`CONTEXT: parallel worker`) means PostgreSQL's parallel query workers filled the container's
+`/dev/shm`, not that the disk is full. Docker's default is 64 MB; local Compose gives the
+`postgres` service `shm_size: 1g`. An older container keeps its old size until it is recreated
+with `docker compose -f infra/docker-compose.yml up -d postgres`; the data volume is kept. Check
+the size with `docker exec infra-postgres-1 df -h /dev/shm`.
+
 ## Docker reports no space left
 
 Start with cleanup that preserves volumes:

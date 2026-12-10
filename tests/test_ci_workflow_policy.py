@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,31 @@ def test_publish_jobs_require_canonical_repo_and_configuration() -> None:
     assert "vars.AWS_ARTIFACT_PUBLISHER_ROLE_ARN != ''" in _CI
     assert "vars.BACKFIELD_ARTIFACT_BUCKET != ''" in _CI
     assert "github.repository == 'localangle/backfield'" in _RELEASE
+
+
+def test_publish_waits_for_every_check() -> None:
+    jobs_section = _CI.split("\njobs:\n", 1)[1]
+    job_names = set(re.findall(r"^  ([\w-]+):$", jobs_section, flags=re.MULTILINE))
+    publish = jobs_section.split("\n  publish-artifacts:\n", 1)[1]
+    needs_block = publish.split("    needs:\n", 1)[1].split("\n    runs-on:", 1)[0]
+    needs = set(re.findall(r"^      - ([\w-]+)$", needs_block, flags=re.MULTILINE))
+    assert needs == job_names - {"publish-artifacts"}
+
+
+def test_test_job_runs_every_shard() -> None:
+    test_job = _CI.split("\n  test:\n", 1)[1].split("\n    steps:", 1)[0]
+    shards = re.search(r"shard: \[([\d, ]+)\]", test_job)
+    assert shards is not None
+    shard_numbers = [int(number) for number in shards.group(1).split(",")]
+    shard_count = len(shard_numbers)
+    assert shard_numbers == list(range(1, shard_count + 1))
+    assert f"BACKFIELD_TEST_SHARD: ${{{{ matrix.shard }}}}/{shard_count}" in test_job
+    assert "fail-fast: false" in test_job
+
+
+def test_ci_cancels_superseded_pull_request_runs_only() -> None:
+    assert "cancel-in-progress: true" in _CI
+    assert "github.event.pull_request.number || github.run_id" in _CI
 
 
 def test_ci_sets_default_read_permissions() -> None:

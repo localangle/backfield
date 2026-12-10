@@ -20,6 +20,8 @@ services:
       context: .
       dockerfile: postgres/Dockerfile
     image: backfield-postgres:16-3.4-pgvector
+    # Docker's 64 MB /dev/shm default is too small for parallel query workers on a large catalog.
+    shm_size: 1g
     # Log any statement that waits on a lock longer than deadlock_timeout, with the lock holder.
     command: ["postgres", "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s"]
     environment:

@@ -129,8 +129,8 @@ format:
 	uv run ruff format packages apps tests
 
 test:
-	uv run pytest packages/backfield-agate/tests packages/backfield-auth/tests packages/backfield-db/tests packages/backfield-cli/tests packages/backfield-events/tests packages/backfield-observability/tests -q
-	uv run pytest tests -q
+	uv run pytest packages/backfield-agate/tests packages/backfield-auth/tests packages/backfield-db/tests packages/backfield-cli/tests packages/backfield-events/tests packages/backfield-observability/tests -q -n auto
+	uv run pytest tests -q -n auto
 
 smoke:
 	uv run python -u tests/smoke/golden_path_stack.py

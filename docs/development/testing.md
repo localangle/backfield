@@ -11,7 +11,10 @@ make test
 
 `make lint` runs Ruff across `packages`, `apps`, and `tests`.
 
-`make test` runs package unit tests under `packages/*/tests` and the root `tests/` suite.
+`make test` runs package unit tests under `packages/*/tests` and the root `tests/` suite. Both
+run in parallel across all CPU cores with `pytest-xdist`, so tests must not share files, ports, or
+database state; use `tmp_path` and per-test engines. Running `uv run pytest <path>` directly stays
+serial, which is easier for debugging a single failure.
 
 For UI changes, also run frontend typecheck and unit tests, then build the affected production bundle:
 
@@ -169,7 +172,7 @@ On pull requests and pushes that run CI:
 2. runs `make lint`
 3. runs `make ui-typecheck ui-test`, builds all three production UIs, and checks same-origin bundles
 4. builds the production API and worker images
-5. runs `make test`
+5. runs `make test` split across three machines (see below)
 6. secret-scans the tree
 7. starts backend Compose services, waits for API health, seeds a fixed smoke user with
    `backfield seed`, and runs **`make smoke-fast`**
@@ -179,6 +182,15 @@ canonical** workflows: the `localangle/backfield` repository, on pushes or on pu
 head branch is in the same repository. That job requires `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`
 as a repository secret. Fork pull requests do not receive those secrets and are expected to rely on
 `smoke-fast` plus lint/test/UI/image checks.
+
+All checks, including both smoke jobs, start in parallel; each smoke job builds its own stack on a
+fresh database. Artifact publishing waits for every check. A new push to a pull request cancels
+that pull request's older run; runs on `main` are never cancelled.
+
+The `test` job runs as three shards, `test (shard 1/3)` through `test (shard 3/3)`. Each sets
+`BACKFIELD_TEST_SHARD` (for example `2/3`), and the root `conftest.py` keeps a stable, hash-based
+third of every test suite, so new tests and folders are covered automatically. To reproduce one
+shard locally, run `BACKFIELD_TEST_SHARD=2/3 make test`.
 
 Successful pushes to `main` on the canonical repository may additionally publish immutable
 production artifacts when artifact publisher configuration is present. See
