@@ -180,6 +180,9 @@ head branch is in the same repository. That job requires `OPENAI_API_KEY` or `AN
 as a repository secret. Fork pull requests do not receive those secrets and are expected to rely on
 `smoke-fast` plus lint/test/UI/image checks.
 
+All checks, including both smoke jobs, start in parallel; each smoke job builds its own stack on a
+fresh database. Artifact publishing waits for every check.
+
 Successful pushes to `main` on the canonical repository may additionally publish immutable
 production artifacts when artifact publisher configuration is present. See
 [deployment](../operations/deployment.md).

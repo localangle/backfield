@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +33,15 @@ def test_publish_jobs_require_canonical_repo_and_configuration() -> None:
     assert "vars.AWS_ARTIFACT_PUBLISHER_ROLE_ARN != ''" in _CI
     assert "vars.BACKFIELD_ARTIFACT_BUCKET != ''" in _CI
     assert "github.repository == 'localangle/backfield'" in _RELEASE
+
+
+def test_publish_waits_for_every_check() -> None:
+    jobs_section = _CI.split("\njobs:\n", 1)[1]
+    job_names = set(re.findall(r"^  ([\w-]+):$", jobs_section, flags=re.MULTILINE))
+    publish = jobs_section.split("\n  publish-artifacts:\n", 1)[1]
+    needs_block = publish.split("    needs:\n", 1)[1].split("\n    runs-on:", 1)[0]
+    needs = set(re.findall(r"^      - ([\w-]+)$", needs_block, flags=re.MULTILINE))
+    assert needs == job_names - {"publish-artifacts"}
 
 
 def test_ci_sets_default_read_permissions() -> None:
