@@ -55,11 +55,14 @@ export function customSlugError(raw: string, kind: 'record type' | 'field name')
 }
 
 export function newUserAddedRecordKey(): string {
-  const uuid =
-    typeof crypto !== 'undefined' && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  // crypto.randomUUID only exists on secure (HTTPS or localhost) pages; getRandomValues works everywhere.
+  const uuid = crypto.randomUUID ? crypto.randomUUID() : randomHexId()
   return `${USER_ADDED_RECORD_KEY_PREFIX}${uuid}`
+}
+
+function randomHexId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function cloneJson<T>(value: T): T {
