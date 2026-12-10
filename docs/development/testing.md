@@ -11,7 +11,10 @@ make test
 
 `make lint` runs Ruff across `packages`, `apps`, and `tests`.
 
-`make test` runs package unit tests under `packages/*/tests` and the root `tests/` suite.
+`make test` runs package unit tests under `packages/*/tests` and the root `tests/` suite. Both
+run in parallel across all CPU cores with `pytest-xdist`, so tests must not share files, ports, or
+database state; use `tmp_path` and per-test engines. Running `uv run pytest <path>` directly stays
+serial, which is easier for debugging a single failure.
 
 For UI changes, also run frontend typecheck and unit tests, then build the affected production bundle:
 
