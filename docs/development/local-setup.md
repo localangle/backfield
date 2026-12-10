@@ -10,7 +10,8 @@ Install:
 - Python 3.11 (`uv` reads it from `.python-version` and downloads it if needed)
 - [uv](https://docs.astral.sh/uv/)
 - Docker Engine with Compose v2
-- Node.js 20 when building, typechecking, or testing the UIs outside Docker (`.nvmrc` pins it).
+- Node.js 20 (20.19 or later, which Vite 7 requires) when building, typechecking, or testing the UIs
+  outside Docker (`.nvmrc` pins it).
   Node 25 and later enable a built-in `localStorage` that breaks jsdom storage in UI tests.
 
 Run commands from the repository root.
