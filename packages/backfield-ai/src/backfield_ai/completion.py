@@ -350,21 +350,18 @@ def _gpt5_reasoning_effort_for_simple_completion(litellm_model: str) -> str | No
     if not model_id.startswith("gpt-5"):
         return None
     try:
-        from litellm.llms.openai.chat.gpt_5_transformation import OpenAIGPT5Config
-
-        cfg = OpenAIGPT5Config()
-        if not cfg.is_model_gpt_5_model(litellm_model):
-            return None
-        if cfg._supports_reasoning_effort_level(litellm_model, "none"):
-            return "none"
-        if cfg._supports_reasoning_effort_level(litellm_model, "minimal"):
-            return "minimal"
+        info = litellm.get_model_info(litellm_model)
     except Exception:
-        logger.debug(
+        logger.warning(
             "Could not resolve GPT-5 reasoning_effort for %s",
             litellm_model,
             exc_info=True,
         )
+        return None
+    if info.get("supports_none_reasoning_effort"):
+        return "none"
+    if info.get("supports_minimal_reasoning_effort"):
+        return "minimal"
     return None
 
 
