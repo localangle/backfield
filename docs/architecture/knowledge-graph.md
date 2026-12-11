@@ -379,11 +379,14 @@ not qualify (Chicago Public Schools ↮ Chicago). Other extracted metadata remai
 hint for the model. Every model proposal must identify its candidate and copy an exact quote from
 that pair's evidence packet.
 
-The model returns one explicit `link=true|false` judgment for every submitted pair. Only
-`link=true` decisions continue through quote, nature, confidence, and endpoint validation;
-`link=false` is authoritative and records a `model_declined` skip. An affirmative decision is also
-rejected when its rationale says the evidence does not establish a relationship. This consistency
-gate is nature-independent and does not add another model call.
+The model returns one explicit `link=true|false` judgment for every submitted pair. Declines may
+be short (`candidate_id`, `link=false`, and a one-line reason) so unrelated pairs do not burn
+output tokens on empty nature, endpoint, description, and quote fields. Only `link=true`
+decisions continue through quote, nature, confidence, and endpoint validation; `link=false` is
+authoritative and records a `model_declined` skip. An affirmative decision is also rejected when
+its rationale says the evidence does not establish a relationship. This consistency gate is
+nature-independent and does not add another model call. The evidence-pairs prompt version is
+`auto_connections_v7`.
 
 Linked entities are capped at **32 per type** for inference, but entities that participate in same- or
 adjacent-sentence pair evidence are reserved before occurrence-ranked truncation so high-signal

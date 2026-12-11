@@ -87,7 +87,12 @@ class AutoConnectionEdgeProposal(BaseModel):
 
 
 class AutoConnectionCandidateDecision(BaseModel):
-    """Model judgment for one candidate pair before edge validation."""
+    """Model judgment for one candidate pair before edge validation.
+
+    Declines may omit nature, endpoints, description, quote, and asserted_currentness,
+    but every decision needs a non-empty reason. Affirmative links still carry the
+    full fields; those are validated later.
+    """
 
     candidate_id: str = Field(min_length=1)
     link: bool
@@ -98,7 +103,7 @@ class AutoConnectionCandidateDecision(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     quote: str = ""
     reason: str = Field(min_length=1)
-    asserted_currentness: AssertedConnectionCurrentness
+    asserted_currentness: AssertedConnectionCurrentness = "unspecified"
 
     @field_validator("candidate_id", "reason")
     @classmethod
