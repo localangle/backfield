@@ -84,19 +84,21 @@ def build_candidate_batch_prompt(
         "- Set link=true only when you would publish the relationship as a fact.\n"
         "- Set link=false when the evidence does not establish a direct relationship, "
         "including uncertainty, co-mention, proximity, shared events, or metadata alone.\n"
-        "- The reason must explain and agree with the link judgment.\n"
         "- Article evidence must state or strongly entail a direct relationship.\n"
         "- Lower-trust hints may help interpret article evidence but never prove a relationship.\n"
         "- Do not infer a relationship from co-mention, proximity, shared event, "
         "or metadata alone.\n"
+        "- For link=false, return candidate_id, link=false, and a short one-line reason "
+        "(omit nature, endpoints, description, quote, and asserted_currentness).\n"
         "- For link=true, copy the supporting quote exactly from that candidate's "
-        "article_evidence and use only the submitted endpoints and one allowed nature.\n"
-        "- For link=false, use null nature and empty endpoint, description, and quote fields.\n"
-        "- Return asserted_currentness for every decision.\n"
-        "- For a dynamic nature, use current only when the quoted wording presents the "
-        "relationship as ongoing at the article reference time; use former when it explicitly "
-        "presents the relationship as ended or historical; otherwise use unspecified.\n"
-        "- For a static nature or link=false, use unspecified.\n"
+        "article_evidence and use only the submitted endpoints and one allowed nature. "
+        "Include description, nature, confidence, quote, reason, and asserted_currentness.\n"
+        "- The reason must explain and agree with the link judgment.\n"
+        "- For a dynamic nature on link=true, use current only when the quoted wording "
+        "presents the relationship as ongoing at the article reference time; use former "
+        "when it explicitly presents the relationship as ended or historical; otherwise "
+        "use unspecified.\n"
+        "- For a static nature on link=true, use unspecified.\n"
         "- Do not treat an old publication date alone as evidence that a relationship ended.\n"
         "- Prefer leads over works_for when leadership is explicit.\n"
         "- Athletes on a sports team use plays_for; coaches use coaches.\n"
@@ -109,8 +111,11 @@ def build_candidate_batch_prompt(
         "R-Springfield, indicate they represent that place; use represents.\n"
         "- For link=true, confidence must be at least 0.9; prefer link=false when uncertain.\n\n"
         f"Candidates:\n{candidate_section}\n\n"
-        'Return JSON only: {"decisions": [{"candidate_id": "candidate-...", '
-        '"link": true, "from_entity_id": "...", "to_entity_id": "...", '
-        '"description": "...", "nature": "...", "confidence": 0.95, '
-        '"quote": "...", "reason": "...", "asserted_currentness": "current"}]}'
+        "Return JSON only: "
+        '{"decisions": [{"candidate_id": "candidate-...", "link": false, '
+        '"reason": "Co-mention only; no direct relationship."}, '
+        '{"candidate_id": "candidate-...", "link": true, "from_entity_id": "...", '
+        '"to_entity_id": "...", "description": "...", "nature": "...", '
+        '"confidence": 0.95, "quote": "...", "reason": "...", '
+        '"asserted_currentness": "current"}]}'
     )

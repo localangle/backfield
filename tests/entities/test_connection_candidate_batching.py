@@ -198,7 +198,24 @@ def test_specialized_nature_requires_quote_level_support() -> None:
     assert result.counts.skip_reasons["nature_not_supported_by_quote"] == 1
 
 
-def test_link_decision_requires_asserted_currentness() -> None:
+def test_link_decision_requires_reason() -> None:
+    candidate = _candidate(1)
+    decision = _link_decision(candidate)
+    decision["reason"] = ""
+
+    result = classify_candidate_batches(
+        candidates=(candidate,),
+        model="test",
+        model_config_id=None,
+        call_llm=lambda *_args, **_kwargs: json.dumps({"decisions": [decision]}),
+        max_requests=1,
+    )
+
+    assert result.edges == ()
+    assert result.counts.skip_reasons["malformed_decision"] == 1
+
+
+def test_link_decision_defaults_asserted_currentness() -> None:
     candidate = _candidate(1)
     decision = _link_decision(candidate)
     decision.pop("asserted_currentness")
@@ -211,8 +228,8 @@ def test_link_decision_requires_asserted_currentness() -> None:
         max_requests=1,
     )
 
-    assert result.edges == ()
-    assert result.counts.skip_reasons["malformed_decision"] == 1
+    assert len(result.edges) == 1
+    assert result.edges[0].asserted_currentness == "unspecified"
 
 
 def test_model_threads_receive_tracking_context() -> None:
@@ -284,6 +301,54 @@ def test_model_decline_is_authoritative() -> None:
 
     assert result.edges == ()
     assert result.counts.skip_reasons["model_declined"] == 1
+
+
+def test_short_model_decline_is_accepted() -> None:
+    candidate = _candidate(1)
+
+    def call_llm(prompt: str, **_kwargs: object) -> str:
+        assert "short one-line reason" in prompt
+        assert "omit nature" in prompt
+        return json.dumps(
+            {
+                "decisions": [
+                    {
+                        "candidate_id": candidate.candidate_id,
+                        "link": False,
+                        "reason": "Co-mention only; no direct relationship.",
+                    }
+                ]
+            }
+        )
+
+    result = classify_candidate_batches(
+        candidates=(candidate,),
+        model="test",
+        model_config_id=None,
+        call_llm=call_llm,
+        max_requests=1,
+    )
+
+    assert result.edges == ()
+    assert result.counts.skip_reasons["model_declined"] == 1
+    assert result.counts.malformed_proposals == 0
+
+
+def test_short_model_decline_requires_reason() -> None:
+    candidate = _candidate(1)
+
+    result = classify_candidate_batches(
+        candidates=(candidate,),
+        model="test",
+        model_config_id=None,
+        call_llm=lambda *_a, **_k: json.dumps(
+            {"decisions": [{"candidate_id": candidate.candidate_id, "link": False}]}
+        ),
+        max_requests=1,
+    )
+
+    assert result.edges == ()
+    assert result.counts.skip_reasons["malformed_decision"] == 1
 
 
 def test_affirmative_decision_with_declining_reason_is_rejected() -> None:
