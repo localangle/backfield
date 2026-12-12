@@ -785,6 +785,7 @@ def cancel_run(
 @router.get("/{run_id}/status", response_model=RunStatusOut)
 def get_run_status(
     run_id: str,
+    include_graph_spec_snapshot: bool = True,
     session: Session = Depends(get_session),
     auth: dict[str, Any] = Depends(get_auth),
 ):
@@ -794,7 +795,11 @@ def get_run_status(
     pid = graph_project_id(session, r.graph_id)
     if pid:
         require_project_access(session, auth, pid)
-    return serialize_run_status(session, r)
+    return serialize_run_status(
+        session,
+        r,
+        include_graph_spec_snapshot=include_graph_spec_snapshot,
+    )
 
 
 @router.get("/{run_id}/items", response_model=ProcessedItemsPageOut)

@@ -513,6 +513,35 @@ def test_list_runs_supports_lightweight_list(monkeypatch, client: TestClient):
     assert rows[0]["graph_spec_snapshot_json"] is None
 
 
+def test_run_status_can_omit_graph_spec_snapshot(monkeypatch, client: TestClient):
+    monkeypatch.setattr(runs.celery_app, "send_task", lambda *_a, **_k: None)
+
+    project = _post_project(client, name="Status Poll", slug="status-poll").json()
+    graph = client.post(
+        "/graphs",
+        json={
+            "name": "Status Flow",
+            "project_id": project["id"],
+            "spec": _minimal_text_input_spec(name="status_flow"),
+        },
+    ).json()
+    run = client.post("/runs", json={"graph_id": graph["id"]}).json()
+    assert run["graph_spec_snapshot_json"]
+
+    full = client.get(f"/runs/{run['id']}/status").json()
+    assert full["graph_spec_snapshot_json"] == run["graph_spec_snapshot_json"]
+    assert full["flow_changed_since_run"] is False
+
+    light = client.get(
+        f"/runs/{run['id']}/status?include_graph_spec_snapshot=false",
+    ).json()
+    assert light["id"] == run["id"]
+    assert light["graph_spec_snapshot_json"] is None
+    assert light["flow_changed_since_run"] is False
+    assert light["total_items"] == full["total_items"]
+    assert light["status"] == full["status"]
+
+
 def test_run_graph_spec_snapshot_and_flow_changed(monkeypatch, client: TestClient):
     monkeypatch.setattr(runs.celery_app, "send_task", lambda *args, **kwargs: None)
 
