@@ -97,7 +97,12 @@ def serialize_run(session: Session, r: AgateRun) -> RunOut:
     )
 
 
-def serialize_run_status(session: Session, r: AgateRun) -> RunStatusOut:
+def serialize_run_status(
+    session: Session,
+    r: AgateRun,
+    *,
+    include_graph_spec_snapshot: bool = True,
+) -> RunStatusOut:
     pid = graph_project_id(session, r.graph_id)
     (
         total_items,
@@ -130,7 +135,7 @@ def serialize_run_status(session: Session, r: AgateRun) -> RunStatusOut:
         needs_attention_items=needs_attention_items,
         estimated_ai_cost_total=total_est,
         estimated_ai_cost_total_incomplete=total_inc,
-        graph_spec_snapshot_json=snapshot_json,
+        graph_spec_snapshot_json=snapshot_json if include_graph_spec_snapshot else None,
         flow_changed_since_run=flow_changed,
         s3_batch=_s3_batch_summary_from_run(r),
     )

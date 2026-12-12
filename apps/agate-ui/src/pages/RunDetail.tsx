@@ -46,6 +46,7 @@ import {
   resolveRunGraphSpecForDisplay,
   s3InputSourceForRun,
 } from '@/lib/runGraphSpec'
+import { mergeRunStatusPoll, runStatusPollFieldsChanged } from '@/lib/runStatusPoll'
 import { runEmptyItemsCopy, s3BatchAlreadyProcessedCount } from '@/lib/runEmptyItemsCopy'
 import { ArrowLeft, ArrowRight, ArrowUpDown, ChevronDown, ChevronUp, CheckCircle, XCircle, Clock, Loader2, AlertTriangle, FileText, Play, StopCircle, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -107,17 +108,23 @@ export default function RunDetail() {
       const baseInterval = 5000 // 5 seconds base interval
       const jitter = Math.random() * 1000 // Random 0-1 second jitter
       const pollInterval = baseInterval + jitter
-      
+
       const interval = setInterval(async () => {
         if (!runId) return
-        
+        // Skip work while the tab is hidden; resume on the next visible tick.
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return
+        }
+
         try {
-          const newRun = await getRunStatus(runId)
+          // Poll without the pinned flow snapshot; keep the copy from initial load.
+          const polled = await getRunStatus(runId, { includeGraphSpecSnapshot: false })
+          const mergedRun = mergeRunStatusPoll(runRef.current, polled)
           const currentGraph = graphRef.current
           const [graphData] = await Promise.all([
-            currentGraph && currentGraph.id === newRun.graph_id
+            currentGraph && currentGraph.id === mergedRun.graph_id
               ? Promise.resolve(currentGraph)
-              : getGraph(newRun.graph_id),
+              : getGraph(mergedRun.graph_id),
             loadProcessedItemsPage({
               page: currentPage,
               sortColumn,
@@ -128,11 +135,11 @@ export default function RunDetail() {
           ])
           if (latestRunIdRef.current !== runId) return
 
-          // Only update state if data has actually changed
-          if (JSON.stringify(newRun) !== JSON.stringify(runRef.current)) {
-            setRun(newRun)
+          if (runStatusPollFieldsChanged(runRef.current, mergedRun)) {
+            setRun(mergedRun)
           }
-          if (JSON.stringify(graphData) !== JSON.stringify(graphRef.current)) {
+          // Same object when graph_id is unchanged — avoid stringifying the live flow.
+          if (graphData !== graphRef.current) {
             setGraph(graphData)
           }
         } catch (error) {

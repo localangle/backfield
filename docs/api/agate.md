@@ -97,7 +97,7 @@ Deleting a flow removes its run-control records and detaches durable article row
   accepts `{ "continue_past_processing_guard": true }` for one attempt that continues after a
   Processing Guard limit is exceeded. Omit it and the guard stops the story again.
 
-For active runs, poll `GET /runs/{run_id}/status` and page summaries through `GET /runs/{run_id}/items`. Full `GET /runs/{run_id}` remains supported for callers that need the complete run response.
+For active runs, poll `GET /runs/{run_id}/status` and page summaries through `GET /runs/{run_id}/items`. Full `GET /runs/{run_id}` remains supported for callers that need the complete run response. Status accepts `include_graph_spec_snapshot=false` so long-lived pollers can skip the pinned flow JSON (still returned by default and on initial load); `flow_changed_since_run` stays available either way.
 
 Run and item status `needs_attention` is terminal. It means a Processing Guard
 limit was exceeded, later steps did not run, and `error_message` is empty. Guard

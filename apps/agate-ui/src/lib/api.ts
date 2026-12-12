@@ -870,8 +870,23 @@ export async function getRun(id: string | number): Promise<Run> {
   return normalizeRun(raw)
 }
 
-export async function getRunStatus(id: string | number): Promise<Run> {
-  const raw = (await fetchAPI(`/runs/${id}/status`)) as RawRunStatus
+export interface GetRunStatusOptions {
+  /** When false, omit the pinned flow snapshot (poll-friendly). Default true. */
+  includeGraphSpecSnapshot?: boolean
+}
+
+export async function getRunStatus(
+  id: string | number,
+  options: GetRunStatusOptions = {},
+): Promise<Run> {
+  const params = new URLSearchParams()
+  if (options.includeGraphSpecSnapshot === false) {
+    params.set('include_graph_spec_snapshot', 'false')
+  }
+  const query = params.toString()
+  const raw = (await fetchAPI(
+    `/runs/${id}/status${query ? `?${query}` : ''}`,
+  )) as RawRunStatus
   return normalizeRunStatus(raw)
 }
 
