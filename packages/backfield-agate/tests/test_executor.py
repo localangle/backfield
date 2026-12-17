@@ -12,6 +12,20 @@ from agate_runtime import Edge, GraphSpec, NodeConfig, build_execution_levels, e
 from agate_runtime.executor import GraphExecutionError
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _warm_token_counter() -> None:
+    """Load LiteLLM's tokenizer once before the wall-clock tests.
+
+    The extract nodes count prompt tokens before their first model call. The first count in a
+    process loads a tokenizer, which takes a few tenths of a second on the event-loop thread.
+    Without a warm-up the timing tests below measure that load, and pass or fail depending on
+    whether an earlier test in the same worker already paid it.
+    """
+    from backfield_ai.prompt_budget import count_message_tokens
+
+    count_message_tokens("gpt-4o-mini", [{"role": "user", "content": "warm"}])
+
+
 def _mock_place_extract_json(city: str, state_name: str, state_abbr: str) -> str:
     return json.dumps(
         {
