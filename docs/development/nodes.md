@@ -379,6 +379,12 @@ for such an image, stores no `substrate_image_embedding` row for it, and counts 
 `failed` in `image_embeddings_persist`. A stored description from an earlier run stays as it
 was.
 
+When the embedding call fails, the node fails with an error that names the error class only (for
+example, `RateLimitError`). When one image in a successful call gets no vector, its row has an
+empty `embedding` and `embedding_error` set to the error class, or to `Embedding failed.` when
+there is no class. The same rule applies to `embedding_error` on the
+`substrate_*_semantic_document` rows. The worker log has the provider message.
+
 The default prompt asks for what is visible. A saved flow that still holds the earlier
 text-only default prompt gets the new default when the image is attached. `credit` is stored on
 `substrate_image.credit`.

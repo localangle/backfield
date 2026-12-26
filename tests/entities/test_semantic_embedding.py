@@ -145,7 +145,7 @@ def test_apply_person_outcome_sets_ready_fields() -> None:
     _apply_person_outcome(
         row,
         vector=[0.1, 0.2, 0.3],
-        error_message=None,
+        error_class=None,
         embedding_model="openai/text-embedding-3-small",
     )
     assert row.embedding == [0.1, 0.2, 0.3]
@@ -169,7 +169,7 @@ def test_apply_embedding_batch_outcomes_marks_failed_and_skips_missing() -> None
         summary = apply_embedding_batch_outcomes(
             session,
             outcomes=[
-                EmbeddingVectorOutcome(document=missing, vector=None, error_message="nope"),
+                EmbeddingVectorOutcome(document=missing, vector=None, error_class="RateLimitError"),
             ],
             embedding_model="openai/text-embedding-3-small",
         )
@@ -190,7 +190,7 @@ def test_apply_embedding_batch_outcomes_marks_failed_and_skips_missing() -> None
                 EmbeddingVectorOutcome(
                     document=pending,
                     vector=None,
-                    error_message="provider timeout",
+                    error_class="Timeout",
                 ),
             ],
             embedding_model="openai/text-embedding-3-small",
@@ -199,4 +199,4 @@ def test_apply_embedding_batch_outcomes_marks_failed_and_skips_missing() -> None
         assert summary2.failed == 1
         row = session.exec(select(SubstratePersonSemanticDocument)).one()
         assert row.embedding_status == SEMANTIC_EMBEDDING_STATUS_FAILED
-        assert row.embedding_error == "provider timeout"
+        assert row.embedding_error == "Timeout"

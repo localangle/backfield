@@ -20,11 +20,15 @@ class PendingSemanticDocument:
 
 @dataclass(frozen=True)
 class EmbeddingVectorOutcome:
-    """Embedding result for one pending semantic document."""
+    """Embedding result for one pending semantic document.
+
+    ``error_class`` is the name of the error class only. It is stored on the row, and a
+    provider message can quote request ids, account details, or the input.
+    """
 
     document: PendingSemanticDocument
     vector: list[float] | None = None
-    error_message: str | None = None
+    error_class: str | None = None
 
 
 @dataclass
