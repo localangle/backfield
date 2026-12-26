@@ -166,7 +166,7 @@ def _apply_person_outcome(
     row: SubstratePersonSemanticDocument,
     *,
     vector: list[float] | None,
-    error_message: str | None,
+    error_class: str | None,
     embedding_model: str,
 ) -> None:
     if vector is not None:
@@ -179,14 +179,14 @@ def _apply_person_outcome(
         row.embedded_at = datetime.now(UTC)
     else:
         row.embedding_status = SEMANTIC_EMBEDDING_STATUS_FAILED
-        row.embedding_error = (error_message or "Embedding failed.")[:2000]
+        row.embedding_error = error_class or "Embedding failed."
 
 
 def _apply_location_outcome(
     row: SubstrateLocationSemanticDocument,
     *,
     vector: list[float] | None,
-    error_message: str | None,
+    error_class: str | None,
     embedding_model: str,
 ) -> None:
     if vector is not None:
@@ -199,14 +199,14 @@ def _apply_location_outcome(
         row.embedded_at = datetime.now(UTC)
     else:
         row.embedding_status = SEMANTIC_EMBEDDING_STATUS_FAILED
-        row.embedding_error = (error_message or "Embedding failed.")[:2000]
+        row.embedding_error = error_class or "Embedding failed."
 
 
 def _apply_organization_outcome(
     row: SubstrateOrganizationSemanticDocument,
     *,
     vector: list[float] | None,
-    error_message: str | None,
+    error_class: str | None,
     embedding_model: str,
 ) -> None:
     if vector is not None:
@@ -219,7 +219,7 @@ def _apply_organization_outcome(
         row.embedded_at = datetime.now(UTC)
     else:
         row.embedding_status = SEMANTIC_EMBEDDING_STATUS_FAILED
-        row.embedding_error = (error_message or "Embedding failed.")[:2000]
+        row.embedding_error = error_class or "Embedding failed."
 
 
 def apply_embedding_batch_outcomes(
@@ -249,21 +249,21 @@ def apply_embedding_batch_outcomes(
             _apply_person_outcome(
                 row,
                 vector=outcome.vector,
-                error_message=outcome.error_message,
+                error_class=outcome.error_class,
                 embedding_model=embedding_model,
             )
         elif doc.entity_type == "location":
             _apply_location_outcome(
                 row,
                 vector=outcome.vector,
-                error_message=outcome.error_message,
+                error_class=outcome.error_class,
                 embedding_model=embedding_model,
             )
         else:
             _apply_organization_outcome(
                 row,
                 vector=outcome.vector,
-                error_message=outcome.error_message,
+                error_class=outcome.error_class,
                 embedding_model=embedding_model,
             )
         session.add(row)

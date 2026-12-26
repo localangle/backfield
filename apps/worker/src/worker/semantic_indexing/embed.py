@@ -82,7 +82,9 @@ def embed_pending_semantic_documents(
                 exc_info=True,
             )
             outcomes = [
-                EmbeddingVectorOutcome(document=doc, vector=None, error_message=str(exc))
+                EmbeddingVectorOutcome(
+                    document=doc, vector=None, error_class=type(exc).__name__
+                )
                 for doc in batch.documents
             ]
             apply_summary = apply_embedding_batch_outcomes(
@@ -102,12 +104,13 @@ def embed_pending_semantic_documents(
         if summary.embedding_dimensions is None and result.dimensions is not None:
             summary.embedding_dimensions = result.dimensions
 
-        batch_error = result.batch_error
+        # Rows and the run summary are stored, so they get the error class, not provider text.
+        batch_error_class = result.batch_error_class
         outcomes = [
             EmbeddingVectorOutcome(
                 document=batch.documents[i],
                 vector=item.vector,
-                error_message=item.error_message or batch_error,
+                error_class=item.error_class or batch_error_class,
             )
             for i, item in enumerate(result.items)
         ]
@@ -120,9 +123,13 @@ def embed_pending_semantic_documents(
         summary.failed += apply_summary.failed
         summary.skipped += apply_summary.skipped
 
-        if batch_error or apply_summary.failed:
+        if result.batch_error or apply_summary.failed:
             summary.status = "partial" if summary.indexed else "failed"
-            summary.error = batch_error or "One or more semantic documents failed to embed."
+            summary.error = (
+                f"The embedding call failed ({batch_error_class})."
+                if batch_error_class
+                else "One or more semantic documents failed to embed."
+            )
 
     if summary.failed and summary.indexed:
         summary.status = "partial"

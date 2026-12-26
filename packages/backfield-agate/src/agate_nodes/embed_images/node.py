@@ -297,7 +297,10 @@ def run_embed_images(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str
             texts=[item["generated_text"] for item in described],
         )
         if batch.batch_error:
-            raise EmbeddingConfigurationError(batch.batch_error)
+            # The run stores this text, so it names the error class and no provider text.
+            raise EmbeddingConfigurationError(
+                f"The embedding call failed ({batch.batch_error_class or 'unknown error'})."
+            )
         vector_items = list(batch.items)
         embedding_model = batch.provider_model_id
 
@@ -310,7 +313,7 @@ def run_embed_images(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str
         vector_item = vector_items[described_index] if described_index < len(vector_items) else None
         described_index += 1
         if vector_item is None or vector_item.vector is None:
-            message = vector_item.error_message if vector_item else "Embedding failed."
+            error_class = vector_item.error_class if vector_item else None
             results.append(
                 {
                     **item,
@@ -318,7 +321,7 @@ def run_embed_images(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str
                     "embedding_model": embedding_model,
                     "embedding_dimensions": 0,
                     "embedding_ai_model_config_id": embedding_config_id,
-                    "embedding_error": message or "Embedding failed.",
+                    "embedding_error": error_class or "Embedding failed.",
                 }
             )
             continue

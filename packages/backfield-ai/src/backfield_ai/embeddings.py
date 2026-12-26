@@ -40,10 +40,17 @@ class EmbeddingModelKindError(ValueError):
 
 @dataclass(frozen=True)
 class EmbeddingItemResult:
+    """One vector, or why there is none.
+
+    ``error_message`` can hold provider text (request ids, account details, quoted input).
+    Store ``error_class`` with content rows and run output, never the message.
+    """
+
     index: int
     vector: list[float] | None
     error_code: str | None = None
     error_message: str | None = None
+    error_class: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,7 +67,9 @@ class LiteLLMEmbeddingBatchResult:
     cost_estimate_incomplete: bool
     cost_estimate_source: str
     latency_ms: int
+    # Can hold provider text; ``batch_error_class`` is the value that is safe to store.
     batch_error: str | None = None
+    batch_error_class: str | None = None
 
 
 def assert_model_config_is_embedding(cfg: BackfieldAiModelConfig) -> None:
@@ -259,6 +268,7 @@ def embed_texts_sync(
                     vector=None,
                     error_code="provider",
                     error_message=msg,
+                    error_class=type(exc).__name__,
                 )
                 for i in range(len(texts))
             ],
@@ -271,6 +281,7 @@ def embed_texts_sync(
             cost_estimate_source=COST_ESTIMATE_SOURCE_NO_RESPONSE,
             latency_ms=latency_ms,
             batch_error=msg,
+            batch_error_class=type(exc).__name__,
         )
         if track_attempt:
             _persist_embedding_attempt_if_tracked(result, model_config_id=model_config_id)
@@ -309,6 +320,7 @@ def embed_texts_sync(
                     vector=None,
                     error_code="provider",
                     error_message=msg,
+                    error_class=type(exc).__name__,
                 )
                 for i in range(len(texts))
             ],
@@ -320,6 +332,7 @@ def embed_texts_sync(
             cost_estimate_source=cost_source,
             latency_ms=latency_ms,
             batch_error=msg,
+            batch_error_class=type(exc).__name__,
         )
         if track_attempt:
             _persist_embedding_attempt_if_tracked(result, model_config_id=model_config_id)

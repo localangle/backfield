@@ -21,7 +21,7 @@ from agate_nodes.embed_images.node import (
     _resolve_embedding_model_config_id,
     run_embed_images,
 )
-from backfield_ai.embeddings import EmbeddingConfigurationError
+from backfield_ai.embeddings import EmbeddingConfigurationError, embed_texts_sync
 from backfield_ai.image_input import ImageInputError, ModelImage
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, create_engine
@@ -358,6 +358,57 @@ def test_provider_error_text_is_not_stored_or_warned(monkeypatch: pytest.MonkeyP
     assert marker not in serialized
     assert "req-1" not in serialized
     assert output["image_embeddings"][0]["description_error"] == "BadRequestError"
+
+
+@pytest.mark.parametrize(
+    ("error_class", "stored"),
+    [("RateLimitError", "RateLimitError"), (None, "Embedding failed.")],
+)
+def test_embedding_error_of_an_image_names_the_error_class_only(
+    monkeypatch: pytest.MonkeyPatch, error_class: str | None, stored: str
+) -> None:
+    _patch_node_dependencies(monkeypatch, load_image=lambda **_kwargs: _SENT_IMAGE)
+    marker = "SECRET-MARKER-xyz"
+    item = SimpleNamespace(
+        vector=None, error_message=f"refused for account {marker}", error_class=error_class
+    )
+    monkeypatch.setattr(
+        node_module,
+        "embed_texts_for_model_config",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            batch_error=None, provider_model_id="embed-model", items=[item]
+        ),
+    )
+
+    output = run_embed_images({}, {"node-2": dict(_IMAGE_INPUT)})
+
+    assert marker not in json.dumps(output)
+    assert output["image_embeddings"][0]["embedding_error"] == stored
+
+
+def test_failed_embedding_call_raises_the_error_class_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_node_dependencies(monkeypatch, load_image=lambda **_kwargs: _SENT_IMAGE)
+    marker = "SECRET-MARKER-xyz"
+
+    def _refuse(**_kwargs: Any) -> Any:
+        raise BadRequestError(f"request req-1 refused for account {marker}")
+
+    monkeypatch.setattr("backfield_ai.embeddings.litellm.embedding", _refuse)
+    monkeypatch.setattr(
+        node_module,
+        "embed_texts_for_model_config",
+        lambda _session, *, texts, **_kwargs: embed_texts_sync(
+            litellm_model="openai/embed-model", texts=texts, api_key="sk-test", track_attempt=False
+        ),
+    )
+
+    with pytest.raises(EmbeddingConfigurationError) as raised:
+        run_embed_images({}, {"node-2": dict(_IMAGE_INPUT)})
+
+    assert marker not in str(raised.value)
+    assert str(raised.value) == "The embedding call failed (BadRequestError)."
 
 
 def test_only_described_images_are_embedded(monkeypatch: pytest.MonkeyPatch) -> None:
