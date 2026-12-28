@@ -153,11 +153,13 @@ A new vintage is a new layer with new boundaries. A place stays linked to the ol
 
 ### When a boundary is deleted
 
-The link is cleared, and the place has no shape. **A Stylebook record stays**, with its name, aliases, and stories. It is active, no radius, box, or cell search finds it, and the Stylebook check for missing geography lists it. An editor can draw a shape or merge the record. The record is not linked again on its own: a saved place gets a link when a later story names it, and a record does not take a shape from its saved places.
+The link is cleared, and the place has no shape, unless its row has another one (see below). **A Stylebook record stays**, with its name, aliases, and stories. It is active, no radius, box, or cell search finds it, and the Stylebook check for missing geography lists it. An editor can draw a shape or merge the record. The record is not linked again on its own: a saved place gets a link when a later story names it, and a record does not take a shape from its saved places.
 
 The alternatives were to refuse the deletion, which would stop a layer from being loaded without a shape that its source removed, and to copy the outline to each place first. A copy looks like a shape that an editor drew, so nothing would replace it.
 
-A load that removes a boundary also empties the type, the kind, the map cell, and any old copy of the outline on its places, and the load report gives the number. When an editor gave a saved place the outline of its record, the load also clears the mark that protects that choice, so that a later story can link the place again. A deletion by hand does none of this. A place with no copy is then in no search, because each one asks for a shape, but one with the mark stays without a shape until an editor changes it. A place that still has an old copy keeps it as its own shape.
+A load that removes a boundary also empties the type, the kind, the map cell, and any copy of the outline on its places, and the load report gives the number. When an editor gave a saved place the outline of its record, the load also clears the mark that protects that choice, so that a later story can link the place again. A deletion by hand does none of this. A place with no copy is then in no search, because each one asks for a shape, but one with the mark stays without a shape until an editor changes it. A place that still has an old copy keeps it as its own shape.
+
+**A row with another shape keeps it.** A linked saved place or record can have a shape that is not the outline. A person wrote it with SQL, or it is an older outline that `remove-copies` left. Nothing on the row tells the two apart, so the load clears only the link, computes the map cell from that shape, and lists the row in its report. An operator must check these rows, because every search reads the shape from then on. The two shape columns can disagree. A column that is empty or holds the removed outline gets the shape of the other one. When both hold another shape, both stay, and the map cell follows `geometry_json`. A cache row always loses its shape.
 
 ### Removing the old copies
 

@@ -7,7 +7,7 @@ depend on the outline:
   ``refresh_map_cells`` computes it again when a layer is loaded with a changed shape.
 - **The shape type, the kind, and the map cell of a place whose boundary goes away.**
   ``clear_places_of_removed`` empties them, so that the row does not describe a shape that it
-  does not have. The foreign key clears the link itself.
+  does not have. The foreign key clears the link itself. A row with another shape keeps it.
 
 ``remove_outline_copies`` is a one-time cleanup. Linked places used to hold a full copy of the
 outline, and their map cells did not follow a layer that was loaded again.
@@ -25,7 +25,12 @@ from backfield_db import StylebookLocationCanonical, SubstrateLocation, Substrat
 from backfield_entities.entities.location.geometry_apply import GEOMETRY_EDITORIAL_OVERRIDE_KEY
 from backfield_entities.geo.area_disposition import DISPOSITION_KEY, OUTLINE_REMOVED
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
-from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.geometry_bind import (
+    geojson_to_wkt,
+    geometry_is_geography_safe,
+    normalize_geojson_type,
+)
+from backfield_entities.geo.geometry_kind import resolve_stored_kind, same_geometry_shape
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import OUTLINE_DIGITS, boundary_outlines
 from sqlalchemy import text
@@ -108,23 +113,35 @@ def refresh_map_cells(session: Session, boundary_ids: Sequence[int]) -> int:
     return changed
 
 
-def clear_places_of_removed(session: Session, boundary_ids: Sequence[int]) -> int:
+@dataclass
+class RemovedOutlines:
+    """What happened to the linked places of the boundaries that a load removes."""
+
+    #: Rows that have no shape now, in all three tables.
+    cleared: int = 0
+    #: Saved places and records that keep a shape of their own, by table.
+    kept: dict[str, list[str]] = field(default_factory=dict)
+
+
+def clear_places_of_removed(session: Session, boundary_ids: Sequence[int]) -> RemovedOutlines:
     """Empty the shape fields of each place linked to a boundary that is about to be removed.
 
-    Call it before the boundaries are deleted, and after ``lock_places_of``. Returns the number of
-    places that lose their shape. A copy of the outline goes too. The shape on a linked row is
-    never an editor's own: each writer that stores another shape clears the link. Without the link,
-    the copy would look like a shape that an editor drew, and the searches would find the place by
-    it.
+    Call it before the boundaries are deleted, and after ``lock_places_of``. A copy of the outline
+    goes too. Without the link it would look like a shape that an editor drew, and the searches
+    would find the place by it.
+
+    A saved place or a record can have another shape next to the link: one that a person wrote with
+    SQL, or an older outline. ``remove_outline_copies`` leaves it, because nothing on the row tells
+    the two apart. It stays here too, and only the link goes. The caller must report these rows.
 
     An editor can give a saved place the outline of its record, and the place is then marked so
     that a later story does not change its shape. The mark goes with the shape. Otherwise it would
     keep the place without a shape for good. The place also records that its outline was removed.
     """
-    cleared = 0
+    result = RemovedOutlines(kept=_keep_other_shapes(session, boundary_ids))
     for table in PLACE_TABLES:
         record = _RECORD_REMOVAL if table == SubstrateLocation.__tablename__ else ""
-        result = session.execute(
+        cleared = session.execute(
             text(
                 f"""
                 UPDATE {table} p
@@ -135,8 +152,72 @@ def clear_places_of_removed(session: Session, boundary_ids: Sequence[int]) -> in
             ),
             {"ids": list(boundary_ids)},
         )
-        cleared += int(result.rowcount or 0)
-    return cleared
+        result.cleared += int(cleared.rowcount or 0)
+    return result
+
+
+def _differs(row: Any, outline: dict[str, Any]) -> tuple[bool, bool]:
+    """Whether the GeoJSON and the PostGIS shape of a row from ``_next_copies`` are not a copy."""
+    in_json = row.geometry_json is not None and not same_geometry_shape(
+        json.loads(row.geometry_json), outline
+    )
+    return in_json, not row.same_geometry
+
+
+def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[str, list[str]]:
+    """Unlink the rows whose own shape is not the outline. Returns their ids by table.
+
+    The two columns can disagree, because a person wrote only one of them. A column that is empty
+    or holds the outline then gets the shape of the other one. When both hold another shape, both
+    stay as they are: nothing tells which one is right. The map cell follows the GeoJSON, as in
+    every other writer.
+    """
+    kept: dict[str, list[str]] = {}
+    for table, json_type in ((PLACE_TABLES[0], "json"), (PLACE_TABLES[1], "jsonb")):
+        after_id: Any = None
+        while rows := _next_copies(
+            session, table, after_id=after_id, limit=50, compare=True, boundary_ids=boundary_ids
+        ):
+            outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
+            for row in rows:
+                in_json, in_postgis = _differs(row, outlines[int(row.boundary_id)])
+                if not in_json and not in_postgis:
+                    continue
+                kept.setdefault(table, []).append(str(row.id))
+                values: dict[str, Any] = {"id": row.id}
+                columns = ""
+                if in_json:
+                    shape = json.loads(row.geometry_json)
+                    if not in_postgis:
+                        safe = isinstance(shape, dict) and geometry_is_geography_safe(shape)
+                        columns = "geometry = ST_GeomFromText(:wkt, 4326),"
+                        values["wkt"] = geojson_to_wkt(shape) if safe else None
+                else:
+                    written = session.execute(
+                        text(
+                            f"SELECT ST_AsGeoJSON(geometry, {OUTLINE_DIGITS}) FROM {table} "
+                            "WHERE id = :id"
+                        ),
+                        {"id": row.id},
+                    ).scalar_one()
+                    shape = json.loads(written)
+                    columns = f"geometry_json = CAST(:json AS {json_type}),"
+                    values["json"] = written
+                cell, resolution = apply_h3_fields(geometry_json=shape)
+                kind = row.geometry_kind and resolve_stored_kind(None, shape, row.geometry_kind)
+                shape_type = shape.get("type") if isinstance(shape, dict) else None
+                session.execute(
+                    text(
+                        f"UPDATE {table} SET {columns} boundary_id = NULL, geometry_type = :type, "
+                        "geometry_kind = :kind, h3_cell = :cell, h3_resolution = :resolution "
+                        "WHERE id = :id"
+                    ),
+                    values
+                    | {"type": normalize_geojson_type(shape_type), "kind": kind}
+                    | {"cell": cell, "resolution": resolution},
+                )
+            after_id = rows[-1].id
+    return kept
 
 
 @dataclass
@@ -153,7 +234,10 @@ class CopyCleanup:
 # keeps, names the boundary. The boundary must exist and be visible to the row's project.
 _CACHE_ANSWER = """
     LEFT JOIN LATERAL (
-        SELECT CASE WHEN named.id ~ '^[0-9]{1,9}$' THEN named.id::integer END AS boundary_id
+        -- A CASE tests the length first. A cast of a number that is too large is an error.
+        SELECT CASE WHEN named.id ~ '^[0-9]{1,10}$' THEN
+            CASE WHEN named.id::bigint <= 2147483647 THEN named.id::integer END
+        END AS boundary_id
         FROM (
             SELECT p.response_payload_json -> 'geocode_result' ->> 'boundary_id' AS id
         ) named
@@ -240,12 +324,20 @@ def drop_cache_rows_without_boundary(session: Session, *, apply: bool) -> int:
 
 
 def _next_copies(
-    session: Session, table: str, *, after_id: Any, limit: int, lock: bool, compare: bool
+    session: Session,
+    table: str,
+    *,
+    after_id: Any,
+    limit: int,
+    lock: bool = False,
+    shapes: bool = True,
+    compare: bool = False,
+    boundary_ids: Sequence[int] | None = None,
 ) -> Sequence[Any]:
-    """Linked rows that have a shape of their own, by id.
+    """Linked rows that have a shape of their own, by id, or only those of ``boundary_ids``.
 
     ``compare`` adds ``same_geometry``. It is false when nothing reads it, because the comparison
-    reads both outlines in full.
+    reads both outlines in full. ``shapes`` is false when nothing reads the shapes.
     """
     is_cache = table == SubstrateLocationCache.__tablename__
     after = "AND p.id > :after_id" if after_id is not None else ""
@@ -255,21 +347,30 @@ def _next_copies(
         if compare
         else "NULL::boolean"
     )
-    params = {"limit": limit} | ({"after_id": after_id} if after_id is not None else {})
+    geometry_json = "NULLIF(p.geometry_json::text, 'null')" if shapes else "NULL::text"
+    shape_json = f"""
+        CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
+            THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END
+    """
+    of_boundaries = "AND p.boundary_id = ANY(:boundary_ids)" if boundary_ids is not None else ""
+    params: dict[str, Any] = {"limit": limit}
+    if after_id is not None:
+        params["after_id"] = after_id
+    if boundary_ids is not None:
+        params["boundary_ids"] = list(boundary_ids)
     return session.execute(
         text(
             f"""
             SELECT p.id, b.id AS boundary_id,
-                   NULLIF(p.geometry_json::text, 'null') AS geometry_json,
-                   CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
-                       THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END AS shape_json,
-                   p.h3_cell, p.h3_resolution,
+                   {geometry_json} AS geometry_json,
+                   {shape_json if shapes else "NULL::text"} AS shape_json,
+                   p.geometry_kind, p.h3_cell, p.h3_resolution,
                    {same_geometry} AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
                        + COALESCE(pg_column_size(p.geometry_json), 0) AS bytes
             FROM {table} p
             {_CACHE_BOUNDARY if is_cache else _LINKED_BOUNDARY}
-            WHERE {_HAS_OWN_SHAPE} {after}
+            WHERE {_HAS_OWN_SHAPE} {of_boundaries} {after}
             ORDER BY p.id
             LIMIT :limit
             {locking}
@@ -310,22 +411,26 @@ def remove_outline_copies(
                 after_id=after_id,
                 limit=batch_size,
                 lock=apply,
+                shapes=not is_cache,
                 compare=not is_cache,
             )
             if not rows:
                 break
-            outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
+            outlines = (
+                {}
+                if is_cache
+                else boundary_outlines(session, {int(row.boundary_id) for row in rows})
+            )
             for row in rows:
-                outline = outlines.get(int(row.boundary_id))
-                if outline is None:
-                    # Only a preview, which does not wait for a load: the load just removed the
-                    # boundary, and the copy with it.
-                    continue
-                shape = json.loads(row.geometry_json) if row.geometry_json else None
-                same_json = shape is None or same_geometry_shape(shape, outline)
-                if not is_cache and not (row.same_geometry and same_json):
-                    count.different.append(str(row.id))
-                    continue
+                if not is_cache:
+                    outline = outlines.get(int(row.boundary_id))
+                    if outline is None:
+                        # Only a preview, which does not wait for a load: the load just removed
+                        # the boundary, and the copy with it.
+                        continue
+                    if any(_differs(row, outline)):
+                        count.different.append(str(row.id))
+                        continue
                 count.removed += 1
                 count.bytes_removed += int(row.bytes)
                 if apply:
@@ -420,7 +525,6 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                 after_id=after_id,
                 limit=batch_size,
                 lock=apply,
-                compare=False,
             )
             for row in rows:
                 shape = json.loads(row.geometry_json or row.shape_json)

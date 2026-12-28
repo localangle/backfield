@@ -356,6 +356,7 @@ def load_tiger(
                 "unchanged": load.unchanged,
                 "map_cells_moved": load.map_cells_moved,
                 "places_without_shape": load.places_without_shape,
+                "places_with_other_shape": load.places_with_other_shape,
                 "overlaps_recorded": load.overlaps is not None,
                 "same_source_pairs": (
                     load.overlaps.same_source.pairs_recorded if load.overlaps else None
@@ -410,6 +411,11 @@ def format_report(result: dict[str, Any]) -> str:
             lines.append(
                 f"    {load['places_without_shape']} linked places have no shape now, because "
                 "their boundary was removed"
+            )
+        for table, ids in load["places_with_other_shape"].items():
+            lines.append(
+                f"    {table}: {len(ids)} lost the link and kept another shape, which can be an "
+                f"older outline. Check: {', '.join(ids)}"
             )
     review = result["review"]
     lines += ["", f"Places inside one county: {review['places_inside_one_county']}"]

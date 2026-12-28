@@ -57,7 +57,8 @@ each batch, and is safe to repeat or to stop. It needs only the database and
 A saved place or a record changes only when its shape is exactly the stored outline. The report
 lists the ids of the rows with another shape, and they stay as they are. Such a shape is a copy from
 before a layer was loaded again, or one that a person wrote with SQL. No search or map reads it. The
-next story that links the place empties it.
+next story that links the place empties it. When a load removes the boundary, the row loses its link
+and keeps this shape, and the searches then read it. The report of the load lists these rows.
 
 A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
 and the project can see it. Its shape goes, also when it is older than the stored outline, because

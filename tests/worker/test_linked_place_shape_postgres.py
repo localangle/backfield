@@ -104,6 +104,7 @@ from backfield_entities.entities.location.policy import (
     _substrate_preflight_strict_gates,
     rank_scored_canonical_recall_matches,
 )
+from backfield_entities.geo import linked_places
 from backfield_entities.geo.boundary_load import (
     BoundaryFeature,
     LayerLoadResult,
@@ -115,6 +116,7 @@ from backfield_entities.geo.boundary_lock import lock_boundary_loads
 from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
+    geometry_bind_value,
 )
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.linked_places import (
@@ -773,6 +775,77 @@ def test_a_removed_boundary_leaves_its_places_with_no_shape(
     assert world.has_the_outline_of(place, boundary_id)
 
 
+_OTHER, _THIRD = _square(-76.2, 39.0), _square(-76.0, 39.0)
+_MARK = {GEOMETRY_EDITORIAL_OVERRIDE_KEY: True}
+
+
+@pytest.mark.parametrize(
+    ("in_json", "in_postgis", "json_after", "postgis_after"),
+    [
+        (_OTHER, _OTHER, _OTHER, _OTHER),
+        # One column is empty or a copy: it gets the shape that the person wrote.
+        (_OTHER, None, _OTHER, _OTHER),
+        (_OTHER, "copy", _OTHER, _OTHER),
+        (None, _OTHER, _OTHER, _OTHER),
+        ("copy", _OTHER, _OTHER, _OTHER),
+        # Nothing tells which one is right, so nothing is lost.
+        (_OTHER, _THIRD, _OTHER, _THIRD),
+        # Not a shape that PostGIS can hold. It must not stop the load.
+        ({"type": "Nothing"}, "copy", {"type": "Nothing"}, None),
+        (["nothing"], None, ["nothing"], None),
+    ],
+)
+def test_a_removed_boundary_leaves_a_shape_that_is_not_its_outline(
+    world: _World, in_json: Any, in_postgis: Any, json_after: Any, postgis_after: Any
+) -> None:
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    article_id = world.article(place)
+    session, outline = world.session, place_shape(world.session, place)
+    place.source_details_json = {**(place.source_details_json or {}), **_MARK}
+    details = place.source_details_json
+    cached = session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    for row in (place, record, cached):
+        shape = outline if in_postgis == "copy" else in_postgis
+        row.geometry_json = outline if in_json == "copy" else in_json
+        row.geometry = geometry_bind_value(session, shape) if shape else None
+    session.flush()
+
+    result = layer.load()
+    # The cache row always loses its shape, because no person edits the cache.
+    assert (result.deleted, result.places_without_shape) == (1, 1)
+    assert result.places_with_other_shape == {
+        "substrate_location": [str(place.id)],
+        "stylebook_location_canonical": [str(record.id)],
+    }
+    assert (cached.geometry, cached.geometry_json, cached.h3_cell) == (None, None, None)
+    for table, row in (("substrate_location", place), ("stylebook_location_canonical", record)):
+        assert (row.boundary_id, row.geometry_json) == (None, json_after)
+        stored = session.execute(
+            text(f"SELECT ST_AsGeoJSON(geometry, 15) FROM {table} WHERE id = :id"), {"id": row.id}
+        ).scalar_one()
+        assert (json.loads(stored) if stored else None) == postgis_after
+        valid = json_after == _OTHER
+        assert (row.geometry_type, row.geometry_kind) == (
+            ("Polygon", "boundary") if valid else (None, None)
+        )
+        cell = apply_h3_fields(geometry_json=_OTHER) if valid else (None, None)
+        assert (row.h3_cell, row.h3_resolution) == cell
+    # The mark of an editor stays with the shape, and no reason for a missing shape is recorded.
+    assert place.source_details_json == details
+    if postgis_after == _OTHER:
+        found = world.session.execute(
+            text(
+                "SELECT 1 FROM substrate_location WHERE id = :id AND ST_Intersects(geometry, "
+                "ST_SetSRID(ST_MakePoint(-76.15, 39.05), 4326))"
+            ),
+            {"id": place.id},
+        ).all()
+        assert found and count_article_geometry(session, article_id=article_id) == 1
+
+
 def test_an_editors_choice_of_a_linked_outline_ends_with_the_outline(world: _World) -> None:
     layer = _Layer(world)
     place, record = _town(world, layer)
@@ -1239,6 +1312,10 @@ def test_a_run_does_not_fail_when_a_load_removes_its_outlines(shared: _Shared) -
             select(SubstrateLocation).where(SubstrateLocation.project_id == shared.project_id)
         ).all()[-1]
         assert place.source_details_json["geocode_disposition"] is None
+        assert "geocode_disposition" not in failed
+        last = coverage(session)
+        assert (last["with_geometry"], last["shapeless_by_decision"]) == (0, 0)
+        assert coverage_failure_reason(last) is not None
         session.rollback()
 
 
@@ -2289,6 +2366,11 @@ def test_the_review_shows_no_shape_that_the_saved_place_has_lost(world: _World) 
     layer.load()  # the boundary goes away
     assert place_shape(world.session, place) is None
     assert review() == [None, _BOX]
+    # The review reads a shape at the top of the place before the one of the geocoder.
+    for saved in (_OTHER, None):
+        noted = _apply_persisted_geometry_to_place({**row["location"], "geometry": _BOX}, saved)
+        assert "geometry" not in noted
+        assert noted["geocode"]["result"].get("geometry") == saved
     shown = _apply_persisted_geometry_to_place(row["location"], None)
     assert "geometry" not in shown["geocode"]["result"]
     assert [row, unsaved] == given
@@ -2871,13 +2953,90 @@ def test_only_the_removal_of_place_copies_compares_the_binary_shapes(world: _Wor
 
     connection = world.session.connection()
     event.listen(connection, "before_cursor_execute", note)
-    remove_outline_copies(world.session, apply=False)
+    preview = remove_outline_copies(world.session, apply=False)
     places = set(compared)
     compared.clear()
     restore_outline_copies(world.session, apply=False)
     event.remove(connection, "before_cursor_execute", note)
     assert places == {"substrate_location", "stylebook_location_canonical"}
     assert compared == []
+    assert preview["substrate_location_cache"].removed >= 1
+
+
+def test_the_cleanup_does_not_read_the_outlines_of_the_cache(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _legacy(world)
+    for table in ("substrate_location", "stylebook_location_canonical"):
+        rows[table].geometry_json = rows[table].geometry = None
+    world.session.flush()
+    read: list[tuple[str, bool]] = []
+    next_copies = linked_places._next_copies
+
+    def spy(session: Session, table: str, **options: Any) -> Any:
+        found = next_copies(session, table, **options)
+        read.extend((table, bool(row.geometry_json or row.shape_json)) for row in found)
+        return found
+
+    outlines: list[set[int]] = []
+    monkeypatch.setattr(linked_places, "_next_copies", spy)
+    monkeypatch.setattr(
+        linked_places,
+        "boundary_outlines",
+        lambda session, ids: outlines.append(set(ids)) or boundary_outlines(session, ids),
+    )
+    preview, applied = (
+        remove_outline_copies(world.session, apply=apply)["substrate_location_cache"]
+        for apply in (False, True)
+    )
+    assert preview == applied and applied.removed >= 1 and applied.bytes_removed > 0
+    cached = [has_shapes for table, has_shapes in read if table == "substrate_location_cache"]
+    assert cached and not any(cached)
+    linked = rows["substrate_location"].boundary_id
+    assert not any(linked in ids for ids in outlines)
+    world.session.expire_all()
+    row = rows["substrate_location_cache"]
+    assert (row.boundary_id, row.geometry, row.geometry_json) == (linked, None, None)
+
+
+@pytest.mark.parametrize(
+    ("named", "result"),
+    [
+        (1_000_000_007, "linked"),
+        (2_147_483_647, "deleted"),  # valid, and no boundary has it
+        (2_147_483_648, "kept"),  # not an id, so the answer names no boundary
+        (99_999_999_999_999_999_999, "kept"),
+        ("a name", "kept"),
+    ],
+)
+def test_the_cleanup_reads_every_valid_boundary_id_of_an_answer(
+    world: _World, named: Any, result: str
+) -> None:
+    session, rows = world.session, _legacy(world)
+    cached = rows["substrate_location_cache"]
+    if result == "linked":
+        session.execute(
+            text(
+                "INSERT INTO backfield_boundary (id, layer_id, unit_type, external_id, name, "
+                "geometry) SELECT :new, layer_id, unit_type, 'copy', name, geometry "
+                "FROM backfield_boundary WHERE id = :id"
+            ),
+            {"new": named, "id": rows["substrate_location"].boundary_id},
+        )
+    cached.response_payload_json = {"geocode_result": {"id": "x", "boundary_id": named}}
+    session.flush()
+    row_id = cached.id
+    refresh_all_map_cells(session, apply=False)
+    drop_cache_rows_without_boundary(session, apply=True)
+    remove_outline_copies(session, apply=True)
+    session.expire_all()
+    row = session.get(SubstrateLocationCache, row_id)
+    if result == "deleted":
+        assert row is None
+        return
+    assert row is not None
+    assert row.boundary_id == (named if result == "linked" else None)
+    assert (row.geometry_json is None) is (result == "linked")
 
 
 @pytest.mark.parametrize("gone", ["deleted", "not visible"])

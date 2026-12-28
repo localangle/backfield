@@ -228,3 +228,10 @@ def test_a_dry_run_loads_the_three_files_and_reviews_them(tmp_path: Path) -> Non
     report = boundaries.format_report(result)
     assert "Spanning CDP (9800002)" in report
     assert "(dry run, rolled back)" in report
+    assert "kept another shape" not in report
+
+    # A kept shape can be an old outline, so the operator must see which rows to check.
+    result["layers"]["place"]["places_with_other_shape"] = {"substrate_location": ["7", "9"]}
+    report = boundaries.format_report(result)
+    assert "substrate_location: 2 lost the link and kept another shape" in report
+    assert "Check: 7, 9" in report

@@ -29,6 +29,7 @@ from backfield_entities.geo.boundary_overlap import (
     record_layer_overlaps,
 )
 from backfield_entities.geo.linked_places import (
+    RemovedOutlines,
     clear_places_of_removed,
     lock_places_of,
     refresh_map_cells,
@@ -108,6 +109,9 @@ class LayerLoadResult:
     map_cells_moved: int = 0
     #: Rows of the same tables that lost their shape, because their boundary was removed.
     places_without_shape: int = 0
+    #: Ids by table of the saved places and records that lost only their link, because their own
+    #: shape is not the removed outline. It can be an older outline, so a person must look at it.
+    places_with_other_shape: dict[str, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -319,7 +323,8 @@ def load_boundary_layer(
 
     The layer then holds exactly these shapes: a stored shape that is not in ``features`` is
     removed. A place that is linked to a changed shape has the new shape at once, and its map
-    cell is stored again. A place that is linked to a removed shape has no shape any more.
+    cell is stored again. A place that is linked to a removed shape has no shape any more,
+    unless its row has another shape of its own.
 
     Raises ``BoundaryLoadError`` (or ``InvalidBoundaryShapeError``) before any write to the store
     when the input cannot be loaded. The overlap step can raise the errors of
@@ -362,7 +367,7 @@ def load_boundary_layer(
     removed_ids = list(session.execute(_REMOVED_SQL, params).scalars())
     # The places read their shape through the link. Their stored map cell has to follow it.
     lock_places_of(session, [*removed_ids, *changed_ids])
-    places_without_shape = clear_places_of_removed(session, removed_ids) if removed_ids else 0
+    unlinked = clear_places_of_removed(session, removed_ids) if removed_ids else RemovedOutlines()
     deleted = int(session.execute(_DELETE_SQL, {"ids": removed_ids}).rowcount or 0)
     updated = int(session.execute(_UPDATE_SQL, params).rowcount or 0)
     map_cells_moved = refresh_map_cells(session, changed_ids)
@@ -381,7 +386,8 @@ def load_boundary_layer(
         deleted=deleted,
         unchanged=unchanged,
         map_cells_moved=map_cells_moved,
-        places_without_shape=places_without_shape,
+        places_without_shape=unlinked.cleared,
+        places_with_other_shape=unlinked.kept,
     )
     if inserted or updated or deleted:
         result.overlaps = record_layer_overlaps(session, layer.id)
