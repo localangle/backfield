@@ -19,7 +19,7 @@ from backfield_entities.geo.area_disposition import (
     ABSTAINED_AMBIGUOUS_BOUNDARY,
     ABSTAINED_NO_BOUNDARY,
     DISPOSITION_KEY,
-    OUTLINE_REMOVED,
+    OUTLINE_GONE_BEFORE_SAVE,
     STREET_ABSTENTIONS,
 )
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
@@ -236,9 +236,7 @@ def _upsert_location_cache(
     session.flush()
 
 
-def _cache_payload(
-    entry: dict[str, Any], geocode_result: dict[str, Any] | None
-) -> dict[str, Any]:
+def _cache_payload(entry: dict[str, Any], geocode_result: dict[str, Any] | None) -> dict[str, Any]:
     """The answer that the cache row keeps. An answer that names a boundary has no copy of it."""
     if geocode_result is not None and _boundary_id_from_entry(entry) is not None:
         geocode_result = {k: v for k, v in geocode_result.items() if k != "geometry"}
@@ -1027,9 +1025,7 @@ def _upsert_location(
         # The place gets the link and not the outline, also when the entry has a copy of it. The
         # outline is only read here for its type and map cell. A persist already holds the shapes.
         hold_boundary_shapes(session)
-        outline = visible_boundary_geometry(
-            session, project_id=project_id, boundary_id=boundary_id
-        )
+        outline = visible_boundary_geometry(session, project_id=project_id, boundary_id=boundary_id)
         geometry_json = None
         geometry_type_str = str(outline["type"]) if outline is not None else None
         h3_cell, h3_resolution = _h3_parts_from_geometry(outline)
@@ -1106,7 +1102,7 @@ def _upsert_location(
     }
     if outline_removed:
         # The load could not record it on the place, because the link was not saved yet.
-        details[DISPOSITION_KEY] = OUTLINE_REMOVED
+        details[DISPOSITION_KEY] = OUTLINE_GONE_BEFORE_SAVE
 
     if loc is None:
         new_loc = SubstrateLocation(

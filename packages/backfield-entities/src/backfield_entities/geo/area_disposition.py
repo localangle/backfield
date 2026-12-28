@@ -27,6 +27,8 @@ COUNTRY_IDENTITY = "accepted_authoritative_identity"
 
 #: A load removed the boundary that the place was linked to. The geocoder had found it.
 OUTLINE_REMOVED = "outline_removed"
+#: The boundary was already gone when the place was saved, so the save stored no link.
+OUTLINE_GONE_BEFORE_SAVE = "outline_gone_before_save"
 
 #: The street service answered, and it has no line for the street.
 ABSTAINED_NO_LINE = "abstained_no_line"
@@ -41,13 +43,26 @@ STREET_ABSTENTIONS: frozenset[str] = frozenset(
 
 SHAPELESS_BY_DECISION: frozenset[str] = (
     frozenset(
-        {ABSTAINED_NO_BOUNDARY, ABSTAINED_AMBIGUOUS_BOUNDARY, COUNTRY_IDENTITY, OUTLINE_REMOVED}
+        {
+            ABSTAINED_NO_BOUNDARY,
+            ABSTAINED_AMBIGUOUS_BOUNDARY,
+            COUNTRY_IDENTITY,
+            OUTLINE_REMOVED,
+            OUTLINE_GONE_BEFORE_SAVE,
+        }
     )
     | STREET_ABSTENTIONS
 )
 
+#: The decisions that also explain why an article has fewer shapes after a replace. A boundary that
+#: was gone before the save says nothing about the older shapes of the article, and at that moment
+#: a rollback can still keep them. A load can only remove an outline after the save was committed.
+EXCUSES_A_LOST_SHAPE: frozenset[str] = SHAPELESS_BY_DECISION - {OUTLINE_GONE_BEFORE_SAVE}
 
-def shapeless_by_decision() -> ColumnElement[bool]:
+
+def shapeless_by_decision(
+    decisions: frozenset[str] = SHAPELESS_BY_DECISION,
+) -> ColumnElement[bool]:
     """A filter on ``substrate_location``: no shape, by a decision and not by a failed geocoder.
 
     A linked place has a shape. It keeps its link when a later story gives no boundary for the
@@ -56,5 +71,5 @@ def shapeless_by_decision() -> ColumnElement[bool]:
     disposition = col(SubstrateLocation.source_details_json)[DISPOSITION_KEY].as_string()
     return and_(
         not_(has_shape(SubstrateLocation)),
-        disposition.in_(sorted(SHAPELESS_BY_DECISION)),
+        disposition.in_(sorted(decisions)),
     )

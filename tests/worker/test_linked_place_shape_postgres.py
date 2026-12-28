@@ -113,6 +113,7 @@ from backfield_entities.entities.location.policy import (
     rank_scored_canonical_recall_matches,
 )
 from backfield_entities.geo import linked_places
+from backfield_entities.geo.area_disposition import shapeless_by_decision
 from backfield_entities.geo.boundary_load import (
     BoundaryFeature,
     LayerLoadResult,
@@ -1470,6 +1471,53 @@ def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
         assert (place.boundary_id, place_shape(session, place)) == (None, None)
 
 
+@pytest.mark.parametrize("old", ["point", "outline that a load removed"])
+def test_a_replace_keeps_an_old_shape_when_the_new_boundary_was_gone_before_the_save(
+    shared: _Shared, old: str
+) -> None:
+    """The missing boundary explains the new area. It does not explain the loss of the old point."""
+    point = {
+        **shared.entry,
+        "id": "old",
+        "location": "Hall",
+        "original_text": "Hall",
+        "geocode": {
+            "geocode_type": "pelias",
+            "result": {"id": uuid4().hex, "geometry": _point(-76.4, 39.1)},
+        },
+    }
+
+    def shapes(session: Session) -> list[dict[str, Any] | None]:
+        places = session.exec(
+            select(SubstrateLocation)
+            .join(SubstrateLocationMention)
+            .where(
+                SubstrateLocation.project_id == shared.project_id,
+                SubstrateLocationMention.deleted.is_(False),  # type: ignore[attr-defined]
+            )
+        ).all()
+        return place_shapes(session, places)
+
+    with Session(shared.engine) as session:
+        shared.persist(session, entry=point if old == "point" else None)
+        session.commit()
+        assert len(shapes(session)) == 1 and shapes(session) != [None]
+        # Between the lookup of the agent and the save, a load removes the boundary.
+        shared.load(session, None)
+        session.commit()
+    with Session(shared.engine) as session:
+        if old == "point":
+            with pytest.raises(DestructiveGeographyReplaceBlocked):
+                shared.persist(session, policy="replace")
+            session.rollback()
+            assert shapes(session) == [_point(-76.4, 39.1)]
+        else:
+            # The load took the old shape too, so the replace has nothing to lose.
+            shared.persist(session, policy="replace")
+            session.commit()
+            assert shapes(session) == [None]
+
+
 def test_a_run_does_not_fail_when_a_load_removes_its_outlines(shared: _Shared) -> None:
     """The load comes after the persist and before the check at the end of the run."""
 
@@ -1529,10 +1577,15 @@ def test_a_boundary_that_is_gone_before_the_save_is_not_a_failed_geocoder(
     place = world.save(bucket, entry)
     article_id = world.article(place)
     assert (place.boundary_id, place_shape(world.session, place)) == (None, None)
-    decided = count_article_shapeless_by_decision(world.session, article_id=article_id)
-    assert decided == (1 if removed else 0)
+    # The check of the run accepts it. The guard of a replace does not: see the test of a replace
+    # that keeps an old shape.
+    explained = world.session.scalar(
+        select(func.count()).where(SubstrateLocation.id == place.id, shapeless_by_decision())
+    )
+    assert explained == (1 if removed else 0)
+    assert count_article_shapeless_by_decision(world.session, article_id=article_id) == 0
     reason = (place.source_details_json or {})["geocode_disposition"]
-    assert (reason == "outline_removed") is removed
+    assert (reason == "outline_gone_before_save") is removed
 
 
 @pytest.mark.parametrize("own", [_NEW_TOWN, None])

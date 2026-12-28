@@ -31,7 +31,7 @@ import os
 from dataclasses import dataclass
 
 from backfield_db import SubstrateLocation, SubstrateLocationMention
-from backfield_entities.geo.area_disposition import shapeless_by_decision
+from backfield_entities.geo.area_disposition import EXCUSES_A_LOST_SHAPE, shapeless_by_decision
 from backfield_entities.geo.place_shape import has_shape
 from sqlalchemy import func
 from sqlmodel import Session, select
@@ -95,7 +95,7 @@ def _count_article_places(session: Session, *, article_id: int) -> tuple[int, in
         select(
             func.count(),
             func.count().filter(has_shape(SubstrateLocation)),
-            func.count().filter(shapeless_by_decision()),
+            func.count().filter(shapeless_by_decision(EXCUSES_A_LOST_SHAPE)),
         )
         .select_from(SubstrateLocationMention)
         .join(
@@ -133,6 +133,9 @@ def count_article_shapeless_by_decision(session: Session, *, article_id: int) ->
     boxes go away on purpose, and that is not a failed geocoder. A shape that a load of boundaries
     removed counts here too. That can happen before the replace is checked, because the persist
     commits before it waits for a model.
+
+    A boundary that was gone before the save does not count. When in doubt, the older geography
+    stays, and the next run of the story finds that there is no boundary.
     """
     return _count_article_places(session, article_id=article_id)[2]
 
