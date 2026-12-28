@@ -69,6 +69,10 @@ Locations additionally support:
 - article-scoped removal;
 - explicit adoption of saved geometry by a linked canonical.
 
+A merged row that is a saved place shows the geography that the saved place has now. When the saved
+place has none, for example because its boundary was removed, the row shows none, also when the run
+had found one.
+
 For read-only review display, a fully linked canonical's Stylebook geometry takes precedence over
 the run's saved geography. The original run geometry remains unchanged for audit, editing, and
 explicit adoption into the Stylebook. Adoption names the saved place and sends no shape, so the

@@ -46,6 +46,7 @@ import {
   getMergedRowStylebookCanonicalId,
   getMergedRowStylebookLink,
   isReviewOnlyMergedRow,
+  previewReviewRow,
   resolveStylebookSlugForLinkedRow,
 } from '@/lib/review/entities/location/reviewRow'
 import { Plus } from 'lucide-react'
@@ -203,13 +204,7 @@ export function ProcessedItemVerificationSection({
     >
     return mergedRows.map((row) => {
       const anchor = getMergedRowAnchor(row)
-      const patch = by[anchor] as Record<string, unknown> | undefined
-      const loc = row.location as Record<string, unknown> | undefined
-      if (!loc || !patch) return row
-      return {
-        ...row,
-        location: shallowMergePlacePatch(loc, patch),
-      }
+      return previewReviewRow(row, by[anchor] as Record<string, unknown> | undefined)
     })
   }, [mergedRows, draftOverlay])
 

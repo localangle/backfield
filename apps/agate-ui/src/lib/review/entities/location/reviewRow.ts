@@ -4,7 +4,7 @@
  */
 
 import type { ArticleContext } from '@/lib/api'
-import { extractGeometryFromPlace } from './placeGeometry'
+import { extractGeometryFromPlace, shallowMergePlacePatch } from './placeGeometry'
 
 const ARTICLE_ID_INPUT_KEYS = ['input_article_id', 'article_id', 'substrate_article_id'] as const
 
@@ -69,6 +69,35 @@ export function getMergedRowPersistedLocationId(row: Record<string, unknown>): n
     if (Number.isFinite(n) && n > 0) return Math.trunc(n)
   }
   return null
+}
+
+/**
+ * The row with the editor's changes. The geography of a saved place comes from the place itself: an
+ * editor's change to it is stored there too, and the copy in the review notes can be older.
+ */
+export function previewReviewRow(
+  row: Record<string, unknown>,
+  patch: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const location = row.location as Record<string, unknown> | undefined
+  if (!location || !patch) return row
+  const merged = shallowMergePlacePatch(location, patch)
+  const geocode = patch.geocode
+  if (
+    getMergedRowPersistedLocationId(row) === null ||
+    !geocode ||
+    typeof geocode !== 'object' ||
+    Array.isArray(geocode)
+  ) {
+    return { ...row, location: merged }
+  }
+  const { result, ...rest } = geocode as Record<string, unknown>
+  const saved: Record<string, unknown> =
+    result && typeof result === 'object' && !Array.isArray(result) ? { ...result } : {}
+  delete saved.geometry
+  const geometry = extractGeometryFromPlace(location)
+  if (geometry) saved.geometry = geometry
+  return { ...row, location: { ...merged, geocode: { ...rest, result: saved } } }
 }
 
 export function getMergedRowStylebookCanonicalId(row: Record<string, unknown>): string | null {

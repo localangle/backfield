@@ -7,7 +7,9 @@ import {
   resolveProcessedItemArticleId,
   resolveStylebookSlugForLinkedRow,
   shouldShowAdoptForStylebook,
+  previewReviewRow,
 } from './reviewRow'
+import { extractGeometryFromPlace } from './placeGeometry'
 
 describe('processedItemReviewRow', () => {
   it('reads persisted id and stylebook link', () => {
@@ -81,5 +83,42 @@ describe('processedItemReviewRow', () => {
     expect(resolveStylebookSlugForLinkedRow(row, 'default')).toBe('illinois-stylebook')
     expect(resolveStylebookSlugForLinkedRow(row, null)).toBe('illinois-stylebook')
     expect(resolveStylebookSlugForLinkedRow({ anchor: 'a' }, 'default')).toBe('default')
+  })
+})
+
+describe('previewReviewRow', () => {
+  const drawn = { type: 'Point', coordinates: [-76.6, 39.3] }
+  const outline = { type: 'MultiPolygon', coordinates: [] }
+  const patch = {
+    description: 'New',
+    geocode: { geocode_type: 'manual', result: { formatted_address: 'Here', geometry: drawn } },
+  }
+  const row = (id: number | null, geometry?: Record<string, unknown>) => ({
+    persisted_location_id: id,
+    location: { type: 'city', geocode: { geocode_type: 'pelias', result: { geometry } } },
+  })
+  const shown = (r: Record<string, unknown>) => extractGeometryFromPlace(previewReviewRow(r, patch).location as never)
+
+  it('shows the geography of the saved place, also when it has none now', () => {
+    expect(shown(row(7, outline))).toEqual(outline)
+    expect(shown(row(7))).toBeNull()
+    const location = previewReviewRow(row(7), patch).location as Record<string, unknown>
+    expect(location.description).toBe('New')
+    expect(location.geocode).toEqual({
+      geocode_type: 'manual',
+      result: { formatted_address: 'Here' },
+    })
+    expect(patch.geocode.result.geometry).toEqual(drawn)
+  })
+
+  it('shows the drawn geography of a place that is not saved', () => {
+    expect(shown(row(null, outline))).toEqual(drawn)
+  })
+
+  it('keeps the row without a change to its geography', () => {
+    const saved = row(7, outline)
+    expect(previewReviewRow(saved, undefined)).toBe(saved)
+    const named = previewReviewRow(saved, { description: 'New' })
+    expect(extractGeometryFromPlace(named.location as never)).toEqual(outline)
   })
 })

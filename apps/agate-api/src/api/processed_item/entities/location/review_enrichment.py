@@ -148,9 +148,20 @@ def _load_mentions_by_location_for_article(
 
 
 def _apply_persisted_geometry_to_place(
-    place: dict[str, Any], geometry: dict[str, Any]
+    place: dict[str, Any], geometry: dict[str, Any] | None
 ) -> dict[str, Any]:
+    """Show the shape that the saved place has now. The output of the run is not changed.
+
+    None removes the shape of the run. The saved place can have lost its shape since, for example
+    because its boundary was removed, and no search finds it by the old one.
+    """
     out = copy.deepcopy(place)
+    if geometry is None:
+        out.pop("geometry", None)
+        shown = out.get("geocode")
+        if isinstance(shown, dict) and isinstance(shown.get("result"), dict):
+            shown["result"].pop("geometry", None)
+        return out
     prev_geocode = out.get("geocode")
     geocode: dict[str, Any]
     if isinstance(prev_geocode, dict):
@@ -429,9 +440,9 @@ def enrich_merged_locations_for_review(
         if isinstance(loc_payload, dict):
             if mention is not None:
                 loc_payload = _apply_mention_editorial_to_place(loc_payload, mention)
-            saved_geom = saved_geoms.get(int(substrate.id))
-            if saved_geom is not None:
-                loc_payload = _apply_persisted_geometry_to_place(loc_payload, saved_geom)
+            loc_payload = _apply_persisted_geometry_to_place(
+                loc_payload, saved_geoms.get(int(substrate.id))
+            )
             db_rows: list[SubstrateLocationMentionOccurrence] | None = None
             if mention is not None and mention.id is not None:
                 db_rows = occurrences_by_mention_id.get(int(mention.id))

@@ -33,6 +33,7 @@ import pytest
 import worker.substrate.entities.location.handler as handler_module
 from agate_nodes.geocode_agent.nodes.consolidate import _point_entry_without_geometry
 from api.processed_item.entities.location.review_enrichment import (
+    _apply_persisted_geometry_to_place,
     enrich_merged_locations_for_review,
 )
 from backfield_cli.boundaries import format_copies_report
@@ -2201,6 +2202,42 @@ def test_the_editor_maps_get_the_outline(world: _World, client: TestClient) -> N
         link = row["stylebook_link"]
         assert (link["geometry"], link["has_geometry"]) == (outline, True)
         assert link["geometry_differs"] is False
+
+
+def test_the_review_shows_no_shape_that_the_saved_place_has_lost(world: _World) -> None:
+    layer = _Layer(world)
+    place, _record = _town(world, layer)
+    article_id = world.article(place)
+    result = {"id": "x", "formatted_address": "Town", "geometry": _BOX}
+    row = {
+        "anchor": "a",
+        "location": {
+            "location": place.name,
+            "type": "city",
+            "geocode": {"geocode_type": "pelias", "result": result},
+        },
+    }
+    unsaved = {"anchor": "b", "location": {**row["location"], "location": "Not saved"}}
+    given = deepcopy([row, unsaved])
+
+    def review() -> list[Any]:
+        merged = enrich_merged_locations_for_review(
+            world.session,
+            project_id=world.project_id,
+            run_id="run",
+            article_id=article_id,
+            merged_locations=[row, unsaved],
+        )
+        assert [item.get("persisted_location_id") for item in merged] == [place.id, None]
+        return [item["location"]["geocode"]["result"].get("geometry") for item in merged]
+
+    assert review() == [place_shape(world.session, place), _BOX]
+    layer.load()  # the boundary goes away
+    assert place_shape(world.session, place) is None
+    assert review() == [None, _BOX]
+    shown = _apply_persisted_geometry_to_place(row["location"], None)
+    assert "geometry" not in shown["geocode"]["result"]
+    assert [row, unsaved] == given
 
 
 @pytest.mark.parametrize("redrawn", [False, True])
