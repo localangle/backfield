@@ -93,18 +93,18 @@ def _apply_source_geography(
     overwrite_fields: bool,
 ) -> None:
     source_geometry = place_shape(session, source) or {}
-    # Provenance policy (as in geometry_apply): an identical shape keeps the survivor's kind, and
-    # a changed shape takes the source's kind. The kind is never derived from the shape here.
-    # The link to a stored boundary goes with the shape in the same way.
-    shape_owner = (
-        target if same_geometry_shape(source_geometry, place_shape(session, target)) else source
+    # Provenance policy (as in geometry_apply): an identical shape with the same link keeps the
+    # survivor's kind, and any other takes the source's kind. The kind is never derived from the
+    # shape here. The link to a stored boundary is always the source's.
+    unchanged = target.boundary_id == source.boundary_id and same_geometry_shape(
+        source_geometry, place_shape(session, target)
     )
     assign_geojson_geometry_exact_kind(
         session,
         target,
         source_geometry,
-        kind=shape_owner.geometry_kind,
-        boundary_id=shape_owner.boundary_id,
+        kind=target.geometry_kind if unchanged else source.geometry_kind,
+        boundary_id=source.boundary_id,
     )
     for field_name in _GEOGRAPHY_FIELDS:
         source_value = getattr(source, field_name)

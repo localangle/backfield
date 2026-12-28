@@ -137,11 +137,11 @@ def apply_canonical_geometry_to_substrates(
         places.append(loc)
 
     for loc, saved_shape in zip(places, place_shapes(session, places), strict=True):
-        # Provenance policy: an identical shape keeps the place's own kind. A changed shape
-        # takes the canonical's kind, which may be None. The kind is never derived from the
-        # shape here. The link to a stored boundary always comes from the canonical, because
-        # the editor chose the canonical's geography.
-        if same_geometry_shape(gj, saved_shape):
+        # Provenance policy: an identical shape with the same link keeps the place's own kind. Any
+        # other shape or link takes the canonical's kind, which may be None. The kind is never
+        # derived from the shape here. The link to a stored boundary always comes from the
+        # canonical, because the editor chose the canonical's geography.
+        if loc.boundary_id == canon.boundary_id and same_geometry_shape(gj, saved_shape):
             kind = loc.geometry_kind
         else:
             kind = canon.geometry_kind

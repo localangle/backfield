@@ -315,7 +315,10 @@ def _attach_location_identity(
             out["stylebook_link"] = {
                 "label": str(canon.label),
                 "has_geometry": canon_geom is not None,
-                "geometry_differs": geometry_differs_from_canonical(saved_geom, canon_geom),
+                # The same shape with another link stops being the same when the boundary is loaded
+                # again, so the editor can adopt it too.
+                "geometry_differs": location.boundary_id != canon.boundary_id
+                or geometry_differs_from_canonical(saved_geom, canon_geom),
                 "geometry": copy.deepcopy(canon_geom),
             }
     link_status = str(location.canonical_link_status or "")

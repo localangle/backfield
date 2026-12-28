@@ -227,6 +227,9 @@ def _saved_places_to_update(
 ) -> list[SubstrateLocation]:
     """Linked saved places that should follow the record's geography and do not yet.
 
+    The same shape with another link counts too, because it stops being the same when the boundary
+    is loaded again.
+
     Only the places in ``locked_ids``. A place that was linked after those were locked is left
     out, because a lock on it now, after the one on the record, can deadlock.
     """
@@ -246,7 +249,7 @@ def _saved_places_to_update(
     return [
         place
         for place, saved_shape in zip(linked, place_shapes(session, linked), strict=True)
-        if saved_shape != shape
+        if (saved_shape != shape or place.boundary_id != canonical.boundary_id)
         and suggest_substrate_for_geometry_apply(
             substrate_location_type=place.location_type,
             canonical_location_type=canonical.location_type,

@@ -93,7 +93,10 @@ from backfield_entities.geo.boundary_load import (
     load_boundary_layer,
 )
 from backfield_entities.geo.boundary_lock import lock_boundary_loads
-from backfield_entities.geo.geometry_bind import assign_geojson_geometry
+from backfield_entities.geo.geometry_bind import (
+    assign_geojson_geometry,
+    assign_geojson_geometry_exact_kind,
+)
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
 from backfield_entities.geo.place_shape import boundary_outlines, place_shape
@@ -1963,6 +1966,69 @@ def test_a_record_with_no_shape_is_not_applied(world: _World, client: TestClient
     session.refresh(place)
     assert place.geometry_json == drawn and place.geometry is not None
     assert not substrate_has_editorial_geometry_override(place)
+
+
+@pytest.mark.parametrize("linked", ["record", "place"])
+def test_the_same_shape_with_another_link_is_not_the_same_geography(
+    world: _World, linked: str
+) -> None:
+    """It stops being the same when the boundary is loaded again."""
+    session = world.session
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    boundary_id = layer.boundary_id()
+    outline = place_shape(session, place)
+    article_id = world.article(place)
+
+    def reset(source: Any, target: Any) -> None:
+        """``source`` keeps the link only when it is the linked row of this case."""
+        for row in (source, target):
+            assign_geojson_geometry_exact_kind(session, row, outline, kind=None, boundary_id=None)
+        row = record if linked == "record" else place
+        assign_geojson_geometry_exact_kind(
+            session, row, outline, kind="boundary", boundary_id=boundary_id
+        )
+        session.flush()
+
+    def geography(row: Any) -> tuple[Any, ...]:
+        return row.boundary_id, row.geometry_kind, place_shape(session, row)
+
+    reset(record, place)
+    [merged] = enrich_merged_locations_for_review(
+        session,
+        project_id=world.project_id,
+        run_id="run",
+        article_id=article_id,
+        merged_locations=[],
+    )
+    assert merged["stylebook_link"]["geometry_differs"] is True
+    ids = {"organization_id": world.organization_id, "locked_ids": [place.id]}
+    assert _saved_places_to_update(session, record, **ids) == [place]
+    apply_canonical_geometry_to_substrates(
+        session,
+        canon=record,
+        substrate_ids=[int(place.id)],  # type: ignore[arg-type]
+        visible_project_ids=[world.project_id],
+    )
+    assert geography(place) == geography(record)
+    assert _saved_places_to_update(session, record, **ids) == []
+
+    other = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id, label="Other", slug=uuid4().hex
+    )
+    session.add(other)
+    assign_geojson_geometry_exact_kind(
+        session,
+        other,
+        outline,
+        kind=None if linked == "record" else "boundary",
+        boundary_id=None if linked == "record" else boundary_id,
+    )
+    reset(record, place)
+    _merge_geography(session, source=other, target=record, geometry_winner="target")
+    assert record.boundary_id == (boundary_id if linked == "record" else None)
+    _merge_geography(session, source=other, target=record, geometry_winner="source")
+    assert geography(record) == geography(other)
 
 
 def test_an_outline_is_read_once_for_many_places(
