@@ -2950,6 +2950,58 @@ def test_a_record_adopts_the_geography_that_its_place_has_now(
     assert record.geometry_json == before
 
 
+def test_a_record_adopts_only_the_shape_that_the_editor_saw(
+    world: _World, client: TestClient
+) -> None:
+    session = world.session
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    stylebook = session.get(Stylebook, world.stylebook_id)
+    assert stylebook is not None
+    url = (
+        f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}"
+        "/geometry/adopt-from-substrate"
+    )
+    preview = f"/v1/locations/{place.id}"
+    project = session.get(BackfieldProject, world.project_id)
+    assert project is not None
+
+    def look() -> dict[str, Any]:
+        session.flush()
+        shown = client.get(preview, params={"project_slug": project.slug}).json()["geometry_json"]
+        assert isinstance(shown, dict)
+        return shown
+
+    def adopt(shown: dict[str, Any]) -> tuple[int, Any]:
+        session.flush()
+        body = {"substrate_location_id": place.id, "shown_geometry_json": shown}
+        answer = client.post(url, json=body)
+        session.refresh(record)
+        return answer.status_code, answer.json().get("detail")
+
+    refused = (409, "The shape changed. Look at it again.")
+    assign_geojson_geometry(session, record, _point(-76.0, 39.0))
+    before = (record.boundary_id, record.geometry_json)
+
+    # The outline changed in a load after the editor looked.
+    seen = look()
+    layer.load(("Town", _NEW_TOWN))
+    assert adopt(seen) == refused
+    assert (record.boundary_id, record.geometry_json) == before
+    seen = look()
+    assert adopt(seen) == (200, None)
+    assert record.boundary_id == place.boundary_id is not None
+
+    # Another editor drew a shape on the place, and then deleted it.
+    before = (record.boundary_id, record.geometry_json)
+    assign_geojson_geometry(session, place, _point(-76.4, 39.1))
+    assert adopt(seen) == refused
+    seen = look()
+    assign_geojson_geometry(session, place, None)
+    assert adopt(seen) == refused
+    assert (record.boundary_id, record.geometry_json) == before
+
+
 def test_a_record_with_no_shape_is_not_applied(world: _World, client: TestClient) -> None:
     session = world.session
     drawn = _point(-76.4, 39.1)

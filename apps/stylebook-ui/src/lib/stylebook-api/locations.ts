@@ -286,17 +286,27 @@ export async function updateCanonicalLocationGeometry(
   )
 }
 
-/** Give the Stylebook location the geography that the saved place has now. */
+/**
+ * Give the Stylebook location the geography that the saved place has now. The API answers 409 when
+ * that is not the shape that the editor saw.
+ */
 export async function adoptSavedPlaceGeometry(
   canonicalId: string,
   stylebookSlug: string,
   savedPlaceId: number,
+  shownGeometry: Record<string, unknown>,
 ): Promise<{ message: string; id: string }> {
   return stylebookJsonFetch<{ message: string; id: string }>(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
       canonicalId,
     )}/geometry/adopt-from-substrate`,
-    { method: "POST", body: JSON.stringify({ substrate_location_id: savedPlaceId }) },
+    {
+      method: "POST",
+      body: JSON.stringify({
+        substrate_location_id: savedPlaceId,
+        shown_geometry_json: shownGeometry,
+      }),
+    },
   )
 }
 

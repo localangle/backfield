@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from backfield_db import (
     StylebookLocationAlias,
@@ -73,6 +75,10 @@ def mark_geometry_editorial_override(location: SubstrateLocation) -> None:
 
 class NoGeographyToApplyError(ValueError):
     """The record has no shape. Applying it would clear the shapes of its saved places."""
+
+
+class ShapeChangedError(ValueError):
+    """The saved place no longer has the shape that the editor saw."""
 
 
 def clear_geometry_editorial_override(location: SubstrateLocation) -> None:
@@ -194,12 +200,18 @@ def _lock_places_of_record(
 
 
 def adopt_saved_place_geometry(
-    session: Session, *, canon: StylebookLocationCanonical, place: SubstrateLocation
+    session: Session,
+    *,
+    canon: StylebookLocationCanonical,
+    place: SubstrateLocation,
+    shown: Mapping[str, Any] | None = None,
 ) -> bool:
     """Give a record the geography of one of its saved places. False when the place has none.
 
-    A place that is linked to a stored boundary gives the link. The shape does not come from the
-    caller, because a shape that an editor saw on a map can be older than the outline.
+    A place that is linked to a stored boundary gives the link. The shape never comes from the
+    caller, because a shape that an editor saw on a map can be older than the outline. ``shown`` is
+    that shape. It is only compared, and ``ShapeChangedError`` says that the place has another one
+    now, or none.
 
     The record gets all of the geography, also when it has the same shape already. So a place with
     a shape of its own ends the link of the record.
@@ -212,6 +224,8 @@ def adopt_saved_place_geometry(
         raise LookupError("saved place not linked to this record")
     lock_shapes(session, records=[canon])
     shape = place_shape(session, place)
+    if shown is not None and not same_geometry_shape(shown, shape):
+        raise ShapeChangedError("The shape changed. Look at it again.")
     if shape is None:
         return False
     assign_geojson_geometry_exact_kind(

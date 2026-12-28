@@ -78,7 +78,9 @@ has now, if the project can see it.
 For read-only review display, a fully linked canonical's Stylebook geometry takes precedence over
 the run's saved geography. The original run geometry remains unchanged for audit, editing, and
 explicit adoption into the Stylebook. Adoption names the saved place and sends no shape, so the
-Stylebook location gets the geography that the saved place has at that moment.
+Stylebook location gets the geography that the saved place has at that moment. The review does not
+send the shape that the editor saw for a comparison, because its map shows the Stylebook geometry of
+such a row.
 
 Saved entity create, update, occurrence, geometry, link, and delete operations are owned by Stylebook API. Agate review keeps its overlay in step with those persisted edits.
 

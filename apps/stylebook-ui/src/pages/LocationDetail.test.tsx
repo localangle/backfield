@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import LocationDetail from "./LocationDetail"
 import { getCanonicalLocation, getLocation, listCanonicalLinkedSubstrates } from "@/lib/api"
+import { StylebookApiError } from "@/lib/stylebook-api/client"
 import { adoptSavedPlaceGeometry } from "@/lib/stylebook-api/locations"
 
 vi.mock("@/lib/api", () => ({
@@ -152,7 +153,9 @@ describe("LocationDetail", () => {
     await act(async () => answers[2].resolve({ geometry_json: point(-2) }))
     expect(document.querySelector("pre")?.textContent).toContain("-2")
     fireEvent.click(adopt())
-    await waitFor(() => expect(adoptSavedPlaceGeometry).toHaveBeenCalledWith("town", "default", 2))
+    await waitFor(() => expect(adoptSavedPlaceGeometry).toHaveBeenCalledTimes(1))
+    // The API compares the shape that the editor saw.
+    expect(adoptSavedPlaceGeometry).toHaveBeenCalledWith("town", "default", 2, point(-2))
   })
 
   it("keeps the shown shape when the answer for an earlier place comes last", async () => {
@@ -165,6 +168,36 @@ describe("LocationDetail", () => {
     const shown = document.querySelector("pre")?.textContent
     expect(shown).toContain("-2")
     expect(shown).not.toContain("-1")
+  })
+
+  it("loads the preview again when the shape changed after the editor saw it", async () => {
+    vi.mocked(adoptSavedPlaceGeometry).mockRejectedValueOnce(
+      new StylebookApiError(409, "The shape changed. Look at it again."),
+    )
+    open()
+    await preview("Place A")
+    await act(async () => answers[1].resolve({ geometry_json: point(-1) }))
+    fireEvent.click(adopt())
+    await waitFor(() => expect(getLocation).toHaveBeenCalledTimes(2))
+    expect(message.showError).toHaveBeenCalledWith("The shape changed. Look at it again.")
+    expect(adopt()).toBeDisabled()
+
+    await act(async () => answers[1].resolve({ geometry_json: point(-3) }))
+    expect(document.querySelector("pre")?.textContent).toContain("-3")
+    fireEvent.click(adopt())
+    await waitFor(() => expect(adoptSavedPlaceGeometry).toHaveBeenCalledTimes(2))
+    expect(adoptSavedPlaceGeometry).toHaveBeenLastCalledWith("town", "default", 1, point(-3))
+  })
+
+  it("keeps the preview when the adoption fails for another reason", async () => {
+    vi.mocked(adoptSavedPlaceGeometry).mockRejectedValueOnce(new StylebookApiError(500, "Down"))
+    open()
+    await preview("Place A")
+    await act(async () => answers[1].resolve({ geometry_json: point(-1) }))
+    fireEvent.click(adopt())
+    await waitFor(() => expect(message.showError).toHaveBeenCalledWith("Down"))
+    expect(getLocation).toHaveBeenCalledTimes(1)
+    expect(document.querySelector("pre")?.textContent).toContain("-1")
   })
 
   it("starts the geography editor again for another record", async () => {

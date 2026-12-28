@@ -23,6 +23,7 @@ from backfield_entities.cleanup.edit_ops import UI_RENAME_ALIAS_PROVENANCE, appl
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.location.geometry_apply import (
     NoGeographyToApplyError,
+    ShapeChangedError,
     adopt_saved_place_geometry,
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
@@ -143,6 +144,13 @@ class PatchCanonicalGeometryBody(BaseModel):
 
 class AdoptSavedPlaceGeometryBody(BaseModel):
     substrate_location_id: int
+    shown_geometry_json: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The shape of the saved place that the editor saw. It is never stored. When the "
+            "saved place has another shape now, the answer is 409 and nothing changes."
+        ),
+    )
 
 
 class ApplyCanonicalGeometryBody(BaseModel):
@@ -686,9 +694,13 @@ def adopt_canonical_location_geometry_from_substrate(
     if place is None or int(place.project_id) not in project_ids:
         raise not_found
     try:
-        adopted = adopt_saved_place_geometry(session, canon=canon, place=place)
+        adopted = adopt_saved_place_geometry(
+            session, canon=canon, place=place, shown=body.shown_geometry_json
+        )
     except LookupError as exc:
         raise not_found from exc
+    except ShapeChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not adopted:

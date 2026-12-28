@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/dialog"
 import { SimilarCanonicalNotice } from "@/components/SimilarCanonicalNotice"
 import { LeafletMap } from "@backfield/ui/LeafletMap"
+import { StylebookApiError } from "@/lib/stylebook-api/client"
 import { adoptSavedPlaceGeometry } from "@/lib/stylebook-api/locations"
 import { mergeCleanupLocationCanonical } from "@/lib/stylebook-api/cleanup"
 import { profileLinesForLocation } from "@/lib/connectionGraphEntityProfile"
@@ -324,7 +325,7 @@ export default function LocationDetail() {
     onDelete,
   })
 
-  const openSubstrateGeometry = useCallback(
+  const loadSubstrateGeometry = useCallback(
     async (sub: LinkedSubstrateItem) => {
       if (!sub.project_slug) {
         showError("Missing project for this linked place.")
@@ -333,7 +334,6 @@ export default function LocationDetail() {
       const request = ++substrateGeometryRequest.current
       setSubstrateGeometrySubstrate(sub)
       setSubstrateGeometryJson(null)
-      setSubstrateGeometryOpen(true)
       setSubstrateGeometryLoading(true)
       try {
         const row = await getLocation(sub.id, sub.project_slug)
@@ -350,22 +350,41 @@ export default function LocationDetail() {
     [showError],
   )
 
+  const openSubstrateGeometry = useCallback(
+    (sub: LinkedSubstrateItem) => {
+      if (sub.project_slug) setSubstrateGeometryOpen(true)
+      void loadSubstrateGeometry(sub)
+    },
+    [loadSubstrateGeometry],
+  )
+
   const handleAdoptSubstrateGeometry = useCallback(async () => {
     if (!canonical || !substrateGeometrySubstrate || !stylebookSlug) return
     if (!substrateGeometryJson || typeof substrateGeometryJson !== "object") return
+    const request = substrateGeometryRequest.current
     setAdoptingSubstrateGeometry(true)
     try {
-      await adoptSavedPlaceGeometry(canonical.id, stylebookSlug, substrateGeometrySubstrate.id)
+      await adoptSavedPlaceGeometry(
+        canonical.id,
+        stylebookSlug,
+        substrateGeometrySubstrate.id,
+        substrateGeometryJson,
+      )
       await loadCanonical(canonical.id, stylebookSlug, true)
       setSubstrateGeometryOpen(false)
     } catch (e) {
       showError(e instanceof Error ? e.message : "Could not adopt geometry")
+      const changed = e instanceof StylebookApiError && e.status === 409
+      if (changed && request === substrateGeometryRequest.current) {
+        void loadSubstrateGeometry(substrateGeometrySubstrate)
+      }
     } finally {
       setAdoptingSubstrateGeometry(false)
     }
   }, [
     canonical,
     loadCanonical,
+    loadSubstrateGeometry,
     stylebookSlug,
     showError,
     substrateGeometryJson,
@@ -379,7 +398,7 @@ export default function LocationDetail() {
         <button
           type="button"
           className="relative z-10 text-xs text-primary hover:underline shrink-0"
-          onClick={() => void openSubstrateGeometry(s)}
+          onClick={() => openSubstrateGeometry(s)}
         >
           View geometry
         </button>
