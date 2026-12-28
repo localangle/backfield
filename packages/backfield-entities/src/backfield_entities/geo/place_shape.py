@@ -67,12 +67,28 @@ def place_shapes(session: Session, rows: Sequence[PlaceRow]) -> list[dict[str, A
     """The GeoJSON shape of each row, in order, or None for a row that has none.
 
     Each outline is read once, so rows with the same link share one object. Do not change it.
+    Call it before you read other fields of the rows: when a load just removed the boundary of a
+    row, the row is read again.
     The boundary store needs PostGIS. On another database the answer is the row's own shape.
     """
     linked = {int(row.boundary_id) for row in rows if row.boundary_id is not None}
     if not linked or session.get_bind().dialect.name != "postgresql":
         return [_own_shape(row) for row in rows]
     outlines = boundary_outlines(session, linked)
+    if gone := linked - outlines.keys():
+        # A load removed the boundary after the caller read the row. The row can have its own shape
+        # now, with another type, or a new link. So the row is read again, and not only its shape.
+        # A row that was deleted too stays as it is, without a shape.
+        for model in (SubstrateLocation, StylebookLocationCanonical, SubstrateLocationCache):
+            stale = [row.id for row in rows if isinstance(row, model) and row.boundary_id in gone]
+            if stale:
+                session.exec(
+                    select(model)
+                    .where(col(model.id).in_(stale))
+                    .execution_options(populate_existing=True)
+                ).all()
+        linked = {int(row.boundary_id) for row in rows if row.boundary_id is not None}
+        outlines |= boundary_outlines(session, linked - outlines.keys())
     return [
         _own_shape(row) if row.boundary_id is None else outlines.get(int(row.boundary_id))
         for row in rows
