@@ -56,7 +56,10 @@ from backfield_db import (
 )
 from backfield_entities.canonical.link_commit_gate import _location_link_blocked
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
-from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
+from backfield_entities.catalog.full_bundle import (
+    _iter_locations_with_shapes,
+    location_canonical_to_export_dict,
+)
 from backfield_entities.catalog.project_teardown import delete_project
 from backfield_entities.catalog.stylebook_library import (
     _reset_substrate_links_for_stylebook_delete,
@@ -126,6 +129,7 @@ from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.linked_places import (
     drop_cache_rows_without_boundary,
     refresh_all_map_cells,
+    refresh_all_types,
     remove_outline_copies,
     restore_outline_copies,
 )
@@ -1356,8 +1360,6 @@ def test_a_reader_that_met_a_load_shows_the_shape_of_after_the_load(
     shared: _Shared, own: dict[str, Any] | None
 ) -> None:
     """The load commits after the reader got the rows and before it asks for the shapes."""
-    from backfield_entities.catalog.full_bundle import _iter_with_shapes
-
     place_id, record_id = shared.linked_record()
     with Session(shared.engine) as session:
         for model, row_id in (
@@ -1375,12 +1377,60 @@ def test_a_reader_that_met_a_load_shows_the_shape_of_after_the_load(
         assert place.geometry_type == record.geometry_type == "MultiPolygon"
         shared.load(loader, None)
         loader.commit()
-        [(exported, shape)] = _iter_with_shapes(reader, iter([record]))
-        assert (place_shape(reader, place), shape) == (own, own)
+        assert (place_shape(reader, place), place_shape(reader, record)) == (own, own)
         # The other fields are of the same moment. A record whose type is not the type of its shape
-        # gets no links after an import.
-        for row in (place, exported):
+        # gets no new links.
+        for row in (place, record):
             assert (row.boundary_id, row.geometry_type) == (None, own and own["type"])
+
+
+def test_a_bundle_never_has_an_outline_that_the_record_did_not_have(shared: _Shared) -> None:
+    """The export has the record in memory. An editor draws a shape, and then a load changes the
+    outline that the record had before."""
+    _place_id, record_id = shared.linked_record()
+    with Session(shared.engine) as reader, Session(shared.engine) as other:
+        record = reader.get(StylebookLocationCanonical, record_id)
+        assert record is not None and record.boundary_id is not None
+        edited = other.get(StylebookLocationCanonical, record_id)
+        assert edited is not None
+        assign_geojson_geometry(other, edited, _OUTLINE)
+        other.commit()
+        shared.load(other, _NEW_TOWN)
+        other.commit()
+
+        statements: list[str] = []
+
+        def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+            statements.append(statement)
+
+        connection = reader.connection()
+        event.listen(connection, "before_cursor_execute", note)
+        [(exported, shape)] = _iter_locations_with_shapes(reader, int(record.stylebook_id))
+        event.remove(connection, "before_cursor_execute", note)
+        assert (str(exported.id), exported.boundary_id, shape) == (record_id, None, _OUTLINE)
+        # One statement for the page, and one that finds no more. Nothing is read in between.
+        assert len(statements) == 2
+        assert all("stylebook_location_canonical" in statement for statement in statements)
+
+
+def test_a_bundle_has_each_record_once_and_in_pages(world: _World) -> None:
+    layer = _Layer(world)
+    _place, record = _town(world, layer)
+    expected = {str(record.id): place_shape(world.session, record)}
+    for number in range(101):
+        other = StylebookLocationCanonical(
+            stylebook_id=world.stylebook_id, label=f"Hall {number}", slug=uuid4().hex
+        )
+        if number:
+            assign_geojson_geometry(world.session, other, _point(-76.0, 39.0 + number / 1000))
+        world.session.add(other)
+        world.session.flush()
+        expected[str(other.id)] = other.geometry_json
+    found = [
+        (str(row.id), shape)
+        for row, shape in _iter_locations_with_shapes(world.session, world.stylebook_id)
+    ]
+    assert len(found) == 102 and dict(found) == expected
 
 
 def test_a_reader_goes_on_when_the_row_was_deleted_too(shared: _Shared) -> None:
@@ -3103,6 +3153,53 @@ def test_the_way_back_describes_the_shape_that_the_older_version_reads(
     assert (again.types, again.cells, again.completed) == (0, 0, 0)
 
 
+@pytest.mark.parametrize("columns", ["none", "copy", *_OTHER_COLUMNS])
+def test_the_cleanup_after_the_way_back_gives_the_same_state(world: _World, columns: str) -> None:
+    session, rows = world.session, _legacy(world)
+    if columns == "none":
+        for row in rows.values():
+            row.geometry = row.geometry_json = None
+            row.boundary_id = rows["substrate_location"].boundary_id
+    elif columns != "copy":
+        _give_another_shape(session, tuple(rows.values()), columns)
+    ids = {table: row.id for table, row in rows.items()}
+
+    def cleanup() -> dict[str, Any]:
+        assert drop_cache_rows_without_boundary(session, apply=True) == 0
+        remove_outline_copies(session, apply=True)
+        refresh_all_map_cells(session, apply=True)
+        preview = refresh_all_types(session, apply=False)
+        assert refresh_all_types(session, apply=True) == preview
+        assert refresh_all_types(session, apply=False) == 0
+        return {
+            table: dict(
+                session.execute(
+                    text(f"SELECT *, ST_AsText(geometry) AS geometry FROM {table} WHERE id = :id"),
+                    {"id": row_id},
+                )
+                .mappings()
+                .one()
+            )
+            for table, row_id in ids.items()
+        }
+
+    first = cleanup()
+    for state in first.values():
+        assert (state["geometry_type"], state["geometry_kind"]) == ("MultiPolygon", "boundary")
+        assert state["boundary_id"] is not None and state["h3_cell"] is not None
+    restore_outline_copies(session, apply=True)
+    second = cleanup()
+    if columns in ("json only", "postgis only"):
+        # The way back filled the empty column from the other one. Nobody reads it.
+        for table in ("substrate_location", "stylebook_location_canonical"):
+            for state in (first[table], second[table]):
+                del state["geometry"], state["geometry_json"]
+    # The answer of a cache row can get the id of the boundary, in the field for it.
+    for state in (first["substrate_location_cache"], second["substrate_location_cache"]):
+        state["response_payload_json"]["geocode_result"].pop("boundary_id", None)
+    assert second == first
+
+
 def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> None:
     """The copies were removed, and the cells of an older outline were not corrected yet."""
     rows = _legacy(world)
@@ -3476,6 +3573,7 @@ def test_the_report_names_the_rows_that_stay() -> None:
         {
             "applied": False,
             "map_cells": 3,
+            "types": 4,
             "cache_rows_without_boundary": 5,
             "tables": {"substrate_location": table},
         }
@@ -3485,6 +3583,7 @@ def test_the_report_names_the_rows_that_stay() -> None:
         "7, 9" in report
         and "--apply" in report
         and "3 to correct" in report
+        and "do not match the outline: 4 to correct" in report
         and "5 to delete" in report
     )
 

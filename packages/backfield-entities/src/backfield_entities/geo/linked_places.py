@@ -30,7 +30,11 @@ from backfield_entities.geo.geometry_bind import (
     geometry_is_geography_safe,
     normalize_geojson_type,
 )
-from backfield_entities.geo.geometry_kind import resolve_stored_kind, same_geometry_shape
+from backfield_entities.geo.geometry_kind import (
+    GEOMETRY_KIND_BOUNDARY,
+    resolve_stored_kind,
+    same_geometry_shape,
+)
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import OUTLINE_DIGITS, boundary_outlines
 from sqlalchemy import text
@@ -531,6 +535,48 @@ def refresh_all_map_cells(session: Session, *, apply: bool) -> int:
         params = _cell_params(session, boundary_id)
         right = (params["cell"], params["resolution"])
         changed += sum(places for cell, places in stored.items() if cell != right)
+    return changed
+
+
+_WRONG_TYPE = (
+    "(p.geometry_type, p.geometry_kind) IS DISTINCT FROM "
+    f"('MultiPolygon'::text, '{GEOMETRY_KIND_BOUNDARY}'::text)"
+)
+
+
+def refresh_all_types(session: Session, *, apply: bool) -> int:
+    """Store the type and the kind of the outline on each linked row that has others.
+
+    ``restore_outline_copies`` gives a row with another shape the type and the kind of that shape,
+    and the link decides again now. A cache row can also have them from an earlier answer. Run it
+    after ``remove_outline_copies``. Without ``apply``, the result also counts the cache rows that
+    ``remove_outline_copies`` would link.
+    """
+    if not apply:
+        counts = (
+            session.execute(text(f"SELECT count(*) FROM {rows} AND {_WRONG_TYPE}"))
+            for rows in _LINKED_ROWS
+        )
+        return sum(int(count.scalar_one()) for count in counts)
+    changed = 0
+    for table in PLACE_TABLES:
+        hold_boundary_shapes(session)
+        result = session.execute(
+            text(
+                f"""
+                WITH wrong AS MATERIALIZED (
+                    SELECT p.id FROM {table} p
+                    WHERE p.boundary_id IS NOT NULL AND {_WRONG_TYPE}
+                    ORDER BY p.id FOR NO KEY UPDATE
+                )
+                UPDATE {table} p
+                SET geometry_type = 'MultiPolygon', geometry_kind = '{GEOMETRY_KIND_BOUNDARY}'
+                FROM wrong WHERE p.id = wrong.id
+                """
+            )
+        )
+        changed += int(result.rowcount or 0)
+        session.commit()
     return changed
 
 

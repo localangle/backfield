@@ -225,6 +225,7 @@ def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
     from backfield_entities.geo.linked_places import (
         drop_cache_rows_without_boundary,
         refresh_all_map_cells,
+        refresh_all_types,
         remove_outline_copies,
     )
     from sqlmodel import Session
@@ -236,12 +237,14 @@ def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
             dropped = drop_cache_rows_without_boundary(session, apply=apply)
             tables = remove_outline_copies(session, apply=apply)
             map_cells = refresh_all_map_cells(session, apply=apply)
+            types = refresh_all_types(session, apply=apply)
     finally:
         if owned_engine:
             engine.dispose()
     return {
         "applied": apply,
         "map_cells": map_cells,
+        "types": types,
         "cache_rows_without_boundary": dropped,
         "tables": {
             table: {
@@ -271,6 +274,7 @@ def format_copies_report(result: dict[str, Any]) -> str:
     )
     cells = "corrected" if result["applied"] else "to correct"
     lines.append(f"  map cells that do not match the outline: {result['map_cells']} {cells}")
+    lines.append(f"  types and kinds that do not match the outline: {result['types']} {cells}")
     if not result["applied"]:
         lines += ["", "Nothing was changed. Run the command again with --apply."]
     return "\n".join(lines)

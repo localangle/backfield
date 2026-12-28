@@ -12,7 +12,6 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,9 @@ from backfield_db import (
     StylebookPersonCanonical,
     StylebookPersonMeta,
 )
+from backfield_db.boundary_models import BackfieldBoundary
 from pydantic import ValidationError
+from sqlalchemy import func, null
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.slug import allocate_unique_canonical_slug
@@ -64,7 +65,7 @@ from backfield_entities.entities.person.persist import (
     seed_aliases_for_canonical_label as seed_person_aliases_for_canonical_label,
 )
 from backfield_entities.entities.person.types import derive_person_sort_key
-from backfield_entities.geo.place_shape import place_shapes
+from backfield_entities.geo.place_shape import OUTLINE_DIGITS
 
 # v2: location canonical rows only (legacy path ``canonicals/part-*.jsonl``, kind ``canonical``).
 # v3: per-entity shards under ``canonicals/{entity}/`` with kinds ``canonical_location``, …
@@ -281,31 +282,43 @@ def _connection_belongs_to_stylebook(
     return from_ok and to_ok
 
 
-def _iter_location_canonicals(
+def _iter_locations_with_shapes(
     session: Session, stylebook_id: int
-) -> Iterator[StylebookLocationCanonical]:
-    offset = 0
-    page = 500
-    while True:
-        batch = session.exec(
-            select(StylebookLocationCanonical)
-            .where(StylebookLocationCanonical.stylebook_id == stylebook_id)
-            .order_by(col(StylebookLocationCanonical.id))
-            .offset(offset)
-            .limit(page)
-        ).all()
-        if not batch:
-            break
-        yield from batch
-        offset += page
-
-
-def _iter_with_shapes(
-    session: Session, canonicals: Iterator[StylebookLocationCanonical]
 ) -> Iterator[tuple[StylebookLocationCanonical, dict[str, Any] | None]]:
-    """Each record with its shape. The chunks are small, because an outline can be large."""
-    while chunk := list(islice(canonicals, 50)):
-        yield from zip(chunk, place_shapes(session, chunk), strict=True)
+    """Each record with its shape: the outline of a linked record, or its own shape.
+
+    One statement reads both. An export takes minutes, and an editor or a load of boundaries can
+    change a record in between. The file would then have a shape that the record never had. The
+    pages are small, because an outline can be large.
+    """
+    linked = session.get_bind().dialect.name == "postgresql"  # the boundary store needs PostGIS
+    outline = (
+        func.ST_AsGeoJSON(col(BackfieldBoundary.geometry), OUTLINE_DIGITS) if linked else null()
+    )
+    after_id = ""
+    while True:
+        statement = (
+            select(StylebookLocationCanonical, outline)
+            .where(
+                StylebookLocationCanonical.stylebook_id == stylebook_id,
+                col(StylebookLocationCanonical.id) > after_id,
+            )
+            .order_by(col(StylebookLocationCanonical.id))
+            .limit(50)
+        )
+        if linked:
+            statement = statement.outerjoin(
+                BackfieldBoundary,
+                col(BackfieldBoundary.id) == StylebookLocationCanonical.boundary_id,
+            )
+        # A record that the session has in memory must be of the same moment as its outline.
+        page = session.execute(statement.execution_options(populate_existing=True)).all()
+        if not page:
+            break
+        for record, shape in page:
+            own = record.geometry_json if isinstance(record.geometry_json, dict) else None
+            yield record, own if shape is None else json.loads(shape)
+        after_id = str(page[-1][0].id)
 
 
 def _iter_organization_canonicals(
@@ -644,9 +657,7 @@ def export_stylebook_bundle(
             "canonicals/locations",
             (
                 location_canonical_to_export_dict(c, geometry_json=shape)
-                for c, shape in _iter_with_shapes(
-                    session, _iter_location_canonicals(session, stylebook_id)
-                )
+                for c, shape in _iter_locations_with_shapes(session, stylebook_id)
             ),
             kind=BUNDLE_KIND_LOCATION,
             project_slug=None,

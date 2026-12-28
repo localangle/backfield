@@ -44,7 +44,7 @@ the new worker write the link and no copy, and an older service reads only the c
 such a place in its searches and maps.
 
 Run the command before the new services start, because it also corrects the map cells that are older
-than the outline. A layer that was loaded again before this version left such cells. The new
+than the outline, and the type and the kind of a linked row that has those of another shape. A layer that was loaded again before this version left such cells. The new
 searches use the current outline at once, and the map would still count such a place in its old
 cell. A load between the migration and the command makes more copies differ from the outline, and
 the command then leaves those copies.
