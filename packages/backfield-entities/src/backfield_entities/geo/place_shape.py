@@ -44,6 +44,19 @@ def has_shape(model: PlaceModel) -> ColumnElement[bool]:
     return or_(col(model.boundary_id).is_not(None), col(model.geometry).is_not(None))
 
 
+def has_shape_sql(alias: str) -> str:
+    """SQL that is true for a place with a shape: linked, or its own in one of the two columns.
+
+    PostGIS cannot store each GeoJSON shape, such as a box around the whole world. ``geometry`` is
+    then empty, and the place still has its shape and its map cell. For the saved places and the
+    cache; the record has ``jsonb``.
+    """
+    return (
+        f"({alias}.boundary_id IS NOT NULL OR {alias}.geometry IS NOT NULL "
+        f"OR json_typeof({alias}.geometry_json) = 'object')"
+    )
+
+
 def row_has_shape(row: PlaceRow) -> bool:
     """``has_shape`` for a loaded row. It does not read the outline."""
     return row.boundary_id is not None or isinstance(row.geometry_json, dict)

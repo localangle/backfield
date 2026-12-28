@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import false, text
 from sqlmodel import Session, col, select
 
+from backfield_entities.geo.place_shape import has_shape_sql
 from backfield_entities.public.article_geo_search import group_and_page_articles_by_mention_pairs
 from backfield_entities.public.article_hub import (
     PublicArticleLocationOut,
@@ -174,7 +175,9 @@ def _postgres_matching_pairs(
         WHERE a.project_id = :project_id
           AND a.deleted = false
           AND lm.deleted = false
-          AND (sl.boundary_id IS NOT NULL OR sl.geometry IS NOT NULL)
+          AND """
+        + has_shape_sql("sl")
+        + """
           AND sl.h3_cell IS NOT NULL
           AND sl.h3_resolution IS NOT NULL
           AND sl.h3_resolution >= :r
