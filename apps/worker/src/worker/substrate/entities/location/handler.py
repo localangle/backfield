@@ -37,6 +37,7 @@ from worker.substrate.canonical.parallel_llm import (
     commit_session_before_session_free_llm,
     run_callables_parallel,
 )
+from worker.substrate.content.geography_guard import locations_with_shape
 from worker.substrate.entities.location.mentions import (
     _upsert_mention_and_occurrence,
     demote_container_mentions_for_article,
@@ -351,7 +352,10 @@ class LocationPersistHandler:
                     preserve_editor_changes=policy == "smart_merge",
                 )
 
+        saved_with_shape: frozenset[int] = frozenset()
         if pending_adjudication:
+            # The commit lets a load of boundaries remove an outline before the replace guard runs.
+            saved_with_shape = locations_with_shape(session, touched_location_ids)
             commit_session_before_session_free_llm(session)
             max_workers = canonical_adjudication_max_concurrent()
             llm_results = run_callables_parallel(
@@ -461,6 +465,9 @@ class LocationPersistHandler:
             ),
             retired_mentions=retired_mentions,
             disposed_substrates=substrates_disposed,
+            # Again, because the handler of another domain can commit before the guard runs.
+            saved_with_shape=saved_with_shape
+            | locations_with_shape(session, touched_location_ids),
         )
 
 

@@ -57,6 +57,8 @@ class HandlerPersistResult:
     summary: DomainReconciliationSummary
     retired_mentions: int
     disposed_substrates: int
+    #: The saved places that had a shape when the handler committed or finished.
+    saved_with_shape: frozenset[int] = frozenset()
 
 
 class PersistDomainHandler(Protocol):
