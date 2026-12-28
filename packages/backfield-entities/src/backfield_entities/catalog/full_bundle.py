@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ from backfield_entities.entities.person.persist import (
     seed_aliases_for_canonical_label as seed_person_aliases_for_canonical_label,
 )
 from backfield_entities.entities.person.types import derive_person_sort_key
-from backfield_entities.geo.place_shape import place_shape
+from backfield_entities.geo.place_shape import place_shapes
 
 # v2: location canonical rows only (legacy path ``canonicals/part-*.jsonl``, kind ``canonical``).
 # v3: per-entity shards under ``canonicals/{entity}/`` with kinds ``canonical_location``, …
@@ -297,6 +298,14 @@ def _iter_location_canonicals(
             break
         yield from batch
         offset += page
+
+
+def _iter_with_shapes(
+    session: Session, canonicals: Iterator[StylebookLocationCanonical]
+) -> Iterator[tuple[StylebookLocationCanonical, dict[str, Any] | None]]:
+    """Each record with its shape. The chunks are small, because an outline can be large."""
+    while chunk := list(islice(canonicals, 50)):
+        yield from zip(chunk, place_shapes(session, chunk), strict=True)
 
 
 def _iter_organization_canonicals(
@@ -634,8 +643,10 @@ def export_stylebook_bundle(
             work,
             "canonicals/locations",
             (
-                location_canonical_to_export_dict(c, geometry_json=place_shape(session, c))
-                for c in _iter_location_canonicals(session, stylebook_id)
+                location_canonical_to_export_dict(c, geometry_json=shape)
+                for c, shape in _iter_with_shapes(
+                    session, _iter_location_canonicals(session, stylebook_id)
+                )
             ),
             kind=BUNDLE_KIND_LOCATION,
             project_slug=None,

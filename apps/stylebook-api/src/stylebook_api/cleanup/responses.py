@@ -9,7 +9,7 @@ from backfield_db import (
     StylebookOrganizationCanonical,
     StylebookPersonCanonical,
 )
-from backfield_entities.geo.place_shape import place_shape, place_shapes
+from backfield_entities.geo.place_shape import place_shapes
 from backfield_entities.quality.types import (
     CleanupLocationGeographyIssueRow,
     CleanupNameMismatchIssueRow,
@@ -112,6 +112,8 @@ def canonical_issue_responses_with_counts(
     lc = linked_substrate_counts_by_location_canonical(
         session, project_ids=project_ids, canonical_ids=canonical_ids
     )
+    rows = [rows_by_id[cid] for cid in canonical_ids if cid in rows_by_id]
+    shapes = dict(zip([str(row.id) for row in rows], place_shapes(session, rows), strict=True))
     out: list[CleanupLocationIssueOut] = []
     for item in items:
         row = rows_by_id.get(item.id)
@@ -121,7 +123,7 @@ def canonical_issue_responses_with_counts(
             row,
             linked_substrate_count=lc.get(item.id, 0),
             mention_count=mc.get(item.id, 0),
-            geometry_json=place_shape(session, row),
+            geometry_json=shapes[item.id],
         )
         out.append(
             CleanupLocationIssueOut(

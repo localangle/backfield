@@ -144,6 +144,7 @@ An outline is stored once, in `backfield_boundary`. A saved place, a Stylebook r
 A changed outline is the new shape of every linked place at once. No place is geocoded again.
 
 - **The map cell** is stored on the place, so the load computes it again for each linked place, record, and cache row of a changed boundary, in the same transaction. The load report gives the number.
+- **A load and the writers of linked places take turns.** A writer reads the outline and then saves the map cell, so it shares a lock from before the read until it commits, and a load waits for it (`geo/boundary_lock.py`). While a load runs, a story with places and an edit of a linked place wait. An edit in an API gives up after `BACKFIELD_PG_LOCK_TIMEOUT_MS`.
 - **The extent of a mention** is not computed again. The worker sets a container mention to `within_place` when the story also names a smaller place inside it, and it compares the shapes when it saves the story. A new outline can change that answer only when the line moves across a whole place. The extent is set again when the story is processed again.
 
 A new vintage is a new layer with new boundaries. A place stays linked to the old one until it is geocoded again, so do not delete an old layer while places are linked to it: each of them would lose its shape.
@@ -154,7 +155,7 @@ The link is cleared, and the place has no shape. **A Stylebook record stays**, w
 
 The alternatives were to refuse the deletion, which would stop a layer from being loaded without a shape that its source removed, and to copy the outline to each place first. A copy looks like a shape that an editor drew, so nothing would replace it.
 
-A load that removes a boundary also empties the type, the kind, and the map cell of its places, and the load report gives the number. When an editor gave a saved place the outline of its record, the load also clears the mark that protects that choice, so that a later story can link the place again. A deletion by hand does none of this. No search returns such a place, because each one asks for a shape, but a place with the mark then stays without a shape until an editor changes it.
+A load that removes a boundary also empties the type, the kind, the map cell, and any old copy of the outline on its places, and the load report gives the number. When an editor gave a saved place the outline of its record, the load also clears the mark that protects that choice, so that a later story can link the place again. A deletion by hand does none of this. A place with no copy is then in no search, because each one asks for a shape, but one with the mark stays without a shape until an editor changes it. A place that still has an old copy keeps it as its own shape.
 
 ### Removing the old copies
 

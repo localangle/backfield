@@ -8,7 +8,8 @@ All layers load in one transaction, so a failed load writes nothing. A second ru
 files writes nothing either. ``--dry-run`` rolls the transaction back after the review.
 
 ``backfield boundaries remove-copies`` empties the shape of each place that is linked to a stored
-boundary, when that shape is a copy of the stored outline. It changes nothing without ``--apply``.
+boundary, when that shape is a copy of the stored outline. It also corrects the map cells that are
+older than the outline. It changes nothing without ``--apply``.
 """
 
 from __future__ import annotations
@@ -134,9 +135,9 @@ def _run_remove_copies(args: argparse.Namespace) -> int:
 
 
 def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
-    """Remove the copies, or count them. ``engine`` exists for tests."""
+    """Remove the copies and correct old map cells, or count them. ``engine`` exists for tests."""
     from backfield_db.session import create_direct_engine
-    from backfield_entities.geo.linked_places import remove_outline_copies
+    from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
     from sqlmodel import Session
 
     owned_engine = engine is None
@@ -144,11 +145,13 @@ def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
     try:
         with Session(engine) as session:
             tables = remove_outline_copies(session, apply=apply)
+            map_cells = refresh_all_map_cells(session, apply=apply)
     finally:
         if owned_engine:
             engine.dispose()
     return {
         "applied": apply,
+        "map_cells": map_cells,
         "tables": {
             table: {
                 "copies": count.removed,
@@ -171,6 +174,8 @@ def format_copies_report(result: dict[str, Any]) -> str:
                 f"    not changed, the shape is not the stored outline: "
                 f"{', '.join(count['different_ids'])}"
             )
+    cells = "corrected" if result["applied"] else "to correct"
+    lines.append(f"  map cells that do not match the outline: {result['map_cells']} {cells}")
     if not result["applied"]:
         lines += ["", "Nothing was changed. Run the command again with --apply."]
     return "\n".join(lines)

@@ -32,42 +32,63 @@ backfield boundaries remove-copies
 backfield boundaries remove-copies --apply
 ```
 
-1. Run the migration.
-2. Deploy the APIs, and then the worker, or all of them together. The new worker writes no copy, and
-   it empties the copy of each place that it saves again. An older API reads the copies, so such a
-   place is missing from its searches and maps.
-3. Run the command without `--apply` and read the counts.
-4. Run it with `--apply`, before the next load of a boundary layer. A load that changes an outline
+1. Stop every API and the worker.
+2. Run the migration.
+3. Start the new version of every service.
+4. Run the command without `--apply` and read the counts.
+5. Run it with `--apply`, before the next load of a boundary layer. A load that changes an outline
    makes the old copy different from it, and the command then leaves the copy.
 
-The command is separate from the migration because the migration runs before the new code does. It
-covers saved places, Stylebook records, and location cache rows, commits after each batch, and is
-safe to repeat or to stop. It uses `BACKFIELD_DATABASE_URL_DIRECT`.
+Stop all services first, because the old and the new version must not run together. The new APIs and
+the new worker write the link and no copy, and an older service reads only the copy. It would miss
+such a place in its searches and maps.
+
+The command is separate from the migration, because the migration has no way to know that the old
+services are gone. It covers saved places, Stylebook records, and location cache rows, commits after
+each batch, and is safe to repeat or to stop. It uses `BACKFIELD_DATABASE_URL_DIRECT`.
 
 A row changes only when its shape is exactly the stored outline. The report lists the ids of the
-rows with another shape, and they stay as they are: the shape can be one that a person drew, or a
-copy from before a layer was loaded again. No search or map reads it. The next story that links the
-place empties it. A cache row gets its link from the geocoder's answer that it keeps, when that
-boundary still exists and the project can see it.
+rows with another shape, and they stay as they are. Such a shape is a copy from before a layer was
+loaded again, or one that a person wrote with SQL. No search or map reads it. The next story that
+links the place empties it. A cache row gets its link from the geocoder's answer that it keeps, when
+that boundary still exists and the project can see it.
+
+The command also corrects the map cells that are older than the outline, from a layer that was
+loaded again before this version.
+
+The migration builds an index on `backfield_boundary` and blocks loads of boundaries while it does.
+With the 561 boundaries of one state it takes less than 0.1 seconds.
 
 PostgreSQL reuses the freed space. `VACUUM FULL` on the three tables returns it to the disk, and it
 locks each table while it runs.
 
-To run older code again, put the copies back first. This is needed as soon as the new worker has
-run, also when the command has not. Stop the worker, run these statements, and then start the older
-code:
+To run older code again, put the copies back first. This is needed as soon as the new version has
+run, also when the command has not. Stop every API and the worker, run these statements, and then
+start the older version. Run them before any downgrade of the schema, because the downgrade drops the
+link of the cache rows.
 
 ```sql
 UPDATE substrate_location p
 SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
-FROM backfield_boundary b WHERE b.id = p.boundary_id;
+FROM backfield_boundary b
+WHERE b.id = p.boundary_id
+  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
+
 UPDATE stylebook_location_canonical p
 SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::jsonb
-FROM backfield_boundary b WHERE b.id = p.boundary_id;
+FROM backfield_boundary b
+WHERE b.id = p.boundary_id
+  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
+
 UPDATE substrate_location_cache p
 SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
-FROM backfield_boundary b WHERE b.id = p.boundary_id;
+FROM backfield_boundary b
+WHERE b.id = p.boundary_id
+  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
 ```
+
+A linked row that already has a shape is not changed. `backfield boundaries remove-copies` without
+`--apply`, run with the new version, lists the ids of the rows whose shape is not the outline.
 
 ## Connection knowledge-graph cutover
 

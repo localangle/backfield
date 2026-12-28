@@ -16,8 +16,11 @@ head. Each test runs inside one outer transaction that is rolled back.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
+from threading import Event, Thread
+from time import sleep
 from typing import Any
 from uuid import uuid4
 
@@ -27,6 +30,8 @@ from api.processed_item.entities.location.review_enrichment import (
 )
 from backfield_cli.boundaries import format_copies_report
 from backfield_db import (
+    AgateGraph,
+    AgateRun,
     BackfieldBoundary,
     BackfieldBoundaryLayer,
     BackfieldProject,
@@ -71,9 +76,10 @@ from backfield_entities.geo.boundary_load import (
     LicenseSpec,
     load_boundary_layer,
 )
+from backfield_entities.geo.boundary_lock import lock_boundary_loads
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
-from backfield_entities.geo.linked_places import remove_outline_copies
+from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
 from backfield_entities.geo.place_shape import place_shape
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoCellDetailParams,
@@ -112,6 +118,7 @@ from backfield_entities.quality.finders.location_geography_issues import (
 )
 from fastapi.testclient import TestClient
 from sqlalchemy import func, text
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 from stylebook_api.deps import get_auth, get_session
 from stylebook_api.main import app
@@ -122,10 +129,17 @@ from worker.substrate.content.geography_guard import (
     count_article_shapeless_by_decision,
 )
 from worker.substrate.entities.location.mentions import demote_container_mentions_for_article
+from worker.substrate.orchestration import persist_from_consolidated
 
-from tests.project_helpers import dispose_test_engines  # noqa: F401 (autouse fixture)
+from tests.project_helpers import (
+    delete_test_project_tree,
+    dispose_test_engines,  # noqa: F401 (autouse fixture)
+    make_test_engine,
+    project_ownership_fields,
+)
 from tests.worker.test_boundary_link_postgres import (
     _BOX,
+    _DATABASE_URL,
     _OUTLINE,
     _US,
     _abstained,
@@ -178,27 +192,36 @@ def _place(
     return row
 
 
-def _put_copies_back(session: Session) -> None:
-    """Give every linked row the copy of the outline that it used to have."""
+def _put_copies_back(world: _World) -> None:
+    """Give every linked row of the test the copy of the outline that it used to have."""
     for table, json_type in zip(_TABLES, ("json", "jsonb", "json"), strict=True):
-        session.execute(
+        world.session.execute(
             text(
                 f"UPDATE {table} p SET geometry = b.geometry, "
                 f"geometry_json = ST_AsGeoJSON(b.geometry, 15)::{json_type} "
-                "FROM backfield_boundary b WHERE b.id = p.boundary_id"
-            )
+                f"FROM backfield_boundary b WHERE b.id = p.boundary_id AND {_owner(table)}"
+            ),
+            {"project_id": world.project_id, "stylebook_id": world.stylebook_id},
         )
-    session.expire_all()
+    world.session.expire_all()
 
 
-def _own_shapes(session: Session, table: str) -> int:
-    """Linked rows that hold a shape of their own."""
+def _owner(table: str) -> str:
+    """Only the rows of the test. Another test can have committed rows."""
+    if table == "stylebook_location_canonical":
+        return "p.stylebook_id = :stylebook_id AND CAST(:project_id AS integer) IS NOT NULL"
+    return "p.project_id = :project_id AND CAST(:stylebook_id AS integer) IS NOT NULL"
+
+
+def _own_shapes(world: _World, table: str) -> int:
+    """Linked rows of the test that hold a shape of their own."""
     return int(
-        session.execute(
+        world.session.execute(
             text(
-                f"SELECT count(*) FROM {table} WHERE boundary_id IS NOT NULL AND "
-                "(geometry IS NOT NULL OR COALESCE(geometry_json::text, 'null') <> 'null')"
-            )
+                f"SELECT count(*) FROM {table} p WHERE boundary_id IS NOT NULL AND {_owner(table)}"
+                " AND (geometry IS NOT NULL OR COALESCE(geometry_json::text, 'null') <> 'null')"
+            ),
+            {"project_id": world.project_id, "stylebook_id": world.stylebook_id},
         ).scalar_one()
     )
 
@@ -416,12 +439,12 @@ def _populate(world: _World) -> dict[str, int]:
 def test_each_search_gives_the_same_result_with_the_copy_and_without_it(world: _World) -> None:
     ids = _populate(world)
     linked = [ids["state"], ids["place:Baltimore city"], ids["county:Baltimore County"]]
-    assert all(_own_shapes(world.session, table) == 0 for table in _TABLES)
+    assert all(_own_shapes(world, table) == 0 for table in _TABLES)
     without_copies = _searches(world)
     boundary_without_copies = _boundary_searches(world, linked)
 
-    _put_copies_back(world.session)
-    assert _own_shapes(world.session, "substrate_location") == 6
+    _put_copies_back(world)
+    assert _own_shapes(world, "substrate_location") == 6
     reference = _Reference(world).all()
     assert without_copies == reference
     assert _searches(world) == reference
@@ -524,17 +547,21 @@ class _Layer:
         self.world.session.expire_all()
         return result
 
-    def link(self, place: SubstrateLocation) -> int:
-        """Save ``place`` again with a link to the town, as the agent does. Returns the id."""
-        boundary_id = self.world.session.exec(
+    def boundary_id(self) -> int:
+        found = self.world.session.exec(
             select(BackfieldBoundary.id)
             .join(BackfieldBoundaryLayer, BackfieldBoundaryLayer.id == BackfieldBoundary.layer_id)
             .where(BackfieldBoundaryLayer.key == self.spec.key, BackfieldBoundary.name == "Town")
         ).one()
+        return int(found)  # type: ignore[arg-type]
+
+    def link(self, place: SubstrateLocation) -> int:
+        """Save ``place`` again with a link to the town, as the agent does. Returns the id."""
+        boundary_id = self.boundary_id()
         entry = _entry_for(place, None)
         entry["geocode"]["result"]["boundary_id"] = boundary_id
         self.world.save("areas.cities", entry)
-        return int(boundary_id)  # type: ignore[arg-type]
+        return boundary_id
 
 
 def _square(west: float, south: float, size: float = 0.1) -> dict[str, Any]:
@@ -612,10 +639,15 @@ def test_every_search_uses_the_new_shape_after_a_reload(world: _World) -> None:
     assert layer.load(("Town", _square(*new))).map_cells_moved == 0
 
 
-def test_a_removed_boundary_leaves_its_places_with_no_shape(world: _World) -> None:
+@pytest.mark.parametrize("with_copies", [False, True])
+def test_a_removed_boundary_leaves_its_places_with_no_shape(
+    world: _World, with_copies: bool
+) -> None:
     layer = _Layer(world)
     place, record = _town(world, layer)
     article_id = world.article(place)
+    if with_copies:
+        _put_copies_back(world)
     cell, resolution = place.h3_cell, place.h3_resolution
 
     def stories_in_the_cell() -> list[int]:
@@ -701,6 +733,193 @@ def test_a_cell_left_by_a_deleted_boundary_is_not_counted(world: _World) -> None
     )
     assert detail.items == []
     assert in_a_batch() == 0
+
+
+# --- a load and a save at the same time --------------------------------------
+
+_OLD_TOWN, _NEW_TOWN = _square(-76.5, 39.0), _square(-79.0, 39.5)
+
+
+class _Shared:
+    """A project and a town that are committed, so that two connections can use them."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+        with Session(engine) as session:
+            organization_id = _organization(session)
+            project = BackfieldProject(
+                **project_ownership_fields(session, organization_id),
+                organization_id=organization_id,
+                name="Shared",
+                slug=f"shared-{uuid4().hex[:8]}",
+            )
+            session.add(project)
+            session.flush()
+            self.project_id = int(project.id)  # type: ignore[arg-type]
+            world = _World(session, organization_id, self.project_id, int(project.stylebook_id), 0)
+            layer = _Layer(world)
+            layer.load(("Town", _OLD_TOWN))
+            self.spec = layer.spec
+            self.run_id = f"shared-{uuid4().hex}"
+            for row in (
+                AgateGraph(
+                    id=self.run_id, name="Shared", spec_json="{}", project_id=self.project_id
+                ),
+                AgateRun(id=self.run_id, graph_id=self.run_id, status="running"),
+            ):
+                session.add(row)
+                session.flush()
+            session.commit()
+            self.boundary_id = int(layer.boundary_id())
+        self.entry = {
+            "id": "town",
+            "location": "Town",
+            "type": "city",
+            "original_text": "Town",
+            "geocode": {
+                "geocode_type": "boundary_store",
+                "result": {"id": f"town-{uuid4().hex}", "boundary_id": self.boundary_id},
+            },
+        }
+
+    def load(self, session: Session, town: dict[str, Any] | None) -> None:
+        shapes = {"Neighbor": _square(-70.0, 40.0)}
+        if town is not None:
+            shapes["Town"] = town
+        features = [
+            BoundaryFeature(external_id=name, name=name, unit_type="cdp", geometry=shape)
+            for name, shape in shapes.items()
+        ]
+        load_boundary_layer(session, self.spec, features)
+
+    def persist(self, session: Session) -> None:
+        persist_from_consolidated(
+            session,
+            project_id=self.project_id,
+            graph_id=self.run_id,
+            run_id=self.run_id,
+            consolidated={
+                "text": "A story about Town.",
+                "url": f"https://example.com/{self.project_id}",
+                "places": {"areas": {"cities": [self.entry]}},
+            },
+        )
+
+    def place(self) -> tuple[Any, ...]:
+        with Session(self.engine) as session:
+            return tuple(
+                session.execute(
+                    text(
+                        "SELECT boundary_id, h3_cell, h3_resolution, geometry_type, geometry_kind "
+                        "FROM substrate_location WHERE project_id = :id"
+                    ),
+                    {"id": self.project_id},
+                ).one()
+            )
+
+    def wait_until_blocked(self, thread: Thread, pid: int) -> bool:
+        """True when the other connection waits for a lock. False when it finished first."""
+        for _ in range(200):
+            with self.engine.connect() as connection:
+                waiting = connection.execute(
+                    text("SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = :pid"),
+                    {"pid": pid},
+                ).scalar()
+            if waiting:
+                return True
+            if not thread.is_alive():
+                return False
+            sleep(0.05)
+        raise AssertionError("the other connection neither finished nor waited")
+
+    def start(self, work: Callable[[Session], None]) -> tuple[Thread, int, list[BaseException]]:
+        """Run ``work`` and commit it on another connection."""
+        ready, pids, errors = Event(), [], []
+
+        def run() -> None:
+            try:
+                with Session(self.engine) as session:
+                    pids.append(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+                    ready.set()
+                    work(session)
+                    session.commit()
+            except BaseException as exc:
+                errors.append(exc)
+
+        thread = Thread(target=run)
+        thread.start()
+        assert ready.wait(10)
+        return thread, pids[0], errors
+
+
+@pytest.fixture
+def shared() -> Iterator[_Shared]:
+    engine = make_test_engine(_DATABASE_URL)
+    state = _Shared(engine)
+    try:
+        yield state
+    finally:
+        with Session(engine) as session:
+            for statement in (
+                "DELETE FROM substrate_location_mention_occurrence WHERE location_mention_id IN "
+                "(SELECT m.id FROM substrate_location_mention m JOIN substrate_article a "
+                "ON a.id = m.article_id WHERE a.project_id = :id)",
+                "DELETE FROM substrate_location_mention WHERE article_id IN "
+                "(SELECT id FROM substrate_article WHERE project_id = :id)",
+                "DELETE FROM substrate_article WHERE project_id = :id",
+                "DELETE FROM agate_run WHERE graph_id IN "
+                "(SELECT id FROM agate_graph WHERE project_id = :id)",
+                "DELETE FROM agate_graph WHERE project_id = :id",
+                "DELETE FROM stylebook_activity WHERE project_id = :id",
+            ):
+                session.execute(text(statement), {"id": state.project_id})
+            delete_test_project_tree(session, state.project_id)
+            session.execute(
+                text("DELETE FROM backfield_boundary_layer WHERE key = :key"),
+                {"key": state.spec.key},
+            )
+            session.execute(
+                text("DELETE FROM backfield_boundary_license WHERE key = :key"),
+                {"key": state.spec.license.key},
+            )
+            session.commit()
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_load_waits_for_a_save_that_has_read_the_outline(shared: _Shared, removed: bool) -> None:
+    town = None if removed else _NEW_TOWN
+    with Session(shared.engine) as writer:
+        shared.persist(writer)
+        thread, pid, errors = shared.start(lambda session: shared.load(session, town))
+        waited = shared.wait_until_blocked(thread, pid)
+        writer.commit()
+    thread.join(30)
+    assert errors == []
+    cell = apply_h3_fields(geometry_json=_NEW_TOWN)
+    expected = (shared.boundary_id, *cell, "MultiPolygon", "boundary")
+    assert shared.place() == ((None,) * 5 if removed else expected)
+    assert waited
+
+
+def test_a_save_waits_for_a_load_before_it_locks_a_place(shared: _Shared) -> None:
+    with Session(shared.engine) as session:
+        shared.persist(session)
+        session.commit()
+    with Session(shared.engine) as loader:
+        lock_boundary_loads(loader)
+        thread, pid, errors = shared.start(shared.persist)
+        assert shared.wait_until_blocked(thread, pid)
+        # The waiting save holds no place, so the load can change it. Otherwise: a deadlock.
+        loader.execute(
+            text("SELECT id FROM substrate_location WHERE project_id = :id FOR UPDATE NOWAIT"),
+            {"id": shared.project_id},
+        ).one()
+        shared.load(loader, _NEW_TOWN)
+        loader.commit()
+    thread.join(30)
+    assert errors == []
+    cell = apply_h3_fields(geometry_json=_NEW_TOWN)
+    assert shared.place() == (shared.boundary_id, *cell, "MultiPolygon", "boundary")
 
 
 # --- the Stylebook -----------------------------------------------------------
@@ -1157,7 +1376,7 @@ def test_the_public_output_has_no_outline_when_a_row_still_has_a_copy(world: _Wo
         [mention] = location_mentions_out_by_ids(world.session, [int(mention_id or 0)]).values()
         for out in (mention, _location_to_public_out(record)):
             assert (out.geometry_json, out.geometry_type) == (None, "MultiPolygon")
-        _put_copies_back(world.session)
+        _put_copies_back(world)
     assert record.geometry_json is not None
 
 
@@ -1169,7 +1388,7 @@ def _legacy(world: _World) -> dict[str, Any]:
     world.state_map()
     place = _city(world)
     record = _record_of(world, place)
-    _put_copies_back(world.session)
+    _put_copies_back(world)
     world.session.execute(
         text("UPDATE substrate_location_cache SET boundary_id = NULL WHERE project_id = :id"),
         {"id": world.project_id},
@@ -1214,6 +1433,56 @@ def test_the_copies_are_removed_once_and_the_shape_stays(world: _World) -> None:
         assert row.h3_cell is not None and row.updated_at == old
         assert place_shape(world.session, row) == outline
     assert all(count == 0 for count, _ in _run(world).values())
+
+
+def test_a_map_cell_from_an_older_outline_is_corrected_once(world: _World) -> None:
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    right = (place.h3_cell, place.h3_resolution)
+    wrong = apply_h3_fields(geometry_json=_NEW_TOWN)
+    assert wrong != right
+    world.session.flush()
+    before = refresh_all_map_cells(world.session, apply=False)
+    for row in (place, record):
+        row.h3_cell, row.h3_resolution = wrong
+    world.session.flush()
+    # The same file again does not correct it.
+    layer.load(("Town", _square(-76.5, 39.0)))
+    assert (place.h3_cell, place.h3_resolution) == wrong
+    assert refresh_all_map_cells(world.session, apply=False) == before + 2
+    world.session.expire_all()
+    assert (place.h3_cell, place.h3_resolution) == wrong
+    assert refresh_all_map_cells(world.session, apply=True) == before + 2
+    world.session.expire_all()
+    for row in (place, record):
+        assert (row.h3_cell, row.h3_resolution) == right
+    assert refresh_all_map_cells(world.session, apply=False) == 0
+
+
+def test_the_documented_rollback_fills_only_rows_with_no_shape(world: _World) -> None:
+    guide = Path(__file__).parents[2] / "docs" / "operations" / "migrations.md"
+    section = guide.read_text().split("## Copies of stored outlines")[1].split("\n## ")[0]
+    statements = section.split("```sql")[1].split("```")[0]
+    world.state_map()
+    first, second = _city(world), _city(world, "Bel Air")
+    records = [_record_of(world, place) for place in (first, second)]
+    for row in (second, records[1]):
+        row.geometry_json = _OUTLINE  # a shape that is not the outline
+    world.session.flush()
+    outline = place_shape(world.session, first)
+
+    world.session.execute(text(statements))
+    world.session.expire_all()
+    cached = world.session.exec(
+        select(SubstrateLocationCache).where(
+            SubstrateLocationCache.project_id == world.project_id,
+            SubstrateLocationCache.boundary_id == first.boundary_id,
+        )
+    ).one()
+    for row in (first, records[0], cached):
+        assert row.geometry_json == outline and row.geometry is not None
+    for row in (second, records[1]):
+        assert (row.geometry, row.geometry_json) == (None, _OUTLINE)
 
 
 @pytest.mark.parametrize("column", ["geometry", "geometry_json", "both"])
@@ -1265,6 +1534,8 @@ def test_a_place_with_no_boundary_is_not_touched(world: _World) -> None:
 
 def test_the_report_names_the_rows_that_stay() -> None:
     table = {"copies": 2, "bytes": 1_500_000, "different_ids": ["7", "9"]}
-    report = format_copies_report({"applied": False, "tables": {"substrate_location": table}})
+    report = format_copies_report(
+        {"applied": False, "map_cells": 3, "tables": {"substrate_location": table}}
+    )
     assert "substrate_location: 2 to remove (1.5 MB)" in report
-    assert "7, 9" in report and "--apply" in report
+    assert "7, 9" in report and "--apply" in report and "3 to correct" in report
