@@ -83,21 +83,37 @@ def loss_is_forced() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def _count_article_places(session: Session, *, article_id: int) -> tuple[int, int, int]:
+    """Live location mentions of the article: all, with a shape, and shapeless by decision.
+
+    One statement, so that the counts see the same moment. Between two statements a load of
+    boundaries can remove an outline, and the place would count with a shape and without one.
+    """
+    if article_id <= 0:
+        return 0, 0, 0
+    mentions, shaped, decided = session.execute(
+        select(
+            func.count(),
+            func.count().filter(has_shape(SubstrateLocation)),
+            func.count().filter(shapeless_by_decision()),
+        )
+        .select_from(SubstrateLocationMention)
+        .join(
+            SubstrateLocation,
+            SubstrateLocation.id == SubstrateLocationMention.location_id,
+            isouter=True,
+        )
+        .where(
+            SubstrateLocationMention.article_id == int(article_id),
+            SubstrateLocationMention.deleted == False,  # noqa: E712
+        )
+    ).one()
+    return int(mentions), int(shaped), int(decided)
+
+
 def count_article_mentions(session: Session, *, article_id: int) -> int:
     """Live location mentions for this article, with or without geometry."""
-    if article_id <= 0:
-        return 0
-    return int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .where(
-                SubstrateLocationMention.article_id == int(article_id),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-            )
-        )
-        or 0
-    )
+    return _count_article_places(session, article_id=article_id)[0]
 
 
 def count_article_geometry(session: Session, *, article_id: int) -> int:
@@ -107,24 +123,7 @@ def count_article_geometry(session: Session, *, article_id: int) -> int:
     mentions of the same place has lost half its geography even though the
     ``substrate_location`` row survives for the other article that cites it.
     """
-    if article_id <= 0:
-        return 0
-    return int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .join(
-                SubstrateLocation,
-                SubstrateLocation.id == SubstrateLocationMention.location_id,
-            )
-            .where(
-                SubstrateLocationMention.article_id == int(article_id),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-                has_shape(SubstrateLocation),
-            )
-        )
-        or 0
-    )
+    return _count_article_places(session, article_id=article_id)[1]
 
 
 def count_article_shapeless_by_decision(session: Session, *, article_id: int) -> int:
@@ -135,24 +134,7 @@ def count_article_shapeless_by_decision(session: Session, *, article_id: int) ->
     removed counts here too. That can happen before the replace is checked, because the persist
     commits before it waits for a model.
     """
-    if article_id <= 0:
-        return 0
-    return int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .join(
-                SubstrateLocation,
-                SubstrateLocation.id == SubstrateLocationMention.location_id,
-            )
-            .where(
-                SubstrateLocationMention.article_id == int(article_id),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-                shapeless_by_decision(),
-            )
-        )
-        or 0
-    )
+    return _count_article_places(session, article_id=article_id)[2]
 
 
 def assert_geography_retained(
@@ -163,7 +145,7 @@ def assert_geography_retained(
     ``before`` must have been taken before the destructive delete ran.
     """
     ratio = retain_ratio()
-    after = count_article_geometry(session, article_id=article_id)
+    mentions, after, decided = _count_article_places(session, article_id=article_id)
     retention = GeographyRetention(
         article_id=int(article_id), before=int(before), after=after, retain_ratio=ratio
     )
@@ -173,10 +155,9 @@ def assert_geography_retained(
         return retention
     if after >= before * ratio:
         return retention
-    decided = count_article_shapeless_by_decision(session, article_id=article_id)
     if after + decided >= before * ratio:
         return retention
-    if count_article_mentions(session, article_id=article_id) == 0:
+    if mentions == 0:
         # The replacement carried no places at all, so this is a deliberate
         # clear -- an editor emptying an article's geography, which the
         # ``replace`` policy exists to allow.

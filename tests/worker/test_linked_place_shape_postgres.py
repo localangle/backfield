@@ -1242,6 +1242,60 @@ def test_a_run_does_not_fail_when_a_load_removes_its_outlines(shared: _Shared) -
         session.rollback()
 
 
+@pytest.mark.parametrize("removed", [True, False])
+def test_a_boundary_that_is_gone_before_the_save_is_not_a_failed_geocoder(
+    world: _World, removed: bool
+) -> None:
+    """A boundary that exists, and that the project cannot see, is another matter."""
+    world.state_map()
+    bucket, entry = world.geocode("city", "Baltimore, TL", city="Baltimore")
+    if not removed:
+        hidden = world.layer(
+            [("state", "Hidden", "hidden", (-77.0, 39.0, -76.0, 40.0))],
+            organization_id=_organization(world.session),
+            source=f"{world.source}-other",
+        )
+    entry["geocode"]["result"]["boundary_id"] = 2_000_000_000 if removed else hidden["hidden"]
+    place = world.save(bucket, entry)
+    article_id = world.article(place)
+    assert (place.boundary_id, place_shape(world.session, place)) == (None, None)
+    decided = count_article_shapeless_by_decision(world.session, article_id=article_id)
+    assert decided == (1 if removed else 0)
+    reason = (place.source_details_json or {})["geocode_disposition"]
+    assert (reason == "outline_removed") is removed
+
+
+def test_the_counts_of_a_run_and_of_the_guard_see_one_moment(shared: _Shared) -> None:
+    with Session(shared.engine) as session:
+        shared.persist(session)
+        article_id = session.exec(
+            select(SubstrateArticle.id).where(SubstrateArticle.project_id == shared.project_id)
+        ).one()
+        session.add(
+            AgateProcessedItem(
+                run_id=shared.run_id,
+                source_file="story",
+                status="succeeded",
+                substrate_article_id=article_id,
+            )
+        )
+        session.commit()
+        counted: list[str] = []
+
+        def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+            if "count(" in statement:
+                counted.append(statement)
+
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", note)
+        coverage = collect_run_geometry_coverage(session, shared.run_id)
+        assert len(counted) == 1
+        assert (coverage["mentions"], coverage["with_geometry"]) == (1, 1)
+        with pytest.raises(DestructiveGeographyReplaceBlocked):
+            assert_geography_retained(session, article_id=article_id, before=3)
+        assert len(counted) == 2
+
+
 def _apply_to_place(session: Session, record_id: str, place_id: int, project_id: int) -> None:
     record = session.get(StylebookLocationCanonical, record_id)
     place = session.get(SubstrateLocation, place_id)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from backfield_db import SubstrateLocation, SubstrateLocationCache
+from backfield_db import BackfieldBoundary, SubstrateLocation, SubstrateLocationCache
 from backfield_entities.entities.location.geometry_apply import (
     clear_geometry_editorial_override,
     substrate_has_editorial_geometry_override,
@@ -19,6 +19,7 @@ from backfield_entities.geo.area_disposition import (
     ABSTAINED_AMBIGUOUS_BOUNDARY,
     ABSTAINED_NO_BOUNDARY,
     DISPOSITION_KEY,
+    OUTLINE_REMOVED,
     STREET_ABSTENTIONS,
 )
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
@@ -1017,6 +1018,7 @@ def _upsert_location(
     h3_cell = fields.h3_cell
     h3_resolution = fields.h3_resolution
     boundary_id = fields.boundary_id
+    outline_removed = False
     drop_unlinked_shape = entry.get(DISPOSITION_KEY) in (
         ABSTAINED_NO_BOUNDARY,
         ABSTAINED_AMBIGUOUS_BOUNDARY,
@@ -1034,6 +1036,8 @@ def _upsert_location(
         if outline is None:
             # The boundary was removed after the agent found it. The place stays, with no shape.
             logger.warning("Boundary %s for place %r is gone", boundary_id, fields.display_name)
+            # A boundary that exists, and that the project cannot see, is not a removed one.
+            outline_removed = session.get(BackfieldBoundary, boundary_id) is None
             boundary_id = None
             drop_unlinked_shape = True
     geometry_value = geometry_bind_value(session, geometry_json) if geometry_json else None
@@ -1100,6 +1104,9 @@ def _upsert_location(
         "raw_entry_id": _raw_entry_id_for_source_details(entry, display_name=display_name),
         **_place_extract_persist_fields_from_entry(entry),
     }
+    if outline_removed:
+        # The load could not record it on the place, because the link was not saved yet.
+        details[DISPOSITION_KEY] = OUTLINE_REMOVED
 
     if loc is None:
         new_loc = SubstrateLocation(
