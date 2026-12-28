@@ -11,7 +11,8 @@ files writes nothing either. ``--dry-run`` rolls the transaction back after the 
 boundary, when that shape is a copy of the stored outline. It also corrects the map cells that are
 older than the outline, and deletes the location cache rows whose boundary is gone. It changes
 nothing without ``--apply``. Run it after the migration and before any service of the new version
-starts. ``docs/operations/migrations.md`` has the full order.
+starts. Save the preview to a file first, with every service and load stopped: it is the record of
+the types and kinds that the command replaces. ``docs/operations/migrations.md`` has the full order.
 
 ``backfield boundaries restore-copies`` is the way back to a version from before the copies were
 removed. It changes nothing without ``--apply``. Run it with every service stopped, before the older
@@ -66,6 +67,10 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     copies = commands.add_parser(
         "remove-copies",
         help="Remove the copies before the new version starts (a preview by default)",
+        description="Remove the copies before the new version starts. Stop every service and load "
+        "of boundaries. Save the preview to a file (--json > FILE), and then use --apply. The file "
+        "is the record of the types and kinds that the command replaces: an interrupted run "
+        "prints no report.",
     )
     copies.add_argument("--apply", action="store_true", help="Remove the copies")
     copies.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -284,8 +289,8 @@ def format_copies_report(result: dict[str, Any]) -> str:
                 for row_id, values in count["replaced_types"].items()
             )
             lines.append(
-                "    their type and kind become those of the outline. Keep this list, because only "
-                f"it has the old ones: {', '.join(old)}"
+                "    their type and kind become those of the outline. The database does not "
+                f"keep the old ones: {', '.join(old)}"
             )
     lines.append(
         f"  location cache rows whose boundary is gone: {result['cache_rows_without_boundary']} "
@@ -295,7 +300,7 @@ def format_copies_report(result: dict[str, Any]) -> str:
     lines.append(f"  map cells that do not match the outline: {result['map_cells']} {cells}")
     lines.append(f"  types and kinds that do not match the outline: {result['types']} {cells}")
     if not result["applied"]:
-        lines += ["", "Nothing was changed. Run the command again with --apply."]
+        lines += ["", "Nothing was changed. Save this preview to a file, and then use --apply."]
     return "\n".join(lines)
 
 

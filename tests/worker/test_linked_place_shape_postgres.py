@@ -4127,7 +4127,7 @@ def test_the_report_names_the_rows_that_stay() -> None:
         }
     )
     assert "substrate_location: 2 to remove (1.5 MB)" in report
-    assert "only it has the old ones: 9 (Polygon, no kind)" in report
+    assert "The database does not keep the old ones: 9 (Polygon, no kind)" in report
     assert (
         "7, 9" in report
         and "--apply" in report

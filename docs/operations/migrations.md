@@ -28,14 +28,15 @@ from before that change still have a full copy of the outline. Revision `banner_
 adds the link to the location cache and removes no copy. An operator command removes them:
 
 ```bash
-backfield boundaries remove-copies
+backfield boundaries remove-copies --json > remove-copies-preview.json
 backfield boundaries remove-copies --apply
 ```
 
 1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 6
    is done.
 2. Run the migration.
-3. Run the command of the new version without `--apply` and read the counts.
+3. Run the command of the new version without `--apply`, and save its report to a file as above.
+   Read the counts, and keep the file. Do not write over it when you run a preview again.
 4. Run it with `--apply`.
 5. Start the new version of every service.
 6. Ask each editor to reload the open Backfield and Stylebook pages before they edit.
@@ -73,8 +74,10 @@ next story that links the place empties it. When a load removes the boundary, th
 and keeps this shape, and the searches then read it. The report of the load lists these rows.
 
 A linked row has the type and the kind of the outline (`MultiPolygon`, `boundary`). When a row with
-another shape had others, the command replaces them, and its report gives the old ones. Keep this
-report. The shape itself gives the type again later, but not the kind: a polygon then stays
+another shape had others, the command replaces them. The file from step 3 is the only sure record of
+the old ones (`replaced_types`). The command prints the report of `--apply` at its end, so an
+interrupted run prints none, and the next run no longer finds the old values. Services and loads are
+stopped from step 1, so the file is still correct in step 4. The shape itself gives the type again later, but not the kind: a polygon then stays
 `boundary`. For a Stylebook record the kind matters, because the geocode agent does not replace the
 shape of a record that is a `boundary` or a `caller_box`. If the old kind was another one, such as
 `llm_box`, set `geometry_kind` again with SQL after the row lost its link or after `restore-copies`.
