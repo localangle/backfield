@@ -641,18 +641,14 @@ def patch_canonical_location_geometry(
         # unchanged. A changed shape takes the caller's label, or the shape's own kind.
         # An unchanged shape keeps its stored kind, NULL included. A derived kind would label a
         # legacy row, and only the backfill labels those.
-        unchanged = same_geometry_shape(body.geometry_json, place_shape(session, canon))
-        if unchanged:
-            assign_geojson_geometry_exact_kind(
-                session,
-                canon,
-                body.geometry_json,
-                kind=canon.geometry_kind,
-                boundary_id=canon.boundary_id,
-            )
-        else:
+        # A linked record keeps everything, also a shape of its own that nobody sees now.
+        if not same_geometry_shape(body.geometry_json, place_shape(session, canon)):
             assign_geojson_geometry(
                 session, canon, body.geometry_json, geometry_kind=body.geometry_kind
+            )
+        elif canon.boundary_id is None:
+            assign_geojson_geometry_exact_kind(
+                session, canon, body.geometry_json, kind=canon.geometry_kind, boundary_id=None
             )
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

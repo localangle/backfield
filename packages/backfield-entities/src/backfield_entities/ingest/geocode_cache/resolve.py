@@ -18,7 +18,7 @@ from backfield_entities.canonical.retrieval import (
     load_canonical_match_features,
     retrieve_candidate_canonical_ids,
 )
-from backfield_entities.geo.place_shape import place_shape, row_has_shape
+from backfield_entities.geo.place_shape import place_shape, row_has_shape, unlinked_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import (
     normalize_substrate_cache_query,
     substrate_location_cache_query_fingerprint,
@@ -208,7 +208,7 @@ def _canonical_winner_passes_content_sanity(
     components: dict[str, Any] | None,
     trusted_alias_match: bool = False,
 ) -> bool:
-    geometry_json = winner.geometry_json if isinstance(winner.geometry_json, dict) else None
+    geometry_json = unlinked_shape(winner)
     if canonical_location_self_consistency_blocked(
         status=winner.status,
         location_type=winner.location_type,

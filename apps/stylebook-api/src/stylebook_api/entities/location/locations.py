@@ -651,17 +651,14 @@ def patch_location_geometry(
         raise HTTPException(status_code=404, detail="Location not found")
     lock_shapes(session, places=[loc])
     try:
-        if same_geometry_shape(body.geometry_json, place_shape(session, loc)):
-            # Saving an unchanged shape keeps its kind and its link to a stored boundary.
-            assign_geojson_geometry_exact_kind(
-                session,
-                loc,
-                body.geometry_json,
-                kind=loc.geometry_kind,
-                boundary_id=loc.boundary_id,
-            )
-        else:
+        if not same_geometry_shape(body.geometry_json, place_shape(session, loc)):
             assign_geojson_geometry(session, loc, body.geometry_json)
+        elif loc.boundary_id is None:
+            # Saving an unchanged shape keeps its kind. A linked place keeps everything, also a
+            # shape of its own that nobody sees now.
+            assign_geojson_geometry_exact_kind(
+                session, loc, body.geometry_json, kind=loc.geometry_kind, boundary_id=None
+            )
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     loc.updated_at = datetime.now(UTC)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backfield_db import StylebookLocationCanonical, SubstrateLocation
+from sqlalchemy import case
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.jurisdiction import (
@@ -61,7 +62,7 @@ from backfield_entities.entities.location.types import (
     ADDRESS_PLACE_KIND_UNKNOWN,
     is_address_like_location_type,
 )
-from backfield_entities.geo.place_shape import place_shape, place_shapes
+from backfield_entities.geo.place_shape import place_shape, place_shapes, unlinked_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 from backfield_entities.ingest.geocode_cache.resolve import (
     try_resolve_substrate_location_cache_geometry,
@@ -487,9 +488,7 @@ def _address_neighborhood_geometry_demotes_recall(
     c_lt = (canon.location_type or "").strip().lower()
     if lt != "address" or c_lt != "neighborhood":
         return False
-    pt = geojson_point_lon_lat(
-        location.geometry_json if isinstance(location.geometry_json, dict) else None
-    )
+    pt = geojson_point_lon_lat(unlinked_shape(location))
     gj = feat.geometry_json if isinstance(feat.geometry_json, dict) else None
     if pt is None or gj is None:
         return False
@@ -712,12 +711,8 @@ def _apply_recall_match_gates(
             canonical_label=str(canon.label),
             substrate_formatted_address=location.formatted_address,
             canonical_formatted_address=canon.formatted_address,
-            substrate_geometry_json=(
-                location.geometry_json if isinstance(location.geometry_json, dict) else None
-            ),
-            canonical_geometry_json=(
-                canon.geometry_json if isinstance(canon.geometry_json, dict) else None
-            ),
+            substrate_geometry_json=unlinked_shape(location),
+            canonical_geometry_json=unlinked_shape(canon),
         ),
     ):
         sc = min(sc, _RECALL_SCORE_DEMOTED)
@@ -756,7 +751,7 @@ def rank_scored_canonical_recall_matches(
     substrate = SubstrateMatchInput(
         name=str(location.name),
         normalized_name=str(location.normalized_name),
-        geometry_json=location.geometry_json,
+        geometry_json=unlinked_shape(location),
         formatted_address=location.formatted_address,
     )
     # Only an address reads the outline of a candidate, to compare it with a neighborhood.
@@ -774,7 +769,7 @@ def rank_scored_canonical_recall_matches(
             canonical_id=canon_id,
             label=str(canon.label),
             normalized_aliases=alias_tup,
-            geometry_json=outlines.get(canon_id, canon.geometry_json),
+            geometry_json=outlines.get(canon_id, unlinked_shape(canon)),
             retrieval_string_hint=hint,
         )
         raw_sc = float(
@@ -1195,7 +1190,7 @@ def nearby_linkable_point_canonicals(
     hits = nearby_point_location_canonical_ids(
         session,
         stylebook_id=stylebook_id,
-        geometry_json=location.geometry_json,
+        geometry_json=unlinked_shape(location),
     )
     if not hits:
         return []
@@ -1270,7 +1265,13 @@ def same_name_canonicals_hidden_from_matching(
             StylebookLocationCanonical.status,
             StylebookLocationCanonical.formatted_address,
             StylebookLocationCanonical.geometry_type,
-            StylebookLocationCanonical.geometry_json,
+            # A linked record can hold another shape, which nobody uses.
+            case(
+                (
+                    col(StylebookLocationCanonical.boundary_id).is_(None),
+                    col(StylebookLocationCanonical.geometry_json),
+                )
+            ),
         ).where(
             StylebookLocationCanonical.stylebook_id == stylebook_id,
             StylebookLocationCanonical.status == "active",

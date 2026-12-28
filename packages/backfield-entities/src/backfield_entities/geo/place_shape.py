@@ -53,6 +53,15 @@ def _own_shape(row: PlaceRow) -> dict[str, Any] | None:
     return row.geometry_json if isinstance(row.geometry_json, dict) else None
 
 
+def unlinked_shape(row: PlaceRow) -> dict[str, Any] | None:
+    """The shape of a row that has no link, and None for a linked row.
+
+    For a caller that uses only points, or that compares the shape with the other columns of the
+    row. It does not read the outline. A linked row can still hold a shape, and nobody may use it.
+    """
+    return None if row.boundary_id is not None else _own_shape(row)
+
+
 def boundary_outlines(session: Session, boundary_ids: Iterable[int]) -> dict[int, dict[str, Any]]:
     """The stored outline of each boundary as GeoJSON, by id. Needs PostGIS."""
     rows = session.execute(

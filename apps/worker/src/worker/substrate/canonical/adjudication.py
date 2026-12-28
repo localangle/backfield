@@ -31,6 +31,7 @@ from backfield_entities.entities.location.policy import (
     defer_create_when_same_name_exists,
     substrate_may_materialize_canonical_after_recall,
 )
+from backfield_entities.geo.place_shape import unlinked_shape
 from backfield_entities.ingest.geocode_cache.sanity import (
     named_location_identity_corroborated,
     named_poi_names_match,
@@ -372,14 +373,8 @@ def resolve_location_adjudication_plan(
             canonical_label=str(chosen_canonical.label or ""),
             substrate_formatted_address=location.formatted_address,
             canonical_formatted_address=chosen_canonical.formatted_address,
-            substrate_geometry_json=(
-                location.geometry_json if isinstance(location.geometry_json, dict) else None
-            ),
-            canonical_geometry_json=(
-                chosen_canonical.geometry_json
-                if isinstance(chosen_canonical.geometry_json, dict)
-                else None
-            ),
+            substrate_geometry_json=unlinked_shape(location),
+            canonical_geometry_json=unlinked_shape(chosen_canonical),
         )
     )
     if substrate_canonical_link_blocked_by_content_sanity(

@@ -15,6 +15,7 @@ from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.cursor import decode_cursor, encode_cursor
 from backfield_entities.cleanup.entity_models import CanonicalRow, CleanupEntityModels, EntityName
+from backfield_entities.geo.place_shape import unlinked_shape
 
 EXPORT_DEFAULT_LIMIT = 500
 EXPORT_MAX_LIMIT = 1000
@@ -211,7 +212,7 @@ def canonical_export_details(models: CleanupEntityModels, canonical: CanonicalRo
         return LocationExportDetails(
             formatted_address=canonical.formatted_address,
             geometry_type=canonical.geometry_type,
-            point=point_from_geometry_json(canonical.geometry_json),
+            point=point_from_geometry_json(unlinked_shape(canonical)),
             country_code=canonical.country_code,
             subdivision_code=canonical.subdivision_code,
             city_name=canonical.city_name,

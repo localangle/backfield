@@ -134,7 +134,7 @@ An outline is stored once, in `backfield_boundary`. A saved place, a Stylebook r
 | Keep the rows that have a shape, in a query | `has_shape` |
 | Search by radius or by box | `near_place_ctes` in `geo/radius_match.py` |
 
-- **The link decides.** When a linked row still has a shape of its own, that shape is not read.
+- **The link decides.** When a linked row still has a shape of its own, that shape is not read, also not by the matching of names and points (`unlinked_shape`). A save of the unchanged outline does not remove it.
 - **The searches test each outline once.** `near_place_ctes` finds the near boundaries first, and then the places that are linked to them. Outlines and own shapes each use the spatial index on their table. A search over `COALESCE` of the two shapes could not use an index.
 - **An editor who saves an unchanged outline keeps the link.** A changed shape goes on the row, and the link is cleared.
 - **An export of a Stylebook has the outline and not the link**, because another database has other boundary ids. An imported record therefore has a shape of its own.

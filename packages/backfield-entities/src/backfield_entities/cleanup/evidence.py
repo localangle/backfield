@@ -28,6 +28,7 @@ from backfield_entities.cleanup.export import (
     canonical_mention_counts,
     point_from_geometry_json,
 )
+from backfield_entities.geo.place_shape import unlinked_shape
 from backfield_entities.public.canonical_display import public_canonical_label
 
 DEFAULT_SNIPPET_LIMIT = 5
@@ -337,7 +338,7 @@ def _linked_records(
         if models.name == "locations":
             record.formatted_address = substrate.formatted_address
             record.geocode_type = substrate.geocode_type
-            record.point = point_from_geometry_json(substrate.geometry_json)
+            record.point = point_from_geometry_json(unlinked_shape(substrate))
         records.append(record)
     return sorted(records, key=lambda r: (-r.mention_count, r.substrate_id))
 

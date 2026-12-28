@@ -18,7 +18,8 @@ head. Each test runs inside one outer transaction that is rolled back.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from argparse import Namespace
+from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -36,7 +37,7 @@ from api.processed_item.entities.location.review_enrichment import (
     _apply_persisted_geometry_to_place,
     enrich_merged_locations_for_review,
 )
-from backfield_cli.boundaries import format_copies_report, format_restore_report
+from backfield_cli.boundaries import _run_restore_copies, format_copies_report
 from backfield_db import (
     AgateGraph,
     AgateProcessedItem,
@@ -53,6 +54,7 @@ from backfield_db import (
     SubstrateLocationCache,
     SubstrateLocationMention,
 )
+from backfield_entities.canonical.link_commit_gate import _location_link_blocked
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
 from backfield_entities.catalog.project_teardown import delete_project
@@ -70,6 +72,7 @@ from backfield_entities.cleanup.edit_items import (
     apply_edit_items,
 )
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
+from backfield_entities.cleanup.export import canonical_export_details
 from backfield_entities.cleanup.ledger import ActionCaller
 from backfield_entities.cleanup.removal_items import (
     DeletionRequestBody,
@@ -118,6 +121,7 @@ from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry_exact_kind,
     geometry_bind_value,
 )
+from backfield_entities.geo.geometry_kind_backfill import BackfillScope, backfill_geometry_kind
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.linked_places import (
     drop_cache_rows_without_boundary,
@@ -126,6 +130,11 @@ from backfield_entities.geo.linked_places import (
     restore_outline_copies,
 )
 from backfield_entities.geo.place_shape import boundary_outlines, place_shape
+from backfield_entities.ingest.geocode_cache.resolve import _canonical_winner_passes_content_sanity
+from backfield_entities.matching.spatial import (
+    _postgres_point_pairs,
+    nearby_point_location_canonical_ids,
+)
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoCellDetailParams,
     search_public_articles_in_cell,
@@ -2145,17 +2154,15 @@ def test_the_scores_of_a_linked_address_do_not_use_its_outline(world: _World) ->
     """The scores and the gates read only points, and an outline is always a MultiPolygon."""
     layer = _Layer(world)
     place, record = _town(world, layer)
-    place.location_type, place.name, place.normalized_name = "address", "1 Town St", "1 town st"
-    neighborhood = StylebookLocationCanonical(
-        stylebook_id=world.stylebook_id,
-        label="Town",
-        slug=uuid4().hex,
-        location_type="neighborhood",
+    place.location_type = "address"
+    point = _point(-76.5, 39.0)  # a corner of the town
+    hall = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id, label="Hall", slug=uuid4().hex, location_type="address"
     )
-    assign_geojson_geometry(world.session, neighborhood, _NEW_TOWN)
-    world.session.add(neighborhood)
+    assign_geojson_geometry(world.session, hall, point)
+    world.session.add(hall)
     world.session.flush()
-    recall = [(str(record.id), 0.9), (str(neighborhood.id), 0.9)]
+    recall = [(str(record.id), None), (str(hall.id), None)]
 
     def ranked() -> Any:
         return rank_scored_canonical_recall_matches(world.session, location=place, recall=recall)
@@ -2165,6 +2172,11 @@ def test_the_scores_of_a_linked_address_do_not_use_its_outline(world: _World) ->
     _put_copies_back(world)
     assert place.geometry_json is not None
     assert ranked() == without
+    # Nor another shape next to the link. The same point without the link raises the score.
+    place.geometry_json = point
+    assert ranked() == without
+    place.boundary_id = None
+    assert ranked() != without
 
 
 def test_a_venue_far_from_its_linked_city_waits_for_review(world: _World) -> None:
@@ -2474,6 +2486,105 @@ def test_only_a_redrawn_outline_is_stored_on_the_row(
         world.session.refresh(row)
         assert row.geometry_json == (_OUTLINE if redrawn else None)
         assert row.boundary_id == (None if redrawn else boundary_id)
+
+
+_POINT_WKT = "POINT(-76.2 39.3)"
+_OTHER_COLUMNS = {
+    "both": {"geometry_json": _point(-76.2, 39.3), "geometry": _POINT_WKT},
+    "json only": {"geometry_json": _point(-76.2, 39.3), "geometry": None},
+    "postgis only": {"geometry_json": None, "geometry": _POINT_WKT},
+}
+
+
+def _give_another_shape(session: Session, rows: Sequence[Any], columns: str) -> None:
+    """A person wrote a point with SQL, next to the link."""
+    values = _OTHER_COLUMNS[columns]
+    for row in rows:
+        wkt = values["geometry"]
+        row.geometry = func.ST_GeomFromText(wkt, 4326) if wkt else None
+        row.geometry_json = values["geometry_json"]
+    session.flush()
+
+
+@pytest.mark.parametrize("columns", _OTHER_COLUMNS)
+@pytest.mark.parametrize(
+    "step", ["patch place", "patch record", "edit record", "reload", "story", "cleanup", "kinds"]
+)
+def test_another_shape_stays_unless_a_writer_replaces_the_geography(
+    world: _World, client: TestClient, columns: str, step: str
+) -> None:
+    """The state that ``remove-copies`` reports. A loss would be for good, and nobody would see it.
+
+    A new link, "Apply", "Adopt", and a merge replace the geography on purpose.
+    """
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    boundary_id = place.boundary_id
+    _give_another_shape(session, (place, record), columns)
+    project = session.get(BackfieldProject, world.project_id)
+    stylebook = session.get(Stylebook, world.stylebook_id)
+    assert project is not None and stylebook is not None
+    outline = place_shape(session, place)
+    if step == "patch place":
+        url = f"/v1/locations/{place.id}/geometry?project_slug={project.slug}"
+        assert client.patch(url, json={"geometry_json": outline}).status_code == 200
+    elif step == "patch record":
+        url = f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}/geometry"
+        body = {"geometry_json": outline, "geometry_kind": "caller_box"}
+        assert client.patch(url, json=body).status_code == 200
+    elif step == "edit record":
+        assert _set_geometry(session, record, outline) is False
+    elif step == "reload":
+        layer.load(("Town", _square(-76.4, 39.0)))
+    elif step == "story":
+        entry = _entry_for(place, None)
+        entry["geocode_disposition"] = "abstained_no_boundary"
+        world.save("areas.cities", entry)
+    elif step == "cleanup":
+        _run(world)
+        refresh_all_map_cells(session, apply=True)
+    else:
+        place.geometry_kind = record.geometry_kind = None
+        session.flush()
+        backfill_geometry_kind(session, BackfillScope(stylebook_id=world.stylebook_id))
+    session.expire_all()
+    expected = _OTHER_COLUMNS[columns]
+    cell = apply_h3_fields(geometry_json=place_shape(session, place))
+    for row in (place, record):
+        assert (row.boundary_id, row.geometry_json) == (boundary_id, expected["geometry_json"])
+        assert _postgis(session, row) == (_point(-76.2, 39.3) if expected["geometry"] else None)
+        # The other columns describe the outline, because the link decides.
+        assert (row.geometry_type, row.geometry_kind) == ("MultiPolygon", "boundary")
+        assert (row.h3_cell, row.h3_resolution) == cell
+
+
+@pytest.mark.parametrize("columns", _OTHER_COLUMNS)
+def test_no_reader_uses_another_shape_next_to_a_link(world: _World, columns: str) -> None:
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    point = _point(-76.2, 39.3)
+    other = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id, label="Hall", slug=uuid4().hex, location_type="place"
+    )
+    assign_geojson_geometry(session, other, point)
+    session.add(other)
+    _give_another_shape(session, (place, record), columns)
+    models = cleanup_entity_models("locations")
+
+    near = nearby_point_location_canonical_ids(
+        session, stylebook_id=world.stylebook_id, geometry_json=point
+    )
+    assert [record_id for record_id, _meters in near] == [str(other.id)]
+    assert _postgres_point_pairs(session, stylebook_id=world.stylebook_id, radius_m=500) == []
+    assert canonical_export_details(models, record).point is None  # type: ignore[union-attr]
+    # A type that is not the type of the shape is a contradiction, and it would stop each link.
+    veto = _location_link_blocked(
+        session, location=place, canonical_id=str(record.id), stylebook_id=world.stylebook_id
+    )
+    assert veto is None
+    assert _canonical_winner_passes_content_sanity(
+        record, substrate_lt="city", location_text="Town", components=None
+    )
 
 
 def test_a_record_adopts_the_geography_that_its_place_has_now(
@@ -2972,6 +3083,26 @@ def test_a_shape_that_cannot_be_converted_stops_nothing(
             assert row.geometry_json is None and row.geometry is not None
 
 
+@pytest.mark.parametrize("columns", _OTHER_COLUMNS)
+def test_the_way_back_describes_the_shape_that_the_older_version_reads(
+    world: _World, columns: str
+) -> None:
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    point = _point(-76.2, 39.3)
+    _give_another_shape(session, (place, record), columns)
+    preview = restore_outline_copies(session, apply=False)
+    assert restore_outline_copies(session, apply=True) == preview
+    assert preview.types == 2
+    session.expire_all()
+    for row in (place, record):
+        assert row.geometry_json == _postgis(session, row) == point
+        assert (row.geometry_type, row.geometry_kind) == ("Point", None)
+        assert (row.h3_cell, row.h3_resolution) == apply_h3_fields(geometry_json=point)
+    again = restore_outline_copies(session, apply=False)
+    assert (again.types, again.cells, again.completed) == (0, 0, 0)
+
+
 def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> None:
     """The copies were removed, and the cells of an older outline were not corrected yet."""
     rows = _legacy(world)
@@ -3358,16 +3489,33 @@ def test_the_report_names_the_rows_that_stay() -> None:
     )
 
 
-def test_the_report_of_the_way_back_names_the_rows_to_correct() -> None:
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("applied", [False, True])
+@pytest.mark.parametrize("incomplete", [{}, {"substrate_location": ["7", "9"]}])
+def test_the_way_back_says_when_it_is_not_complete(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    incomplete: dict[str, list[str]],
+    applied: bool,
+    as_json: bool,
+) -> None:
     result = {
-        "applied": True,
+        "applied": applied,
         "copies": {"substrate_location": 4},
         "completed": 2,
-        "incomplete_ids": {"substrate_location": ["7", "9"]},
+        "incomplete_ids": incomplete,
         "map_cells": 0,
+        "types": 1,
         "cache_links": 0,
     }
-    report = format_restore_report(result)
-    assert "rows with one shape column: 2 completed" in report
-    assert "substrate_location: the shape cannot be converted" in report
-    assert "Correct these rows: 7, 9" in report
+    monkeypatch.setattr("backfield_cli.boundaries.restore_copies", lambda **_options: result)
+    status = _run_restore_copies(Namespace(apply=applied, json=as_json))
+    assert status == (1 if applied and incomplete else 0)
+    report = capsys.readouterr().out
+    if as_json:
+        assert json.loads(report) == result
+        return
+    assert ("Start the older version now" in report) is (applied and not incomplete)
+    assert ("The copies are not complete" in report) is (applied and bool(incomplete))
+    assert ("--apply" in report) is not applied
+    assert ("Correct these rows: 7, 9" in report) is bool(incomplete)
