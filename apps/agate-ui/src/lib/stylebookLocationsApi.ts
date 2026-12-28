@@ -36,6 +36,15 @@ function formatDetail(detail: unknown): string {
   return String(detail)
 }
 
+class StylebookApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 async function stylebookJsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await handleTenantResponse(await fetch(`${stylebookBase()}${path}`, {
     ...init,
@@ -56,7 +65,7 @@ async function stylebookJsonFetch<T>(path: string, init?: RequestInit): Promise<
     } catch {
       /* ignore */
     }
-    throw new Error(msg)
+    throw new StylebookApiError(r.status, msg)
   }
   return (await r.json()) as T
 }
@@ -191,11 +200,20 @@ export async function replaceSavedPlaceMentionOccurrences(
   )
 }
 
-/** Give the Stylebook place the geography that this story's saved place has now. */
+/** True when the API changed nothing, because the shape is not the one that the page sent. */
+export function isShapeChangedError(error: unknown): boolean {
+  return error instanceof StylebookApiError && error.status === 409
+}
+
+/**
+ * Give the Stylebook place the geography that this story's saved place has now. The API answers
+ * 409 when that is not the shape that the review read last.
+ */
 export async function adoptSavedPlaceGeometry(
   canonicalId: string,
   stylebookSlug: string,
   savedPlaceId: number,
+  shownGeometry: Record<string, unknown>,
 ): Promise<void> {
   await stylebookJsonFetch<{ message: string; id: string }>(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
@@ -203,7 +221,10 @@ export async function adoptSavedPlaceGeometry(
     )}/geometry/adopt-from-substrate`,
     {
       method: 'POST',
-      body: JSON.stringify({ substrate_location_id: savedPlaceId }),
+      body: JSON.stringify({
+        substrate_location_id: savedPlaceId,
+        shown_geometry_json: shownGeometry,
+      }),
     },
   )
 }

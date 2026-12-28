@@ -78,7 +78,10 @@ class NoGeographyToApplyError(ValueError):
 
 
 class ShapeChangedError(ValueError):
-    """The saved place no longer has the shape that the editor saw."""
+    """The saved place or the record no longer has the shape that the editor saw."""
+
+    def __init__(self) -> None:
+        super().__init__("The shape changed. Look at it again.")
 
 
 def clear_geometry_editorial_override(location: SubstrateLocation) -> None:
@@ -98,13 +101,16 @@ def apply_canonical_geometry_to_substrates(
     canon: StylebookLocationCanonical,
     substrate_ids: list[int],
     visible_project_ids: list[int],
+    shown: Mapping[str, Any] | None = None,
 ) -> GeometryApplyResult:
     """Give selected linked saved places the catalog geography and purge matching cache rows.
 
     When the record is linked to a stored boundary, the saved place gets the link. Otherwise it
     gets a copy of the record's own shape. A record with no shape raises
     ``NoGeographyToApplyError`` before any write, because a load can have removed its outline
-    after the editor saw it, and the saved places may have shapes that an editor drew.
+    after the editor saw it, and the saved places may have shapes that an editor drew. For the same
+    reason, ``ShapeChangedError`` is raised when the record has another shape than ``shown``, the
+    shape that the editor saw.
     """
     requested = list(dict.fromkeys(int(sid) for sid in substrate_ids))
     visible = {int(pid) for pid in visible_project_ids}
@@ -133,6 +139,8 @@ def apply_canonical_geometry_to_substrates(
     gj = place_shape(session, canon)
     if gj is None:
         raise NoGeographyToApplyError("This location has no geography to apply")
+    if shown is not None and not same_geometry_shape(shown, gj):
+        raise ShapeChangedError
 
     for loc, saved_shape in zip(places, place_shapes(session, places), strict=True):
         # Provenance policy: an identical shape with the same link keeps the place's own kind. Any
@@ -225,7 +233,7 @@ def adopt_saved_place_geometry(
     lock_shapes(session, records=[canon])
     shape = place_shape(session, place)
     if shown is not None and not same_geometry_shape(shown, shape):
-        raise ShapeChangedError("The shape changed. Look at it again.")
+        raise ShapeChangedError
     if shape is None:
         return False
     assign_geojson_geometry_exact_kind(

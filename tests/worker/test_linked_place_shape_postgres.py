@@ -3121,6 +3121,60 @@ def test_a_record_adopts_only_the_shape_that_the_editor_saw(
     assert (record.boundary_id, record.geometry_json) == before
 
 
+def test_a_record_is_applied_only_with_the_shape_that_the_editor_saw(
+    world: _World, client: TestClient
+) -> None:
+    session = world.session
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    stylebook = session.get(Stylebook, world.stylebook_id)
+    assert stylebook is not None
+    drawn = _point(-76.4, 39.1)
+    assign_geojson_geometry(session, place, drawn)
+    base = f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}"
+
+    def look() -> dict[str, Any]:
+        session.flush()
+        shown = client.get(base).json()["geometry_json"]
+        assert isinstance(shown, dict)
+        return shown
+
+    def apply(shown: dict[str, Any] | None) -> tuple[int, Any]:
+        session.flush()
+        body = {"substrate_location_ids": [place.id], "shown_geometry_json": shown}
+        answer = client.post(f"{base}/geometry/apply-to-substrates", json=body)
+        session.refresh(place)
+        return answer.status_code, answer.json().get("detail")
+
+    def cached() -> int:
+        return int(
+            session.scalar(
+                select(func.count()).where(SubstrateLocationCache.project_id == world.project_id)
+            )
+            or 0
+        )
+
+    seen, rows = look(), cached()
+    layer.load(("Town", _NEW_TOWN))
+    assert apply(seen) == (409, "The shape changed. Look at it again.")
+    assert (place.boundary_id, place.geometry_json) == (None, drawn)
+    assert not substrate_has_editorial_geometry_override(place)
+    assert cached() == rows > 0
+
+    assert apply(look()) == (200, None)
+    assert place.boundary_id == record.boundary_id is not None
+    # A shape that the editor just drew and saved, as the page sends it.
+    north = 39.123456789012345
+    ring = [[-76.5, 39], [-76.4, 39], [-76.4, north], [-76.5, north], [-76.5, 39]]
+    shape = {"type": "Polygon", "coordinates": [ring]}
+    body = {"geometry_json": shape, "geometry_kind": "caller_box"}
+    assert client.patch(f"{base}/geometry", json=body).status_code == 200
+    assert apply(shape) == (200, None)
+    assert (place.boundary_id, place.geometry_json) == (None, shape)
+    # The field is optional.
+    assert apply(None) == (200, None)
+
+
 def test_a_record_with_no_shape_is_not_applied(world: _World, client: TestClient) -> None:
     session = world.session
     drawn = _point(-76.4, 39.1)

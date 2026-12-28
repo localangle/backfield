@@ -65,6 +65,7 @@ import {
   replaceSavedPlaceMentionOccurrences,
   updateSavedPlace,
   adoptSavedPlaceGeometry,
+  isShapeChangedError,
   updateSavedPlaceGeometry,
 } from '@/lib/stylebookLocationsApi'
 import {
@@ -669,13 +670,14 @@ export function ProcessedItemVerificationSection({
         const freshRow = (fresh.merged_locations ?? []).find((r) => getMergedRowAnchor(r) === anchor)
         const loc = freshRow?.location as Record<string, unknown> | undefined
         const savedPlaceId = freshRow ? getMergedRowPersistedLocationId(freshRow) : null
-        if (savedPlaceId === null || !extractGeometryFromPlace(loc ?? null)) {
+        const shape = extractGeometryFromPlace(loc ?? null)
+        if (savedPlaceId === null || !shape) {
           showError('This story’s place does not have saved geography to adopt.', {
             title: 'Adopt for Stylebook',
           })
           return
         }
-        await adoptSavedPlaceGeometry(canonicalId, stylebookSlug, savedPlaceId)
+        await adoptSavedPlaceGeometry(canonicalId, stylebookSlug, savedPlaceId, shape)
         const updated = await getProcessedItem(runId, item.id)
         onItemUpdated(updated)
         if (anchor) {
@@ -688,6 +690,13 @@ export function ProcessedItemVerificationSection({
         showError(e instanceof Error ? e.message : 'We could not update the Stylebook place.', {
           title: 'Adopt for Stylebook',
         })
+        if (isShapeChangedError(e)) {
+          try {
+            onItemUpdated(await getProcessedItem(runId, item.id))
+          } catch {
+            // The message says what happened. The page keeps the older item.
+          }
+        }
       } finally {
         setSaving(false)
       }

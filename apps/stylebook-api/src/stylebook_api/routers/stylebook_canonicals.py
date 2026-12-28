@@ -155,6 +155,13 @@ class AdoptSavedPlaceGeometryBody(BaseModel):
 
 class ApplyCanonicalGeometryBody(BaseModel):
     substrate_location_ids: list[int] = Field(min_length=1)
+    shown_geometry_json: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The shape of the location that the editor saw. It is never stored. When the "
+            "location has another shape now, the answer is 409 and nothing changes."
+        ),
+    )
 
 
 class ApplyCanonicalGeometrySkipped(BaseModel):
@@ -746,8 +753,9 @@ def apply_canonical_location_geometry_to_substrates(
             canon=canon,
             substrate_ids=body.substrate_location_ids,
             visible_project_ids=project_ids,
+            shown=body.shown_geometry_json,
         )
-    except NoGeographyToApplyError as exc:
+    except (NoGeographyToApplyError, ShapeChangedError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useAppMessage } from "@/components/AppMessageProvider"
 import SimpleGeoJsonGeometry from "@/components/SimpleGeoJsonGeometry"
+import { StylebookApiError } from "@/lib/stylebook-api/client"
 import {
   applyCanonicalGeometryToSavedPlaces,
   listCanonicalLinkedSubstrates,
@@ -187,6 +188,8 @@ export default function LocationGeographySection({
     southWest: { lat: number; lng: number }
     northEast: { lat: number; lng: number }
   } | null>(null)
+  // The shape that the editor saw when the dialog opened. `geometry` can change while it is open.
+  const [applyShape, setApplyShape] = useState<Record<string, unknown> | null>(null)
   const [applyOpen, setApplyOpen] = useState(false)
   const [applyLoading, setApplyLoading] = useState(false)
   const [applySaving, setApplySaving] = useState(false)
@@ -200,7 +203,7 @@ export default function LocationGeographySection({
   }, [geometry, geometryEditing])
 
   const openApplyDialog = useCallback(
-    async ({ quietIfEmpty }: { quietIfEmpty: boolean }) => {
+    async (shown: Record<string, unknown>, { quietIfEmpty }: { quietIfEmpty: boolean }) => {
       setApplyLoading(true)
       try {
         const response = await listCanonicalLinkedSubstrates(
@@ -217,6 +220,7 @@ export default function LocationGeographySection({
         }
         setLinkedPlaces(places)
         setSelectedPlaceIds(defaultSelectedSavedPlaceIds(places))
+        setApplyShape(shown)
         setApplyOpen(true)
       } catch (e) {
         showError(e instanceof Error ? e.message : "Could not load linked saved places.")
@@ -247,7 +251,7 @@ export default function LocationGeographySection({
       await onGeometrySaved()
       // A deleted shape is not applied: the saved places keep theirs. Nor is an unchanged one: the
       // stored shape can be newer than the one that the editor saw.
-      if (changed && geometryDraft) await openApplyDialog({ quietIfEmpty: true })
+      if (changed && geometryDraft) await openApplyDialog(geometryDraft, { quietIfEmpty: true })
     } catch (e) {
       console.error(e)
       const msg =
@@ -259,13 +263,14 @@ export default function LocationGeographySection({
   }
 
   const applySelectedGeography = async () => {
-    if (selectedPlaceIds.length === 0) return
+    if (selectedPlaceIds.length === 0 || !applyShape) return
     setApplySaving(true)
     try {
       const result = await applyCanonicalGeometryToSavedPlaces(
         canonicalId,
         stylebookSlug,
         selectedPlaceIds,
+        applyShape,
         projectFilterSlug,
       )
       setApplyOpen(false)
@@ -278,6 +283,11 @@ export default function LocationGeographySection({
       await onGeometrySaved()
     } catch (e) {
       showError(e instanceof Error ? e.message : "Could not apply catalog geography.")
+      if (e instanceof StylebookApiError && e.status === 409) {
+        // The page behind the dialog then shows the shape that the location has now.
+        setApplyOpen(false)
+        await onGeometrySaved()
+      }
     } finally {
       setApplySaving(false)
     }
@@ -404,7 +414,7 @@ export default function LocationGeographySection({
             <>
               <Button
                 variant="outline"
-                onClick={() => void openApplyDialog({ quietIfEmpty: false })}
+                onClick={() => geometry && void openApplyDialog(geometry, { quietIfEmpty: false })}
                 disabled={!canEdit || !geometry || applyLoading || geometrySaving}
               >
                 {applyLoading ? "Loading…" : "Apply to linked saved places"}

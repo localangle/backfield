@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import LocationGeographySection from "./LocationGeographySection"
+import { StylebookApiError } from "@/lib/stylebook-api/client"
 import {
+  applyCanonicalGeometryToSavedPlaces,
   listCanonicalLinkedSubstrates,
   updateCanonicalLocationGeometry,
 } from "@/lib/stylebook-api/locations"
@@ -111,5 +113,48 @@ describe("LocationGeographySection", () => {
       "caller_box",
     )
     await waitFor(() => expect(listCanonicalLinkedSubstrates).toHaveBeenCalledTimes(1))
+  })
+
+  const places = [{ id: 7, name: "Town", project_name: "News", location_type: "city" }]
+
+  async function applyAll() {
+    const box = await screen.findByRole("checkbox", { name: "Select Town" })
+    if (box.getAttribute("aria-checked") !== "true") fireEvent.click(box)
+    fireEvent.click(screen.getByRole("button", { name: "Apply geography" }))
+  }
+
+  it("applies only the shape that the editor saw, and shows the new one", async () => {
+    vi.mocked(listCanonicalLinkedSubstrates).mockResolvedValue({ substrates: places } as never)
+    vi.mocked(applyCanonicalGeometryToSavedPlaces).mockRejectedValueOnce(
+      new StylebookApiError(409, "The shape changed. Look at it again."),
+    )
+    const { onGeometrySaved, reload } = open()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply to linked saved places" }))
+    await screen.findByRole("checkbox", { name: "Select Town" })
+    // The page behind the dialog gets a newer outline.
+    reload()
+    await applyAll()
+    await waitFor(() => expect(onGeometrySaved).toHaveBeenCalledTimes(1))
+    expect(applyCanonicalGeometryToSavedPlaces).toHaveBeenCalledWith(
+      "town",
+      "default",
+      [7],
+      outline(-77),
+      undefined,
+    )
+    expect(message.showError).toHaveBeenCalledWith("The shape changed. Look at it again.")
+    expect(screen.queryByRole("button", { name: "Apply geography" })).not.toBeInTheDocument()
+  })
+
+  it("applies the shape that was just drawn, before the page has it", async () => {
+    vi.mocked(listCanonicalLinkedSubstrates).mockResolvedValue({ substrates: places } as never)
+    vi.mocked(applyCanonicalGeometryToSavedPlaces).mockResolvedValue({ updated_ids: [7] } as never)
+    open()
+    fireEvent.click(screen.getByRole("button", { name: "Draw" }))
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await applyAll()
+    await waitFor(() => expect(message.showMessage).toHaveBeenCalled())
+    expect(vi.mocked(applyCanonicalGeometryToSavedPlaces).mock.calls[0][3]).toEqual(drawn)
   })
 })

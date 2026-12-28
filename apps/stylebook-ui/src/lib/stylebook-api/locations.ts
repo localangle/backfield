@@ -316,10 +316,12 @@ export interface ApplyCanonicalGeometryResult {
   cache_rows_purged: number
 }
 
+/** The API answers 409 and changes nothing when the location no longer has the shown shape. */
 export async function applyCanonicalGeometryToSavedPlaces(
   canonicalId: string,
   stylebookSlug: string,
   savedPlaceIds: number[],
+  shownGeometry: Record<string, unknown>,
   projectFilterSlug?: string,
 ): Promise<ApplyCanonicalGeometryResult> {
   const params = new URLSearchParams()
@@ -329,7 +331,13 @@ export async function applyCanonicalGeometryToSavedPlaces(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
       canonicalId,
     )}/geometry/apply-to-substrates${query ? `?${query}` : ""}`,
-    { method: "POST", body: JSON.stringify({ substrate_location_ids: savedPlaceIds }) },
+    {
+      method: "POST",
+      body: JSON.stringify({
+        substrate_location_ids: savedPlaceIds,
+        shown_geometry_json: shownGeometry,
+      }),
+    },
   )
 }
 
