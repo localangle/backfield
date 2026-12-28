@@ -666,6 +666,72 @@ def test_a_radius_search_of_records_does_not_measure_a_unit_that_cannot_match(
     assert near_units(100, measure=False) == 1
 
 
+def _runs_before(plan: str, first: str, then: str) -> bool:
+    """``first`` is in a step inside the step of ``then``, or before it in the same filter."""
+    conditions = [line for line in plan.splitlines() if "Filter: " in line or "Cond: " in line]
+    inner, outer = (
+        next((line for line in conditions if part in line), "") for part in (first, then)
+    )
+    assert outer
+    if inner == outer:
+        return inner.index(first) < inner.index(then)
+    return len(inner) - len(inner.lstrip()) > len(outer) - len(outer.lstrip())
+
+
+def test_a_cell_search_tests_only_the_places_that_the_filters_keep(world: _World) -> None:
+    """A box can hold each place of a project, and a filter can keep a few of them."""
+    session = world.session
+    world.state_map()
+    city, hall = _city(world), _place(world, "Hall", _point(-76.6, 39.3))
+    session.flush()
+    kept = _place(world, "Kept", _point(-76.6, 39.3))
+    for place in (city, hall, kept):
+        world.article(place)
+    mention = session.exec(
+        select(SubstrateLocationMention).where(SubstrateLocationMention.location_id == kept.id)
+    ).one()
+    mention.nature = "historical"
+    kept.location_type = "address"
+    session.flush()
+    statements: list[tuple[str, Any]] = []
+
+    def keep(_c: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        if "near_place" in statement:
+            statements.append((statement, parameters))
+
+    def search(**filters: Any) -> tuple[set[int], int, str]:
+        """The places that were tested, the number of outlines, and the plan."""
+        statements.clear()
+        connection = session.connection()
+        event.listen(connection, "before_cursor_execute", keep)
+        params = PublicArticleGeoCellsParams(-80.0, 37.0, -74.0, 41.0, **filters)
+        rows = _postgres_candidate_rows(session, project_id=world.project_id, params=params)
+        event.remove(connection, "before_cursor_execute", keep)
+        [(statement, parameters)] = statements
+        ctes = statement[: statement.index("SELECT lm.article_id")]
+        assert rows
+        with connection.connection.cursor() as cursor:
+            cursor.execute(ctes + "SELECT id FROM near_place", parameters)
+            places = {int(row[0]) for row in cursor.fetchall()}
+            cursor.execute(ctes + "SELECT count(*) FROM near_boundary", parameters)
+            [outlines] = cursor.fetchone() or [None]
+            cursor.execute("EXPLAIN " + statement, parameters)
+            plan = "\n".join(row[0] for row in cursor.fetchall())
+        return places, int(outlines), plan
+
+    places, outlines, _plan = search()
+    assert {city.id, hall.id, kept.id} <= places and outlines == 1
+    for filters in ({"natures": ("historical",)}, {"location_type": "address"}):
+        places, outlines, plan = search(**filters)
+        assert (places, outlines) == ({kept.id}, 0)
+        # An outline is measured only after the test that a place of the search is linked to it.
+        measured = plan.split("CTE near_boundary")[1].split("CTE near_place")[0]
+        assert _runs_before(measured, "SubPlan", "st_dwithin")
+    # The places of the kept mentions are read first, and then compared with the box.
+    _places, _outlines, plan = search(natures=("historical",))
+    assert _runs_before(plan.split("CTE near_place")[1], "(nature = ", "st_dwithin")
+
+
 class _Layer:
     """One town in a layer that the real loader writes, so that it can be loaded again."""
 

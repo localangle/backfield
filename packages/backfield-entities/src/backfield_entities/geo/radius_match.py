@@ -59,6 +59,7 @@ def near_place_ctes(
     units_must_fit: bool,
     measure: bool = False,
     contain: bool = True,
+    where_first: bool = False,
 ) -> str:
     """Two CTEs that find the rows of ``table`` near ``search_area``. Read ``near_place``.
 
@@ -74,6 +75,8 @@ def near_place_ctes(
     The query must define ``search_area`` first, with one row: ``geom`` (geography) for the
     distance, and ``area`` (geometry) for containment. ``where`` filters the places by columns
     of ``alias``. No argument may hold input from a request; bind that input.
+    With ``where_first``, the places that ``where`` keeps are read before the area is compared. Use
+    it when ``where`` can keep a few places of a project, because the area can hold all of them.
 
     The link decides which shape is read. A copy of the outline on a linked row is ignored.
     """
@@ -88,26 +91,37 @@ def near_place_ctes(
     # contained cannot match. The article search does not measure, and reads ``is_contained``.
     fits = "AND (NOT ut.is_administrative OR ST_CoveredBy(bd.geometry, sa.area))"
     only_matches = fits if units_must_fit and measure else ""
+    own_shapes = f"{table} {alias}"
+    own_filter = f"{where} AND {alias}.boundary_id IS NULL AND {alias}.geometry IS NOT NULL"
+    if where_first:
+        # ``OFFSET 0`` keeps this a query of its own. PostgreSQL expects a few places in any area,
+        # so it would otherwise start with the area.
+        own_shapes = (
+            f"(SELECT {alias}.id, {alias}.geometry FROM {own_shapes} "
+            f"WHERE {own_filter} OFFSET 0) {alias}"
+        )
+        own_filter = "true"
+    # ``IS TRUE`` keeps the list of wanted boundaries a filter, which PostgreSQL applies before the
+    # distance, because it costs less. As a join, it came after the distance to each outline in
+    # the area, also when ``where`` keeps no linked place.
     return f"""
         near_boundary AS MATERIALIZED (
             SELECT bd.id, {by_distance} AS by_distance, {columns("bd.geometry")}
             FROM backfield_boundary bd
             INNER JOIN backfield_unit_type ut ON ut.key = bd.unit_type
             CROSS JOIN search_area sa
-            WHERE bd.id IN (
+            WHERE (bd.id IN (
                     SELECT {alias}.boundary_id FROM {table} {alias}
                     WHERE {where} AND {alias}.boundary_id IS NOT NULL
-                  )
+                  )) IS TRUE
               AND ST_DWithin(bd.geometry::geography, sa.geom, {distance_sql})
               {only_matches}
         ),
         near_place AS MATERIALIZED (
             SELECT {alias}.id, true AS by_distance, {columns(f"{alias}.geometry")}
-            FROM {table} {alias}
+            FROM {own_shapes}
             CROSS JOIN search_area sa
-            WHERE {where}
-              AND {alias}.boundary_id IS NULL
-              AND {alias}.geometry IS NOT NULL
+            WHERE {own_filter}
               AND ST_DWithin({alias}.geometry::geography, sa.geom, {distance_sql})
             UNION ALL
             SELECT {alias}.id, nb.by_distance, nb.is_contained{", nb.meters" if measure else ""}
