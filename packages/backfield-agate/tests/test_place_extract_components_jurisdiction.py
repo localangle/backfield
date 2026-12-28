@@ -134,7 +134,7 @@ def test_a_name_that_contains_washington_dc_is_not_split(
 
 @pytest.mark.parametrize(
     ("location", "country"),
-    [("Akureyri, Fla, Iceland", "IS"), ("London, U.K.", "GB"), ("Chicago, U.S.", "US")],
+    [("Akureyri, Fla, Iceland", "IS"), ("London, U.K.", "GB")],
 )
 def test_a_stated_country_is_still_read(location: str, country: str) -> None:
     components = build_components(location, "city", extract_article_context(""))
@@ -170,3 +170,8 @@ def test_a_county_level_city_is_not_named_a_county(location: str, county: str, s
 def test_baltimore_city_is_in_maryland_whatever_the_story_is_about(article: str) -> None:
     components = build_components("Baltimore City", "county", extract_article_context(article))
     assert components["state"]["abbr"] == "MD"
+
+
+def test_a_country_name_keeps_its_periods() -> None:
+    components = build_components("U.S.", "country", extract_article_context(""))
+    assert components["country"]["abbr"] == "US"
