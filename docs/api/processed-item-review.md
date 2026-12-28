@@ -71,7 +71,9 @@ Locations additionally support:
 
 A merged row that is a saved place shows the geography that the saved place has now. When the saved
 place has none, for example because its boundary was removed, the row shows none, also when the run
-had found one.
+had found one. A row that is not a saved place shows the geography of the run. When the run linked it
+to a stored boundary, its output has only the link, and the row shows the outline that the boundary
+has now, if the project can see it.
 
 For read-only review display, a fully linked canonical's Stylebook geometry takes precedence over
 the run's saved geography. The original run geometry remains unchanged for audit, editing, and

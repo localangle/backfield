@@ -25,6 +25,7 @@ from backfield_db import (
     SubstrateLocationMentionOccurrence,
 )
 from backfield_entities.canonical.link import CANONICAL_LINK_LINKED
+from backfield_entities.geo.boundary_lookup import visible_boundary_geometries
 from backfield_entities.geo.place_shape import place_shapes
 from sqlmodel import Session, col, select
 
@@ -181,6 +182,44 @@ def _apply_persisted_geometry_to_place(
     return out
 
 
+def _boundary_to_show(row: dict[str, Any]) -> int | None:
+    """The boundary of a row that has no saved place and no shape, or None.
+
+    An editor who deletes the shape leaves an empty ``geometry`` in the notes, and that stays.
+    """
+    place = row.get("location")
+    geocode = place.get("geocode") if isinstance(place, dict) else None
+    result = geocode.get("result") if isinstance(geocode, dict) else None
+    if row.get("persisted_location_id") is not None or not isinstance(result, dict):
+        return None
+    if "geometry" in result or isinstance(place.get("geometry"), dict):
+        return None
+    boundary_id = result.get("boundary_id")
+    return boundary_id if type(boundary_id) is int else None
+
+
+def _show_outlines_of_unsaved_rows(
+    session: Session, rows: list[dict[str, Any]], *, project_id: int
+) -> list[dict[str, Any]]:
+    """Add the outline to each row that names a stored boundary and has no saved place.
+
+    The output of a run has the link only. The rows that are given do not change, because they can
+    be a part of that output.
+    """
+    named = [_boundary_to_show(row) for row in rows]
+    outlines = visible_boundary_geometries(
+        session,
+        project_id=project_id,
+        boundary_ids=[boundary_id for boundary_id in named if boundary_id is not None],
+    )
+    return [
+        {**row, "location": _apply_persisted_geometry_to_place(row["location"], outlines[named_id])}
+        if named_id in outlines
+        else row
+        for row, named_id in zip(rows, named, strict=True)
+    ]
+
+
 def _place_payload_from_substrate(
     location: SubstrateLocation, geometry: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -328,9 +367,13 @@ def _attach_location_identity(
                 "label": str(canon.label),
                 "has_geometry": canon_geom is not None,
                 # The same shape with another link stops being the same when the boundary is loaded
-                # again, so the editor can adopt it too.
+                # again, so the editor can adopt it too. The same link is the same shape. The two
+                # outlines can still differ here, when a load came between the two reads.
                 "geometry_differs": location.boundary_id != canon.boundary_id
-                or geometry_differs_from_canonical(saved_geom, canon_geom),
+                or (
+                    location.boundary_id is None
+                    and geometry_differs_from_canonical(saved_geom, canon_geom)
+                ),
                 "geometry": copy.deepcopy(canon_geom),
             }
     link_status = str(location.canonical_link_status or "")
@@ -375,7 +418,7 @@ def enrich_merged_locations_for_review(
         session, mention_ids=mention_ids
     )
     if not locations:
-        return merged_locations
+        return _show_outlines_of_unsaved_rows(session, merged_locations, project_id=project_id)
 
     canonical_ids: set[str] = set()
     for loc in locations:
@@ -493,4 +536,4 @@ def enrich_merged_locations_for_review(
             canon_geoms=canon_geoms,
         )
         enriched.append(appended)
-    return enriched
+    return _show_outlines_of_unsaved_rows(session, enriched, project_id=project_id)

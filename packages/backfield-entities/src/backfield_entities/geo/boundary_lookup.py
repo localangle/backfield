@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -328,14 +328,25 @@ def visible_boundary_geometry(
 
     A boundary can be deleted, or its layer reloaded, between the lookup and the write.
     """
-    if session.get_bind().dialect.name != "postgresql":
-        return None
+    found = visible_boundary_geometries(
+        session, project_id=project_id, boundary_ids=[boundary_id]
+    )
+    return found.get(boundary_id)
+
+
+def visible_boundary_geometries(
+    session: Session, *, project_id: int, boundary_ids: Iterable[int]
+) -> dict[int, dict[str, Any]]:
+    """``visible_boundary_geometry`` for several boundaries, by id."""
+    ids = sorted(set(boundary_ids))
+    if not ids or session.get_bind().dialect.name != "postgresql":
+        return {}
     organization_id = session.exec(
         select(BackfieldProject.organization_id).where(BackfieldProject.id == project_id)
     ).one()
-    row = session.execute(
-        select(func.ST_AsGeoJSON(BackfieldBoundary.geometry, 15))
+    rows = session.execute(
+        select(BackfieldBoundary.id, func.ST_AsGeoJSON(BackfieldBoundary.geometry, 15))
         .join(BackfieldBoundaryLayer, col(BackfieldBoundaryLayer.id) == BackfieldBoundary.layer_id)
-        .where(BackfieldBoundary.id == boundary_id, layer_visible_to(int(organization_id)))
-    ).first()
-    return json.loads(row[0]) if row is not None else None
+        .where(col(BackfieldBoundary.id).in_(ids), layer_visible_to(int(organization_id)))
+    ).all()
+    return {int(row[0]): json.loads(row[1]) for row in rows}
