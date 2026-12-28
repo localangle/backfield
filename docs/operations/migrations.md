@@ -88,7 +88,13 @@ SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
 FROM backfield_boundary b
 WHERE b.id = p.boundary_id
   AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
+
+UPDATE substrate_location_cache SET boundary_id = NULL WHERE boundary_id IS NOT NULL;
 ```
+
+The last statement removes the link of the cache rows, also when the schema stays. The older worker
+does not know that link: it would store the shape of another boundary next to it. The next
+`remove-copies` links the rows again from the geocoder's answer.
 
 A linked row that already has a shape is not changed. `backfield boundaries remove-copies` without
 `--apply`, run with the new version, lists the ids of the rows whose shape is not the outline.

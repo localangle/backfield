@@ -1806,11 +1806,21 @@ def test_the_documented_rollback_fills_only_rows_with_no_shape(world: _World) ->
     cached = world.session.exec(
         select(SubstrateLocationCache).where(
             SubstrateLocationCache.project_id == world.project_id,
-            SubstrateLocationCache.boundary_id == first.boundary_id,
+            SubstrateLocationCache.location_name == first.name,
         )
     ).one()
     for row in (first, records[0], cached):
         assert row.geometry_json == outline and row.geometry is not None
+    assert cached.boundary_id is None
+
+    # The older worker finds another boundary for the same text. It does not know the link.
+    second_id = second.boundary_id
+    assert second_id not in (None, first.boundary_id)
+    cached.geometry_json = place_shape(world.session, second)
+    cached.geometry = None
+    cached.response_payload_json = {"geocode_result": {"boundary_id": second_id}}
+    _run(world)
+    assert (cached.boundary_id, cached.geometry_json) == (second_id, None)
     for row in (second, records[1]):
         assert (row.geometry, row.geometry_json) == (None, _OUTLINE)
 
