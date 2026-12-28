@@ -188,10 +188,7 @@ def _upsert_location_cache(
     )
 
     now = _utcnow()
-    payload = {
-        "places_entry": entry,
-        "geocode_result": geocode_result,
-    }
+    payload = _cache_payload(entry, geocode_result)
     candidate = SubstrateLocationCache(
         project_id=project_id,
         query_text=query_text,
@@ -236,6 +233,16 @@ def _upsert_location_cache(
         session.add(row)
 
     session.flush()
+
+
+def _cache_payload(
+    entry: dict[str, Any], geocode_result: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The answer that the cache row keeps. An answer that names a boundary has no copy of it."""
+    if geocode_result is not None and _boundary_id_from_entry(entry) is not None:
+        geocode_result = {k: v for k, v in geocode_result.items() if k != "geometry"}
+        entry = {**entry, "geocode": {**entry["geocode"], "result": geocode_result}}
+    return {"places_entry": entry, "geocode_result": geocode_result}
 
 
 def _select_location_cache_row_for_update(
