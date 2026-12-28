@@ -199,7 +199,8 @@ Component building reads everyday country names (`Vatican City`, `Gaza`, `Burma`
 (`D.C.`, `Md.`, `N.Y.`), and `Washington D.C.` with no comma. `Fla`, `Ark`, `Ore`, and `Man.` have
 their own rule, because each one is also the code of a region in another country; a stated country
 decides. A row with `type: county` gets the word "County", but an independent city keeps its name
-(`Baltimore City`). It fills in a missing US state only from the article: the state
+(`Baltimore City`), which is in Maryland when no state is given. For every other row, it fills in
+a missing US state only from the article: the state
 the article pairs with that city, the state at the start of a political district name, or the
 article's anchor state for rows with no city. A city the article never pairs with a state gets no
 guessed state, so `Jerusalem` is never filed under the newsroom's state.
