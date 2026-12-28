@@ -185,14 +185,15 @@ def _apply_persisted_geometry_to_place(
 def _boundary_to_show(row: dict[str, Any]) -> int | None:
     """The boundary of a row that has no saved place and no shape, or None.
 
-    An editor who deletes the shape leaves an empty ``geometry`` in the notes, and that stays.
+    An editor who deletes the shape leaves an empty ``geometry`` in the notes, and that stays. The
+    notes can have it in the geocode or at the top of the place. The output of a run has neither.
     """
     place = row.get("location")
     geocode = place.get("geocode") if isinstance(place, dict) else None
     result = geocode.get("result") if isinstance(geocode, dict) else None
     if row.get("persisted_location_id") is not None or not isinstance(result, dict):
         return None
-    if "geometry" in result or isinstance(place.get("geometry"), dict):
+    if "geometry" in result or "geometry" in place:
         return None
     boundary_id = result.get("boundary_id")
     return boundary_id if type(boundary_id) is int else None
