@@ -1493,11 +1493,41 @@ def test_a_shape_that_is_not_the_outline_is_not_removed(world: _World, column: s
             row.geometry = func.ST_GeomFromText("POINT(-76.6 39.3)", 4326)
         if column in ("geometry_json", "both"):
             row.geometry_json = _OUTLINE
+    preview = _run(world, apply=False)
     report = _run(world)
+    assert preview == report
+    cached = rows.pop("substrate_location_cache")
     assert _mine(rows, report) == dict.fromkeys(rows, True)
     for row in rows.values():
         assert row.geometry is not None and row.geometry_json is not None
-    assert rows["substrate_location_cache"].boundary_id is None
+    # No person edits the cache, so its old outline goes and the row gets its link.
+    boundary_id = rows["substrate_location"].boundary_id
+    assert report["substrate_location_cache"][1] == []
+    assert (cached.geometry, cached.geometry_json, cached.boundary_id) == (None, None, boundary_id)
+    assert place_shape(world.session, cached) == place_shape(
+        world.session, rows["substrate_location"]
+    )
+
+
+def test_the_preview_counts_the_cells_of_cache_rows_without_a_link(world: _World) -> None:
+    rows = _legacy(world)
+    cached = rows["substrate_location_cache"]
+    right = (cached.h3_cell, cached.h3_resolution)
+    base = refresh_all_map_cells(world.session, apply=False)
+    cached.h3_cell, cached.h3_resolution = apply_h3_fields(geometry_json=_NEW_TOWN)
+    assert (cached.h3_cell, cached.h3_resolution) != right
+    world.session.flush()
+    preview = refresh_all_map_cells(world.session, apply=False)
+    assert preview == base + 1
+    _run(world)
+    assert refresh_all_map_cells(world.session, apply=True) == preview
+    world.session.expire_all()
+    assert (cached.h3_cell, cached.h3_resolution) == right
+
+    # A row that names the boundary and has no shape gets no link, so it is not counted.
+    cached.boundary_id, cached.h3_cell = None, None
+    world.session.flush()
+    assert refresh_all_map_cells(world.session, apply=False) == 0
 
 
 def test_a_place_with_no_boundary_is_not_touched(world: _World) -> None:

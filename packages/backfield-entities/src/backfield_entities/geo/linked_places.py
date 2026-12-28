@@ -36,9 +36,7 @@ PLACE_TABLES: tuple[str, ...] = (
 )
 
 #: The columns are JSON, and an empty one can hold SQL NULL or the JSON value ``null``.
-_HAS_OWN_SHAPE = (
-    "(p.geometry IS NOT NULL OR COALESCE(p.geometry_json::text, 'null') <> 'null')"
-)
+_HAS_OWN_SHAPE = "(p.geometry IS NOT NULL OR COALESCE(p.geometry_json::text, 'null') <> 'null')"
 
 
 _UNMARK_EDITOR_CHOICE = f"""
@@ -50,31 +48,32 @@ _UNMARK_EDITOR_CHOICE = f"""
 """
 
 
-def refresh_map_cells(
-    session: Session, boundary_ids: Sequence[int], *, apply: bool = True
-) -> int:
-    """Store the map cell of each boundary on its linked places again.
+_WRONG_CELL = (
+    "(p.h3_cell, p.h3_resolution) IS DISTINCT FROM "
+    "(CAST(:cell AS text), CAST(:resolution AS integer))"
+)
 
-    Returns the rows changed, or with ``apply`` false the rows that have another cell.
-    """
-    wrong = "boundary_id = :boundary_id AND (h3_cell, h3_resolution) IS DISTINCT FROM " + (
-        "(CAST(:cell AS text), CAST(:resolution AS integer))"
-    )
+
+def _cell_params(session: Session, boundary_id: int) -> dict[str, Any]:
+    """The map cell that every place of the boundary must have."""
+    outline = boundary_outlines(session, [boundary_id]).get(boundary_id)
+    cell, resolution = apply_h3_fields(geometry_json=outline)
+    return {"cell": cell, "resolution": resolution, "boundary_id": boundary_id}
+
+
+def refresh_map_cells(session: Session, boundary_ids: Sequence[int]) -> int:
+    """Store the map cell of each boundary on its linked places again. Returns the rows changed."""
     changed = 0
     for boundary_id in boundary_ids:
         # One outline at a time, because an outline can be hundreds of kilobytes.
-        cell, resolution = apply_h3_fields(
-            geometry_json=boundary_outlines(session, [boundary_id]).get(boundary_id)
-        )
-        params = {"cell": cell, "resolution": resolution, "boundary_id": boundary_id}
+        params = _cell_params(session, boundary_id)
         for table in PLACE_TABLES:
-            if not apply:
-                count = session.execute(text(f"SELECT count(*) FROM {table} WHERE {wrong}"), params)
-                changed += int(count.scalar_one())
-                continue
             result = session.execute(
                 text(
-                    f"UPDATE {table} SET h3_cell = :cell, h3_resolution = :resolution WHERE {wrong}"
+                    f"""
+                    UPDATE {table} p SET h3_cell = :cell, h3_resolution = :resolution
+                    WHERE p.boundary_id = :boundary_id AND {_WRONG_CELL}
+                    """
                 ),
                 params,
             )
@@ -118,7 +117,7 @@ class CopyCleanup:
 
     removed: int = 0
     bytes_removed: int = 0
-    #: Rows whose shape is not the stored outline. They are never changed.
+    #: Saved places and records whose shape is not the stored outline. They are never changed.
     different: list[str] = field(default_factory=list)
 
 
@@ -138,6 +137,15 @@ _CACHE_BOUNDARY = """
        AND (layer.organization_id IS NULL OR layer.organization_id = project.organization_id)
 """
 _LINKED_BOUNDARY = "INNER JOIN backfield_boundary b ON b.id = p.boundary_id"
+
+
+#: The linked rows ``p`` of each table with their boundary ``b``, and the cache rows that
+#: ``remove_outline_copies`` would link.
+_LINKED_ROWS = (
+    *(f"{table} p {_LINKED_BOUNDARY} WHERE true" for table in PLACE_TABLES),
+    f"{SubstrateLocationCache.__tablename__} p {_CACHE_BOUNDARY} "
+    f"WHERE p.boundary_id IS NULL AND {_HAS_OWN_SHAPE}",
+)
 
 
 def _next_copies(
@@ -173,16 +181,20 @@ def remove_outline_copies(
 ) -> dict[str, CopyCleanup]:
     """Empty the shape of each linked place when that shape is the stored outline.
 
-    A row is changed only when its shape is exactly the outline of its boundary. Any other shape
-    stays, and its id is in ``different``. It is a copy from before a layer was loaded again, or
-    a shape that a person wrote with SQL, and nothing on the row tells the two apart. No search
-    reads it, because the link decides.
+    A saved place or a record is changed only when its shape is exactly the outline of its
+    boundary. Any other shape stays, and its id is in ``different``. It is a copy from before a
+    layer was loaded again, or a shape that a person wrote with SQL, and nothing on the row tells
+    the two apart. No search reads it, because the link decides.
+
+    A cache row is always changed, and gets its link. No person edits the cache, so its shape can
+    only be an outline of the boundary that it names, and an older one is wrong.
 
     It is safe to repeat. With ``apply`` it commits after each batch, so it can also be stopped.
     ``updated_at`` does not change, because the place has the same shape as before.
     """
     report: dict[str, CopyCleanup] = {}
     for table in PLACE_TABLES:
+        is_cache = table == SubstrateLocationCache.__tablename__
         count = report[table] = CopyCleanup()
         after_id: Any = None
         while True:
@@ -197,7 +209,7 @@ def remove_outline_copies(
                 same_json = shape is None or same_geometry_shape(
                     shape, outlines[int(row.boundary_id)]
                 )
-                if not (row.same_geometry and same_json):
+                if not is_cache and not (row.same_geometry and same_json):
                     count.different.append(str(row.id))
                     continue
                 count.removed += 1
@@ -223,16 +235,20 @@ def refresh_all_map_cells(session: Session, *, apply: bool) -> int:
     """``refresh_map_cells`` for every boundary that a place is linked to.
 
     A cell can be older than its outline when a layer was loaded again before the load refreshed
-    the cells. With ``apply`` it commits after each boundary.
+    the cells. Run it after ``remove_outline_copies``. With ``apply`` it commits after each
+    boundary. Without it, the result is the number of rows to correct, and that includes the cache
+    rows that ``remove_outline_copies`` would link.
     """
-    linked = " UNION ".join(
-        f"SELECT boundary_id FROM {table} WHERE boundary_id IS NOT NULL" for table in PLACE_TABLES
-    )
+    linked = " UNION ".join(f"SELECT b.id FROM {rows}" for rows in _LINKED_ROWS)
     changed = 0
-    for boundary_id in session.execute(text(f"{linked} ORDER BY boundary_id")).scalars().all():
+    for boundary_id in session.execute(text(f"{linked} ORDER BY id")).scalars().all():
         if apply:
             hold_boundary_shapes(session)
-        changed += refresh_map_cells(session, [int(boundary_id)], apply=apply)
-        if apply:
+            changed += refresh_map_cells(session, [int(boundary_id)])
             session.commit()
+            continue
+        params = _cell_params(session, int(boundary_id))
+        for rows in _LINKED_ROWS:
+            count = text(f"SELECT count(*) FROM {rows} AND b.id = :boundary_id AND {_WRONG_CELL}")
+            changed += int(session.execute(count, params).scalar_one())
     return changed

@@ -47,11 +47,14 @@ The command is separate from the migration, because the migration has no way to 
 services are gone. It covers saved places, Stylebook records, and location cache rows, commits after
 each batch, and is safe to repeat or to stop. It uses `BACKFIELD_DATABASE_URL_DIRECT`.
 
-A row changes only when its shape is exactly the stored outline. The report lists the ids of the
+A saved place or a record changes only when its shape is exactly the stored outline. The report lists the ids of the
 rows with another shape, and they stay as they are. Such a shape is a copy from before a layer was
 loaded again, or one that a person wrote with SQL. No search or map reads it. The next story that
-links the place empties it. A cache row gets its link from the geocoder's answer that it keeps, when
-that boundary still exists and the project can see it.
+links the place empties it.
+
+A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
+and the project can see it. Its shape goes, also when it is older than the stored outline, because
+no person edits the cache.
 
 The command also corrects the map cells that are older than the outline, from a layer that was
 loaded again before this version.
