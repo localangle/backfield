@@ -245,7 +245,8 @@ def _subdivisions() -> tuple[_Subdivision, ...]:
 
 def _normalized_jurisdiction_token(value: str) -> str:
     """Comparable form of a state name: ``D.C.`` as ``dc``, ``N.Y.`` as ``ny``."""
-    return re.sub(r"[\s-]+", " ", value.replace(".", "")).strip().casefold()
+    initials = re.sub(r"\b([A-Za-z]\.)\s+(?=[A-Za-z]\.)", r"\1", value)  # "D. C." is "D.C."
+    return re.sub(r"[\s-]+", " ", initials.replace(".", "")).strip().casefold()
 
 
 def _lookup_subdivision(value: str, country_abbr: str | None) -> _Subdivision | None:

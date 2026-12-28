@@ -173,5 +173,12 @@ def test_baltimore_city_is_in_maryland_whatever_the_story_is_about(article: str)
 
 
 def test_a_country_name_keeps_its_periods() -> None:
-    components = build_components("U.S.", "country", extract_article_context(""))
-    assert components["country"]["abbr"] == "US"
+    # Without periods, "N.C." would be NC, the code of New Caledonia.
+    context = extract_article_context("")
+    assert build_components("N.C.", "country", context)["country"]["abbr"] == ""
+    assert build_components("NC", "country", context)["country"]["abbr"] == "NC"
+
+
+def test_initials_with_spaces_are_a_state() -> None:
+    components = build_components("Georgetown, D. C.", "neighborhood", extract_article_context(""))
+    assert components["state"]["abbr"] == "DC"
