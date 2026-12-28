@@ -17,7 +17,7 @@ from backfield_entities.activity import (
 )
 from backfield_entities.cleanup.apply_merge import MergeActivity, MergeRequest, apply_merge
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
-from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.entities.location.linked_locks import lock_places_for_removal
 from backfield_entities.entities.location.merge import (
     canonical_has_linked_evidence as location_has_linked_evidence,
 )
@@ -27,7 +27,6 @@ from backfield_entities.entities.organization.merge import (
 from backfield_entities.entities.person.merge import (
     canonical_has_linked_evidence as person_has_linked_evidence,
 )
-from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.quality.checks import (
     cleanup_check_by_id,
 )
@@ -133,9 +132,8 @@ def delete_empty_cleanup_canonical_location(
     canon = session.get(StylebookLocationCanonical, canonical_id)
     if canon is None or int(canon.stylebook_id) != int(sb.id):
         raise HTTPException(status_code=404, detail="Canonical location not found")
-    # Lock order: the stored outlines, the linked saved places, and then the record.
-    hold_boundary_shapes(session)
-    lock_places_linked_to_canonicals(session, [canonical_id])
+    # Before the lock on the record.
+    lock_places_for_removal(session, canonical_id)
 
     org_id = int(sb.organization_id)
     if location_has_linked_evidence(

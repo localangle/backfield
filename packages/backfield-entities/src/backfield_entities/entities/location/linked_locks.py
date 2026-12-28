@@ -10,6 +10,7 @@ keeps both paths in the same order.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from hashlib import blake2b
 
 from backfield_db import StylebookLocationCanonical, SubstrateLocation
 from sqlalchemy import text
@@ -94,25 +95,45 @@ def lock_for_removal(session: Session, record: StylebookLocationCanonical) -> No
     Call it before the state of the record is written down and the record is retired or deleted.
     The record is not locked, for the reason in ``lock_for_merge``. Raises ``RowGoneError``.
     """
-    hold_boundary_shapes(session)
-    lock_places_linked_to_canonicals(session, [str(record.id)])
+    lock_places_for_removal(session, str(record.id))
     _read_again(session, record)
+
+
+def lock_places_for_removal(session: Session, canonical_id: str) -> None:
+    """Hold the stored outlines, take the turn of the record, and lock its places.
+
+    The places are locked again before the record goes, because one can be linked in between. That
+    one is out of the id order, so every other transaction that locks places of the record waits
+    for the turn first.
+    """
+    hold_boundary_shapes(session)
+    take_merge_turn(session, [canonical_id])
+    lock_places_linked_to_canonicals(session, [canonical_id])
 
 
 _MERGE_LOCK = 0x626D7267  # "bmrg"
 
 
-def take_merge_turn(session: Session, record_ids: Iterable[str]) -> None:
-    """Wait for each merge of these records, and keep the next one waiting. Not a lock on a row.
+def _turn_key(record_id: str) -> int:
+    """The second key of the lock, which is a signed integer of four bytes."""
+    digest = blake2b(record_id.encode(), digest_size=4).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
-    A merge locks a place that was linked to its source late, after it locked its target. So a
-    transaction that locks a place and then its record calls this before it locks the place.
+
+def take_merge_turn(session: Session, record_ids: Iterable[str]) -> None:
+    """Wait for each merge or removal of these records, and keep the next one waiting.
+
+    It is not a lock on a row. A merge or a removal locks a place that was linked late after it
+    locked the others. So a transaction that locks a place and then its record, or several places
+    of a record, calls this before it locks the first place.
+
+    The order is the one of the keys, because two records can have the same key.
     """
     if session.get_bind().dialect.name == "postgresql":
-        for record_id in sorted(set(record_ids)):
+        for key in sorted({_turn_key(record_id) for record_id in record_ids}):
             session.execute(
-                text("SELECT pg_advisory_xact_lock(:kind, hashtext(:id))"),
-                {"kind": _MERGE_LOCK, "id": record_id},
+                text("SELECT pg_advisory_xact_lock(:kind, :key)"),
+                {"kind": _MERGE_LOCK, "key": key},
             )
 
 

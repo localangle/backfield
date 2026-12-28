@@ -34,11 +34,13 @@ import backfield_entities.entities.location.merge as merge_module
 import pytest
 import worker.substrate.entities.location.handler as handler_module
 from agate_nodes.geocode_agent.nodes.consolidate import _point_entry_without_geometry
+from api.processed_item.entities.location.locations_merge import build_merged_locations_lane
 from api.processed_item.entities.location.review_enrichment import (
     _apply_persisted_geometry_to_place,
     _attach_location_identity,
     enrich_merged_locations_for_review,
 )
+from api.processed_item.overlay.validate import validate_processed_item_overlay_geometry
 from backfield_cli.boundaries import _run_restore_copies, format_copies_report
 from backfield_db import (
     AgateGraph,
@@ -66,6 +68,7 @@ from backfield_entities.catalog.project_teardown import delete_project
 from backfield_entities.catalog.stylebook_library import (
     _reset_substrate_links_for_stylebook_delete,
 )
+from backfield_entities.cleanup import removal_items, removal_ops
 from backfield_entities.cleanup.before_state import capture_merge_before_state
 from backfield_entities.cleanup.decision_items import DecisionApplyItem, _before_state
 from backfield_entities.cleanup.edit_items import (
@@ -92,7 +95,7 @@ from backfield_entities.entities.linking.substrate_actions import (
     link_substrate_to_canonical_atomic,
     unlink_substrate_from_canonical,
 )
-from backfield_entities.entities.location import geometry_apply
+from backfield_entities.entities.location import geometry_apply, linked_locks
 from backfield_entities.entities.location.geometry_apply import (
     GEOMETRY_EDITORIAL_OVERRIDE_KEY,
     NoGeographyToApplyError,
@@ -2240,11 +2243,12 @@ def test_two_opposite_merges_take_turns(
     assert [str(error) for error in errors] == ["target canonical not in this stylebook"]
 
 
-@pytest.mark.parametrize("edit", ["apply", "cleanup edit", "adopt"])
-def test_an_edit_waits_for_a_merge_of_the_same_record(
-    shared: _Shared, monkeypatch: pytest.MonkeyPatch, edit: str
-) -> None:
-    """The merge wants a place that was linked after it locked the others, out of the id order."""
+def _with_a_late_place(shared: _Shared) -> tuple[int, int, str, str, int, str]:
+    """A record with one place, a place with a lower id that is not linked yet, and a cleanup run.
+
+    Returns the ids of the late place, the linked place, the record, another record, the
+    Stylebook, and the run.
+    """
     late_id, record_id = shared.linked_record()
     with Session(shared.engine) as session:
         late = session.get(SubstrateLocation, late_id)
@@ -2275,6 +2279,27 @@ def test_an_edit_waits_for_a_merge_of_the_same_record(
         early_id, target_id, run_id = int(early.id), str(target.id), str(run.id)  # type: ignore[arg-type]
         session.commit()
     assert late_id < early_id
+    return late_id, early_id, record_id, target_id, stylebook_id, run_id
+
+
+def _link(shared: _Shared, place_id: int, record_id: str) -> None:
+    with Session(shared.engine) as session:
+        session.execute(
+            text(
+                "UPDATE substrate_location SET stylebook_location_canonical_id = :record, "
+                "canonical_link_status = 'linked' WHERE id = :id"
+            ),
+            {"record": record_id, "id": place_id},
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("edit", ["apply", "cleanup edit", "adopt"])
+def test_an_edit_waits_for_a_merge_of_the_same_record(
+    shared: _Shared, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """The merge wants a place that was linked after it locked the others, out of the id order."""
+    late_id, early_id, record_id, target_id, stylebook_id, run_id = _with_a_late_place(shared)
     results: list[Any] = []
 
     def work(session: Session) -> None:
@@ -2316,15 +2341,7 @@ def test_an_edit_waits_for_a_merge_of_the_same_record(
 
     def lock_and_link_late(session: Session, **records: Any) -> None:
         real(session, **records)
-        with Session(shared.engine) as other:
-            other.execute(
-                text(
-                    "UPDATE substrate_location SET stylebook_location_canonical_id = :record, "
-                    "canonical_link_status = 'linked' WHERE id = :id"
-                ),
-                {"record": record_id, "id": late_id},
-            )
-            other.commit()
+        _link(shared, late_id, record_id)
         started.append(shared.start(work))
         thread, pid, _ = started[0]
         assert shared.wait_until_blocked(thread, pid)
@@ -2346,6 +2363,118 @@ def test_an_edit_waits_for_a_merge_of_the_same_record(
         for place_id in (late_id, early_id):
             place = session.get(SubstrateLocation, place_id)
             assert place is not None and place.stylebook_location_canonical_id == target_id
+
+
+@pytest.mark.parametrize("removal", ["retire", "delete", "delete in a cleanup run"])
+def test_an_apply_waits_for_a_removal_of_the_same_record(
+    shared: _Shared, monkeypatch: pytest.MonkeyPatch, removal: str
+) -> None:
+    """A removal locks the places twice, and one can be linked in between."""
+    late_id, early_id, record_id, _, stylebook_id, run_id = _with_a_late_place(shared)
+    results: list[Any] = []
+
+    def work(session: Session) -> None:
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        try:
+            result = apply_canonical_geometry_to_substrates(
+                session,
+                canon=record,
+                substrate_ids=[early_id, late_id],
+                visible_project_ids=[shared.project_id],
+            )
+            results.append(result.updated_ids)
+        except LookupError:
+            session.rollback()
+            results.append("not found")
+
+    started: list[tuple[Thread, int, list[BaseException]]] = []
+    module, name = (
+        (removal_ops, "lock_places_for_removal")
+        if removal == "delete"
+        else (removal_items, "lock_for_removal")
+    )
+    real = getattr(module, name)
+
+    def lock_and_link_late(*args: Any) -> None:
+        real(*args)
+        _link(shared, late_id, record_id)
+        started.append(shared.start(work))
+        thread, pid, _ = started[0]
+        assert shared.wait_until_blocked(thread, pid)
+
+    monkeypatch.setattr(module, name, lock_and_link_late)
+    ids = {"stylebook_id": stylebook_id, "organization_id": shared.organization_id}
+    models = cleanup_entity_models("locations")
+    caller = ActionCaller(credential_id=None, credential_label=None)
+    fields = {"item_id": "a", "canonical_id": record_id, "mention_disposition": "requeue"}
+    with Session(shared.engine) as session:
+        if removal == "delete":
+            record = session.get(StylebookLocationCanonical, record_id)
+            delete_canonical(session, models, record, **ids)
+            session.commit()
+        else:
+            retire = removal == "retire"
+            apply_items = apply_retirement_items if retire else apply_deletion_items
+            request = RetirementRequestBody if retire else DeletionRequestBody
+            body = request.model_validate({"run_id": run_id, "dry_run": False, "items": [fields]})
+            [item] = apply_items(
+                session, models, **ids, body=body, caller=caller, reindex=None
+            ).items
+            assert item.status == "applied", item.message
+    thread, _, errors = started[0]
+    thread.join(30)
+    assert (errors, results) == ([], [() if removal == "retire" else "not found"])
+
+
+def test_a_merge_checks_the_labels_that_the_records_have_after_the_wait(shared: _Shared) -> None:
+    _, early_id, record_id, target_id, stylebook_id, _ = _with_a_late_place(shared)
+    rename = text("UPDATE stylebook_location_canonical SET label = :label WHERE id = :id")
+    with Session(shared.engine) as session:
+        session.execute(rename, {"label": "Congressional District 1, IL", "id": target_id})
+        session.commit()
+
+    def merge(session: Session) -> None:
+        merge_location_canonical_into(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=shared.organization_id,
+            source_canonical_id=record_id,
+            target_canonical_id=target_id,
+        )
+
+    with Session(shared.engine) as editor:
+        editor.execute(
+            text("SELECT id FROM substrate_location WHERE id = :id FOR UPDATE"), {"id": early_id}
+        )
+        thread, pid, errors = shared.start(merge)
+        assert shared.wait_until_blocked(thread, pid)
+        editor.execute(rename, {"label": "1st Judicial Subcircuit, IL", "id": record_id})
+        editor.commit()
+    thread.join(30)
+    assert len(errors) == 1 and "different kinds of districts" in str(errors[0])
+    with Session(shared.engine) as session:
+        place = session.get(SubstrateLocation, early_id)
+        assert session.get(StylebookLocationCanonical, record_id) is not None
+        assert place is not None and place.stylebook_location_canonical_id == record_id
+
+
+def test_two_records_with_the_same_key_take_one_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record ids can be in another order than the keys that are locked."""
+    monkeypatch.setattr(linked_locks, "_turn_key", {"a": 5, "b": -3, "c": 5}.__getitem__)
+    locked: list[int] = []
+
+    def note(_c: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        if "pg_advisory_xact_lock" in statement:
+            locked.append(parameters["key"])
+
+    connection = world.session.connection()
+    event.listen(connection, "before_cursor_execute", note)
+    linked_locks.take_merge_turn(world.session, ["a", "b", "c"])
+    event.remove(connection, "before_cursor_execute", note)
+    assert locked == [-3, 5]
 
 
 def test_a_preview_goes_on_when_a_load_removes_a_boundary(
@@ -3092,6 +3221,13 @@ def test_the_review_shows_the_outline_of_a_place_that_is_not_saved(
         geocode = {"geocode_type": "boundary_store", "result": {"id": name, **result}}
         return {"anchor": name, "location": {"location": name, "type": "city", "geocode": geocode}}
 
+    # An overlay of an API client can clear the shape at the top of the place.
+    overlay = {"version": 1, "locations": {"by_anchor": {"town": {"geometry": None}}}}
+    validate_processed_item_overlay_geometry(overlay)
+    place = {"id": "town", **row("Town", boundary_id=town)["location"]}
+    output = {"geocode_agent": {"places": {"areas": {"cities": [place]}}}}
+    [cleared], _stale = build_merged_locations_lane(output=output, overlay=overlay)
+    assert cleared["location"]["geometry"] is None
     rows = [
         row("Town", boundary_id=town),
         row("Town again", boundary_id=town),
@@ -3099,6 +3235,7 @@ def test_the_review_shows_the_outline_of_a_place_that_is_not_saved(
         row("Not visible", boundary_id=hidden),
         row("Gone", boundary_id=2_000_000_000),
         row("Deleted by the editor", boundary_id=town, geometry=None),
+        cleared,
         row("Drawn", boundary_id=town, geometry=_BOX),
         row("No link"),
         {"anchor": "No place"},
@@ -3134,6 +3271,7 @@ def test_the_review_shows_the_outline_of_a_place_that_is_not_saved(
         "Not visible": None,
         "Gone": None,
         "Deleted by the editor": None,
+        cleared["anchor"]: None,
         "Drawn": _BOX,
         "No link": None,
     }

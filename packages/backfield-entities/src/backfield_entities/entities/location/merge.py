@@ -135,9 +135,7 @@ def _merge_geography(
     return source_geometry if source_geometry != place_shape(session, target) else None
 
 
-def _alias_state(
-    session: Session, *, canonical_id: str
-) -> dict[str, tuple[str, str, bool]]:
+def _alias_state(session: Session, *, canonical_id: str) -> dict[str, tuple[str, str, bool]]:
     rows = session.exec(
         select(StylebookLocationAlias).where(
             StylebookLocationAlias.location_canonical_id == canonical_id
@@ -292,14 +290,14 @@ def merge_location_canonical_into(
         raise ValueError("source canonical not in this stylebook")
     if target is None or int(target.stylebook_id) != int(stylebook_id):
         raise ValueError("target canonical not in this stylebook")
+    lock_for_merge(session, source=source, target=target)
+    # After the wait, because an editor can have renamed one of them.
     if location_merge_pair_blocked(source_label=str(source.label), target_label=str(target.label)):
         raise ValueError(
             "These records name different kinds of districts "
             f"({source.label!r} vs {target.label!r}) and cannot be merged. "
             "If they really are the same district, correct the name on one record first."
         )
-
-    lock_for_merge(session, source=source, target=target)
 
     source_meta, target_meta_by_type = _preflight_meta_merge(
         session, source_id=source_id, target_id=target_id
