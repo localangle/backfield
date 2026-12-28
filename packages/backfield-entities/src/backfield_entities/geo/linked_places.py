@@ -731,17 +731,21 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
         if apply:
             session.commit()
     cache = SubstrateLocationCache.__tablename__
+    # A row that could not be converted does not change at all, so it keeps its link too.
+    unlink = "boundary_id IS NOT NULL AND NOT id = ANY(CAST(:incomplete AS integer[]))"
+    incomplete = {"incomplete": [int(row_id) for row_id in result.incomplete.get(cache, [])]}
     if apply:
         hold_boundary_shapes(session)
         unlinked = session.execute(
             text(
                 f"UPDATE {cache} SET response_payload_json = {_ANSWER_WITH_LINK}, "
-                "boundary_id = NULL WHERE boundary_id IS NOT NULL"
-            )
+                f"boundary_id = NULL WHERE {unlink}"
+            ),
+            incomplete,
         )
         result.cache_links = int(unlinked.rowcount or 0)
         session.commit()
     else:
-        count = session.execute(text(f"SELECT count(*) FROM {cache} WHERE boundary_id IS NOT NULL"))
+        count = session.execute(text(f"SELECT count(*) FROM {cache} WHERE {unlink}"), incomplete)
         result.cache_links = int(count.scalar_one())
     return result

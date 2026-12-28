@@ -1030,3 +1030,33 @@ def test_a_merge_that_gets_a_late_place_does_not_deadlock_the_backfill(
     thread.join(timeout=20)
     assert (outcome, result.relinked_substrate_count) == (["done"], 1)
     assert _kind(engine, StylebookLocationCanonical, target) == "viewport_box"  # of the source
+
+
+@requires_postgres
+def test_an_older_database_stops_the_backfill_before_the_first_write(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from backfield_entities.geo import geometry_kind_backfill as backfill_module
+
+    engine = make_test_engine(_DATABASE_URL)
+    with Session(engine) as session:
+        project_id, _stylebook_id = _project(session, uuid4().hex[:8])
+        place = _location(session, project_id, "Old Database", _TILTED, "nominatim")
+
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        # As before the migration. The cache is the second table, and each batch commits.
+        connection.execute(text("ALTER TABLE substrate_location_cache DROP COLUMN boundary_id"))
+        monkeypatch.setattr(backfill_module, "create_direct_engine", lambda: connection)
+        monkeypatch.setattr(
+            backfill_module,
+            "Session",
+            lambda bind: Session(bind, join_transaction_mode="create_savepoint"),
+        )
+        status = backfill_module.main()
+        kind = connection.execute(
+            text("SELECT geometry_kind FROM substrate_location WHERE id = :id"), {"id": place}
+        ).scalar_one()
+        transaction.rollback()
+    assert (status, kind) == (1, None)
+    assert "banner_010_cache_boundary" in capsys.readouterr().err

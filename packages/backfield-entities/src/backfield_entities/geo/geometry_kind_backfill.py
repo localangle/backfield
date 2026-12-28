@@ -1,6 +1,7 @@
 """Label stored geometries that have no kind yet.
 
-Run it after the ``banner_003_geometry_kind`` migration:
+Run it after the ``banner_010_cache_boundary`` migration. It stops before the first write when the
+database is older:
 
     BACKFIELD_DATABASE_URL_DIRECT=... python -m backfield_entities.geo.geometry_kind_backfill
 
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,7 +53,7 @@ from backfield_entities.geo.geometry_kind import (
     resolve_stored_kind,
     same_geometry_shape,
 )
-from sqlalchemy import Text, and_, cast, update
+from sqlalchemy import Text, and_, cast, inspect, update
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -368,12 +370,29 @@ def _backfill_canonicals(session: Session, *, scope: BackfillScope) -> TableBack
     return count
 
 
+class MigrationMissingError(RuntimeError):
+    """The database does not have the columns that the backfill reads."""
+
+
+def _require_boundary_links(session: Session) -> None:
+    """Each batch commits, so an error in a later table would leave a half-finished run."""
+    inspector = inspect(session.connection())
+    for model in (SubstrateLocation, StylebookLocationCanonical, SubstrateLocationCache):
+        name = model.__table__.name
+        if "boundary_id" not in {column["name"] for column in inspector.get_columns(name)}:
+            raise MigrationMissingError(
+                f"{name} has no boundary_id. Run the migrations up to banner_010_cache_boundary "
+                "first. Nothing was changed."
+            )
+
+
 def backfill_geometry_kind(
     session: Session,
     scope: BackfillScope | None = None,
 ) -> GeometryKindBackfillReport:
     """Label unlabeled geometries in the three geometry tables, optionally within a scope."""
     scope = scope or BackfillScope()
+    _require_boundary_links(session)
     report = GeometryKindBackfillReport()
     report.tables["substrate_location"] = _backfill_saved_table(
         session, SubstrateLocation, name="substrate_location", scope=scope
@@ -388,7 +407,11 @@ def backfill_geometry_kind(
 def main() -> int:
     engine = create_direct_engine()
     with Session(engine) as session:
-        report = backfill_geometry_kind(session)
+        try:
+            report = backfill_geometry_kind(session)
+        except MigrationMissingError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     for name, count in report.tables.items():
         print(
             f"{name}: labeled={count.labeled} by_kind={count.by_kind} "

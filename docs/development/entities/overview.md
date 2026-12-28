@@ -221,8 +221,9 @@ alone; see [boundary containment](../../architecture/boundary-containment.md#the
 Every stored geometry has a `geometry_kind` on its row: `boundary`, `viewport_box`, `llm_box`,
 `caller_box`, or `line`. A point has no kind (NULL). An LLM estimate is always `llm_box`. A
 rectangle drawn in the Stylebook editor is `caller_box`. The kind is set when the row is written.
-Rows that existed before the column was added have no kind until the backfill runs. To run it,
-set `BACKFIELD_DATABASE_URL_DIRECT` and run `uv run python -m backfield_entities.geo.geometry_kind_backfill`.
+Rows that existed before the column was added have no kind until the backfill runs. It needs a
+database that has the migration `banner_010_cache_boundary`, and stops without a change on an older
+one. To run it, set `BACKFIELD_DATABASE_URL_DIRECT` and run `uv run python -m backfield_entities.geo.geometry_kind_backfill`.
 It is re-runnable: a second run changes no row. It never overwrites a label that is already set,
 and each write is guarded, so a concurrent write wins. Stop stylebook edits only if you need an exact
 count; the guard already protects those rows.

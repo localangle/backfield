@@ -3420,7 +3420,12 @@ def test_the_way_back_does_not_change_a_row_that_it_cannot_convert(world: _World
     outline = place_shape(session, place)
     assert outline is not None
     thin = {"type": "Polygon", "coordinates": [[[-76.2, 39.0], [-76.1, 39.0], [-76.2, 39.0]]]}
-    for row in (place, record):
+    cached = session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    assert cached.boundary_id is not None
+    rows = (place, record, cached)
+    for row in rows:
         row.geometry_json, row.geometry = thin, geometry_bind_value(session, outline)
     session.flush()
 
@@ -3429,14 +3434,18 @@ def test_the_way_back_does_not_change_a_row_that_it_cannot_convert(world: _World
         return [
             (row.geometry_json, _postgis(session, row), row.boundary_id)
             + (row.geometry_type, row.geometry_kind, row.h3_cell, row.h3_resolution)
-            for row in (place, record)
-        ]
+            for row in rows
+        ] + [cached.response_payload_json]
 
     before = state()
     assert before[0][:2] == (thin, outline)
     preview = restore_outline_copies(session, apply=False)
     assert restore_outline_copies(session, apply=True) == preview
-    assert set(preview.incomplete) == {"substrate_location", "stylebook_location_canonical"}
+    assert {table: len(ids) for table, ids in preview.incomplete.items()} == {
+        "substrate_location": 1,
+        "stylebook_location_canonical": 1,
+        "substrate_location_cache": 1,
+    }
     assert (preview.completed, state()) == (0, before)
 
 
