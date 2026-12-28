@@ -303,6 +303,9 @@ class CopyCleanup:
     bytes_removed: int = 0
     #: Saved places and records whose shape is not the stored outline. They are never changed.
     different: list[str] = field(default_factory=list)
+    #: The type and the kind of the rows in ``different`` that ``refresh_all_types`` replaces, by
+    #: id. The linked row must have those of the outline, and no column keeps the old ones.
+    replaced: dict[str, dict[str, str | None]] = field(default_factory=dict)
 
 
 # A cache row had no link before its table got the column. The geocoder's answer, which the row
@@ -442,10 +445,6 @@ def _next_copies(
     """
     same_geometry = "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) IN (o.stored, o.copied))"
     geometry_json = "NULLIF(p.geometry_json::text, 'null')" if shapes else "NULL::text"
-    shape_json = f"""
-        CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
-            THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END
-    """
     only_linked = "AND p.boundary_id IS NOT NULL" if linked_only else ""
     of_boundaries = "AND p.boundary_id = ANY(:boundary_ids)" if boundary_ids is not None else ""
     params: dict[str, Any] = {"limit": limit}
@@ -469,7 +468,6 @@ def _next_copies(
             {outlines if compare else ""}
             SELECT p.id, p.boundary_id,
                    {geometry_json} AS geometry_json,
-                   {shape_json if shapes else "NULL::text"} AS shape_json,
                    p.geometry IS NULL AS no_postgis,
                    p.geometry_type, p.geometry_kind, p.h3_cell, p.h3_resolution,
                    {same_geometry if compare else "NULL::boolean"} AS same_geometry,
@@ -533,6 +531,11 @@ def remove_outline_copies(
                         continue
                     if any(_differs(row, outline)):
                         count.different.append(str(row.id))
+                        if (row.geometry_type, row.geometry_kind) != _OUTLINE_TYPE:
+                            count.replaced[str(row.id)] = {
+                                "type": row.geometry_type,
+                                "kind": row.geometry_kind,
+                            }
                         continue
                 count.removed += 1
                 count.bytes_removed += int(row.bytes)
@@ -588,6 +591,8 @@ def refresh_all_map_cells(session: Session, *, apply: bool) -> int:
     return changed
 
 
+#: The type and the kind of each linked row.
+_OUTLINE_TYPE = ("MultiPolygon", GEOMETRY_KIND_BOUNDARY)
 _SET_TYPE = f"geometry_type = 'MultiPolygon', geometry_kind = '{GEOMETRY_KIND_BOUNDARY}'"
 _WRONG_TYPE = (
     "(p.geometry_type, p.geometry_kind) IS DISTINCT FROM "

@@ -3552,6 +3552,33 @@ def test_the_way_back_does_not_change_a_row_that_it_cannot_convert(world: _World
     assert (preview.completed, state()) == (0, before)
 
 
+def test_the_cleanup_reports_the_kind_that_it_replaces(world: _World) -> None:
+    """No column keeps the kind of a shape next to a link, so the report must have it."""
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    for row in (place, record):
+        row.geometry_json, row.geometry = _BOX, geometry_bind_value(session, _BOX)
+    place.geometry_type, place.geometry_kind = "Polygon", "llm_box"
+    session.flush()
+    ids = {
+        "substrate_location": str(place.id),
+        "stylebook_location_canonical": str(record.id),
+    }
+    old = {"type": "Polygon", "kind": "llm_box"}
+    for apply in (False, True):
+        report = remove_outline_copies(session, apply=apply)
+        assert all(row_id in report[table].different for table, row_id in ids.items())
+        assert report["substrate_location"].replaced.get(ids["substrate_location"]) == old
+        # The record already has the type and the kind of the outline.
+        assert ids["stylebook_location_canonical"] not in (
+            report["stylebook_location_canonical"].replaced
+        )
+    refresh_all_types(session, apply=True)
+    session.expire_all()
+    assert (place.geometry_type, place.geometry_kind) == ("MultiPolygon", "boundary")
+    assert place.geometry_json == _BOX
+
+
 @pytest.mark.parametrize("columns", ["none", "copy", *_OTHER_COLUMNS])
 def test_the_cleanup_after_the_way_back_gives_the_same_state(world: _World, columns: str) -> None:
     session, rows = world.session, _legacy(world)
@@ -3721,7 +3748,7 @@ def test_the_cleanup_does_not_read_the_outlines_of_the_cache(
 
     def spy(session: Session, table: str, **options: Any) -> Any:
         found = next_copies(session, table, **options)
-        read.extend((table, bool(row.geometry_json or row.shape_json)) for row in found)
+        read.extend((table, bool(row.geometry_json)) for row in found)
         return found
 
     outlines: list[set[int]] = []
@@ -3966,7 +3993,12 @@ def test_a_place_with_no_boundary_is_not_touched(world: _World) -> None:
 
 
 def test_the_report_names_the_rows_that_stay() -> None:
-    table = {"copies": 2, "bytes": 1_500_000, "different_ids": ["7", "9"]}
+    table = {
+        "copies": 2,
+        "bytes": 1_500_000,
+        "different_ids": ["7", "9"],
+        "replaced_types": {"9": {"type": "Polygon", "kind": None}},
+    }
     report = format_copies_report(
         {
             "applied": False,
@@ -3977,6 +4009,7 @@ def test_the_report_names_the_rows_that_stay() -> None:
         }
     )
     assert "substrate_location: 2 to remove (1.5 MB)" in report
+    assert "only it has the old ones: 9 (Polygon, no kind)" in report
     assert (
         "7, 9" in report
         and "--apply" in report

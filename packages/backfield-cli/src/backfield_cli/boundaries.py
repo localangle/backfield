@@ -260,6 +260,7 @@ def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
                 "copies": count.removed,
                 "bytes": count.bytes_removed,
                 "different_ids": count.different,
+                "replaced_types": count.replaced,
             }
             for table, count in tables.items()
         },
@@ -276,6 +277,15 @@ def format_copies_report(result: dict[str, Any]) -> str:
             lines.append(
                 f"    not changed, the shape is not the stored outline: "
                 f"{', '.join(count['different_ids'])}"
+            )
+        if count["replaced_types"]:
+            old = (
+                f"{row_id} ({values['type'] or 'no type'}, {values['kind'] or 'no kind'})"
+                for row_id, values in count["replaced_types"].items()
+            )
+            lines.append(
+                "    their type and kind become those of the outline. Keep this list, because only "
+                f"it has the old ones: {', '.join(old)}"
             )
     lines.append(
         f"  location cache rows whose boundary is gone: {result['cache_rows_without_boundary']} "

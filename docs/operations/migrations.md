@@ -32,22 +32,34 @@ backfield boundaries remove-copies
 backfield boundaries remove-copies --apply
 ```
 
-1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 5
+1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 6
    is done.
 2. Run the migration.
 3. Run the command of the new version without `--apply` and read the counts.
 4. Run it with `--apply`.
 5. Start the new version of every service.
+6. Ask each editor to reload the open Backfield and Stylebook pages before they edit.
+
+A page from before the start still runs the old code, and sends the outline that it has in memory.
+
+- When an editor saves an unchanged map, nothing happens while the outline is the same. After a load
+  changed the outline, the old one goes on the row as a shape of its own and ends the link.
+- When an editor uses "Adopt", a record that had another shape gets a copy of the outline and no
+  link.
+
+Later loads then do not update the row. To correct a Stylebook record, open one of its saved
+places that is still linked, and use "Adopt for canonical". To correct a saved place, use "Apply to
+linked saved places" on a linked record, or process a story that names the place again.
 
 Stop all services first, because the old and the new version must not run together. The new APIs and
 the new worker write the link and no copy, and an older service reads only the copy. It would miss
 such a place in its searches and maps.
 
 Run the command before the new services start, because it also corrects the map cells that are older
-than the outline, and the type and the kind of a linked row that has those of another shape. A layer that was loaded again before this version left such cells. The new
-searches use the current outline at once, and the map would still count such a place in its old
-cell. A load between the migration and the command makes more copies differ from the outline, and
-the command then leaves those copies.
+than the outline, and the type and the kind of a linked row that has those of another shape. A layer
+that was loaded again before this version left such cells. The new searches use the current outline
+at once, and the map would still count such a place in its old cell. A load between the migration and
+the command makes more copies differ from the outline, and the command then leaves those copies.
 
 The command is separate from the migration, because the migration has no way to know that the old
 services are gone. It covers saved places, Stylebook records, and location cache rows, commits after
@@ -59,6 +71,13 @@ lists the ids of the rows with another shape, and they stay as they are. Such a 
 before a layer was loaded again, or one that a person wrote with SQL. No search or map reads it. The
 next story that links the place empties it. When a load removes the boundary, the row loses its link
 and keeps this shape, and the searches then read it. The report of the load lists these rows.
+
+A linked row has the type and the kind of the outline (`MultiPolygon`, `boundary`). When a row with
+another shape had others, the command replaces them, and its report gives the old ones. Keep this
+report. The shape itself gives the type again later, but not the kind: a polygon then stays
+`boundary`. For a Stylebook record the kind matters, because the geocode agent does not replace the
+shape of a record that is a `boundary` or a `caller_box`. If the old kind was another one, such as
+`llm_box`, set `geometry_kind` again with SQL after the row lost its link or after `restore-copies`.
 
 A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
 and the project can see it. Its shape goes, also when it is older than the stored outline, because
@@ -86,7 +105,7 @@ To run older code again, look at how far the rollout came:
 3. Run `backfield boundaries restore-copies --apply`.
 4. Downgrade the schema only if you want to. The older version works with the new schema. A
    downgrade before step 3 loses the links of the cache rows.
-5. Start the older version of every service.
+5. Start the older version of every service, and ask each editor to reload the open pages.
 
 A load during these steps can set the map cell of a changed outline on a row that the command has
 already done. The older version would then find the place by its old shape and count it in the new
