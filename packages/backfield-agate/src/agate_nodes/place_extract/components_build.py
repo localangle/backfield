@@ -379,7 +379,7 @@ def _parse_location_parts(
         and location_type == "county"
         and country is not None
         and country.abbr == "US"
-        and city.casefold() == "baltimore city"
+        and _county_name(city).casefold() == "baltimore city"
     ):
         # Before the article is asked: this county-level city is in Maryland in every story.
         subdivision = _lookup_subdivision("MD", "US")
@@ -529,6 +529,7 @@ def _span_endpoints(primary: str, city: str, state_abbr: str) -> dict[str, Any]:
 
 def _county_name(name: str) -> str:
     """Add "County" to a bare county name, but not to an independent city."""
+    name = re.sub(r"^City of (.+)$", r"\1 City", name, flags=re.IGNORECASE)
     folded = name.casefold()
     if "county" in folded:
         return name

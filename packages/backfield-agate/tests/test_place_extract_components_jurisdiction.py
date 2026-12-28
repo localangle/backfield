@@ -148,6 +148,8 @@ def test_a_stated_country_is_still_read(location: str, country: str) -> None:
         ("Baltimore City, Md.", "Baltimore City", "MD"),
         ("Baltimore City", "Baltimore City", "MD"),
         ("Baltimore City 21202", "Baltimore City", "MD"),
+        ("City of Baltimore, MD", "Baltimore City", "MD"),
+        ("City of Baltimore", "Baltimore City", "MD"),
         ("Baltimore County, MD", "Baltimore County", "MD"),
         ("Baltimore, MD", "Baltimore County", "MD"),
         ("Fairfax City, VA", "Fairfax City", "VA"),
