@@ -152,7 +152,8 @@ def _run_restore_copies(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         print(format_restore_report(result))
-    return 0
+    # A script must not start the older version when some places would be missing.
+    return 1 if result["applied"] and result["incomplete_ids"] else 0
 
 
 def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
@@ -175,6 +176,7 @@ def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
         "completed": result.completed,
         "incomplete_ids": result.incomplete,
         "map_cells": result.cells,
+        "types": result.types,
         "cache_links": result.cache_links,
     }
 
@@ -199,13 +201,21 @@ def format_restore_report(result: dict[str, Any]) -> str:
     lines += [
         f"  map cells that do not match the shape: {result['map_cells']} "
         f"{'corrected' if done else 'to correct'}",
+        f"  types and kinds that do not match the shape: {result['types']} "
+        f"{'corrected' if done else 'to correct'}",
         f"  links of location cache rows: {result['cache_links']} "
         f"{'removed' if done else 'to remove'}",
         "",
-        "Start the older version now."
-        if done
-        else "Nothing was changed. Run the command again with --apply.",
     ]
+    if not done:
+        lines.append("Nothing was changed. Run the command again with --apply.")
+    elif result["incomplete_ids"]:
+        lines.append(
+            "The copies are not complete. Correct the rows above and run the command again. Or "
+            "accept that the older version does not find or show these places, and start it."
+        )
+    else:
+        lines.append("Start the older version now.")
     return "\n".join(lines)
 
 

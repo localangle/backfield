@@ -205,6 +205,22 @@ def _other_column(
     return shape, column, written if known else None
 
 
+_SET_DESCRIPTION = (
+    "geometry_type = :type, geometry_kind = :kind, h3_cell = :cell, h3_resolution = :resolution"
+)
+
+
+def _description(row: Any, shape: Any) -> dict[str, Any]:
+    """What the other columns of the row must say about ``shape``. A kind stays when it fits."""
+    cell, resolution = apply_h3_fields(geometry_json=shape)
+    return {
+        "type": normalize_geojson_type(shape.get("type") if isinstance(shape, dict) else None),
+        "kind": row.geometry_kind and resolve_stored_kind(None, shape, row.geometry_kind),
+        "cell": cell,
+        "resolution": resolution,
+    }
+
+
 def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[str, list[str]]:
     """Unlink the rows whose own shape is not the outline. Returns their ids by table.
 
@@ -234,18 +250,12 @@ def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[st
                         session, table, row, from_json=in_json
                     )
                     column += ","
-                cell, resolution = apply_h3_fields(geometry_json=shape)
-                kind = row.geometry_kind and resolve_stored_kind(None, shape, row.geometry_kind)
-                shape_type = shape.get("type") if isinstance(shape, dict) else None
                 session.execute(
                     text(
-                        f"UPDATE {table} SET {column} boundary_id = NULL, geometry_type = :type, "
-                        "geometry_kind = :kind, h3_cell = :cell, h3_resolution = :resolution "
+                        f"UPDATE {table} SET {column} boundary_id = NULL, {_SET_DESCRIPTION} "
                         "WHERE id = :id"
                     ),
-                    values
-                    | {"type": normalize_geojson_type(shape_type), "kind": kind}
-                    | {"cell": cell, "resolution": resolution},
+                    values | _description(row, shape),
                 )
             after_id = rows[-1].id
     return kept
@@ -402,7 +412,8 @@ def _next_copies(
             SELECT p.id, b.id AS boundary_id,
                    {geometry_json} AS geometry_json,
                    {shape_json if shapes else "NULL::text"} AS shape_json,
-                   p.geometry IS NULL AS no_postgis, p.geometry_kind, p.h3_cell, p.h3_resolution,
+                   p.geometry IS NULL AS no_postgis,
+                   p.geometry_type, p.geometry_kind, p.h3_cell, p.h3_resolution,
                    {same_geometry} AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
                        + COALESCE(pg_column_size(p.geometry_json), 0) AS bytes
@@ -536,6 +547,8 @@ class CopyRestore:
     incomplete: dict[str, list[str]] = field(default_factory=dict)
     #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
+    #: Rows whose type or kind is not the one of the shape that they have.
+    types: int = 0
     #: Cache rows that lose their link.
     cache_links: int = 0
 
@@ -546,7 +559,8 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
     A row with no shape gets a copy of the outline and its map cell. A row that
     ``remove_outline_copies`` left alone keeps its own shape. Its map cell is the one of the outline
     by now, and the older version would find the place by the shape and count it somewhere else, so
-    the cell is computed from the shape.
+    the cell is computed from the shape. The type and the kind follow the shape too, as when a load
+    removes the boundary.
 
     The older version searches by one shape column and shows the other. When a row has only one, the
     other is filled from it.
@@ -587,17 +601,15 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                                 {"shape": value, "id": row.id},
                             )
                 shape = json.loads(row.geometry_json or row.shape_json)
-                cell, resolution = apply_h3_fields(geometry_json=shape)
-                if (cell, resolution) == (row.h3_cell, row.h3_resolution):
-                    continue
-                result.cells += 1
-                if apply:
+                right = _description(row, shape)
+                old_cell = (row.h3_cell, row.h3_resolution) != (right["cell"], right["resolution"])
+                old_type = (row.geometry_type, row.geometry_kind) != (right["type"], right["kind"])
+                result.cells += old_cell
+                result.types += old_type
+                if apply and (old_cell or old_type):
                     session.execute(
-                        text(
-                            f"UPDATE {table} SET h3_cell = :cell, h3_resolution = :resolution "
-                            "WHERE id = :id"
-                        ),
-                        {"cell": cell, "resolution": resolution, "id": row.id},
+                        text(f"UPDATE {table} SET {_SET_DESCRIPTION} WHERE id = :id"),
+                        right | {"id": row.id},
                     )
             if apply:
                 session.commit()
