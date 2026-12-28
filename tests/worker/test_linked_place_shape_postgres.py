@@ -18,6 +18,7 @@ head. Each test runs inside one outer transaction that is rolled back.
 from __future__ import annotations
 
 import json
+import math
 from argparse import Namespace
 from collections.abc import Callable, Iterator, Sequence
 from copy import deepcopy
@@ -119,6 +120,7 @@ from backfield_entities.geo.boundary_load import (
     load_boundary_layer,
 )
 from backfield_entities.geo.boundary_lock import lock_boundary_loads
+from backfield_entities.geo.boundary_lookup import visible_boundary_geometry
 from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
@@ -786,6 +788,54 @@ def test_a_removed_boundary_leaves_its_places_with_no_shape(
     layer.load(("Town", _square(-76.5, 39.0)))
     boundary_id = layer.link(place)
     assert world.has_the_outline_of(place, boundary_id)
+
+
+@pytest.mark.parametrize("step", ["cleanup", "load"])
+@pytest.mark.parametrize("redrawn", [False, True])
+def test_a_copy_that_lost_its_last_digits_is_still_a_copy(
+    world: _World, redrawn: bool, step: str
+) -> None:
+    """The old worker wrote the copy from GeoJSON, which has 15 digits after the point."""
+    session, layer = world.session, _Layer(world)
+    west, south = 1.1234567890123457, 1 / 700
+    place, record = _town(world, layer)
+    layer.load(("Town", _square(west, south)))
+    outline = visible_boundary_geometry(
+        session, project_id=world.project_id, boundary_id=layer.boundary_id()
+    )
+    assert outline is not None
+    for row in (place, record):  # as the old worker did
+        row.geometry_json, row.geometry = outline, geometry_bind_value(session, outline)
+    session.flush()
+    if redrawn:
+        # One point moves by the smallest possible step.
+        corner = outline["coordinates"][0][0][2]
+        corner[0] = math.nextafter(corner[0], 10)
+        for row in (place, record):
+            row.geometry = geometry_bind_value(session, outline)
+        session.flush()
+    raw = session.execute(
+        text(
+            "SELECT ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry) FROM substrate_location p "
+            "JOIN backfield_boundary b ON b.id = p.boundary_id WHERE p.id = :id"
+        ),
+        {"id": place.id},
+    ).scalar_one()
+    assert raw is False
+    ids = {
+        "substrate_location": [str(place.id)],
+        "stylebook_location_canonical": [str(record.id)],
+    }
+    if step == "load":
+        assert layer.load().places_with_other_shape == (ids if redrawn else {})
+    else:
+        report = _run(world)
+        for table, [row_id] in ids.items():
+            assert (row_id in report[table][1]) is redrawn
+    session.expire_all()
+    for row in (place, record):
+        assert (row.geometry is not None) is redrawn
+        assert (row.geometry_json is not None) is redrawn
 
 
 _OTHER, _THIRD = _square(-76.2, 39.0), _square(-76.0, 39.0)

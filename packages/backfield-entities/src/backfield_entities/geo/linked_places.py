@@ -394,8 +394,13 @@ def _next_copies(
     is_cache = table == SubstrateLocationCache.__tablename__
     after = "AND p.id > :after_id" if after_id is not None else ""
     locking = "FOR NO KEY UPDATE OF p" if lock else ""
+    # The old worker made the copy from the GeoJSON of the outline. A coordinate between -10 and 10
+    # can have more digits than the GeoJSON keeps, and the copy then differs in its last bits. So
+    # the outline is also compared after the same step. That is exact too, and has no tolerance.
+    copied = f"ST_SetSRID(ST_GeomFromGeoJSON(ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})), 4326)"
     same_geometry = (
-        "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry))"
+        "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry) "
+        f"OR ST_AsEWKB(p.geometry) = ST_AsEWKB({copied}))"
         if compare
         else "NULL::boolean"
     )
