@@ -95,6 +95,26 @@ _COUNTRY_ALIASES = {
     "macau": "MO",
     "cape verde": "CV",
 }
+# Without its period, each of these is also the code of a subdivision in another country: ``FLA``
+# in Iceland, ``ARK`` and ``ORE`` in Russia, ``MAN`` in Great Britain. ``Man`` with no period
+# keeps the British meaning (Manchester).
+_SHORT_SUBDIVISION_NAMES = {
+    "fla": ("US", "FL"),
+    "fla.": ("US", "FL"),
+    "ark": ("US", "AR"),
+    "ark.": ("US", "AR"),
+    "ore": ("US", "OR"),
+    "ore.": ("US", "OR"),
+    "man.": ("CA", "MB"),
+}
+# "Washington D.C." often has no comma, so the last part would be the whole name.
+_WASHINGTON_DC_RE = re.compile(
+    r"\b(Washington),?\s+D\.?\s?C\.?(?=\s*(?:,|$|\d{5}))",
+    flags=re.IGNORECASE,
+)
+# "James City" and "Charles City" are counties in Virginia. Every other county-level unit whose
+# name ends in "City" is an independent city, such as Baltimore City.
+_COUNTIES_NAMED_CITY = frozenset({"james city", "charles city"})
 
 
 @dataclass(frozen=True)
@@ -223,13 +243,17 @@ def _subdivisions() -> tuple[_Subdivision, ...]:
 
 
 def _normalized_jurisdiction_token(value: str) -> str:
-    return re.sub(r"[.\s-]+", " ", value.strip()).casefold()
+    """Comparable form of a state name: ``D.C.`` as ``dc``, ``N.Y.`` as ``ny``."""
+    return re.sub(r"[\s-]+", " ", value.replace(".", "")).strip().casefold()
 
 
 def _lookup_subdivision(value: str, country_abbr: str | None) -> _Subdivision | None:
     normalized = _normalized_jurisdiction_token(value)
     if not normalized:
         return None
+    short_country, short_abbr = _SHORT_SUBDIVISION_NAMES.get(value.strip().casefold(), ("", ""))
+    if short_abbr and country_abbr in (None, "", short_country):
+        country_abbr, normalized = short_country, short_abbr.casefold()
     matches = [
         subdivision
         for subdivision in _subdivisions()
@@ -292,9 +316,7 @@ def _parse_location_parts(
     context: ArticleContext,
 ) -> _ParsedLocation:
     parts = split_location_parts(location)
-    jurisdiction_must_be_explicit = location_type == "natural" or location_type.startswith(
-        "region"
-    )
+    jurisdiction_must_be_explicit = location_type == "natural" or location_type.startswith("region")
     explicit_country: _Country | None = None
     subdivision: _Subdivision | None = None
     postal_code = ""
@@ -310,8 +332,7 @@ def _parse_location_parts(
         country_candidate = _lookup_country(parts[-1])
         subdivision_candidate = _lookup_subdivision(parts[-1], None)
         prefer_subdivision = subdivision_candidate is not None and (
-            location_type == "state"
-            or (location_type != "country" and len(parts[-1].strip()) <= 3)
+            location_type == "state" or (location_type != "country" and len(parts[-1].strip()) <= 3)
         )
         if country_candidate is not None and not prefer_subdivision:
             explicit_country = country_candidate
@@ -351,6 +372,15 @@ def _parse_location_parts(
     if country is None and not jurisdiction_must_be_explicit:
         raise RuntimeError("ISO country data does not include the United States")
 
+    if (
+        subdivision is None
+        and location_type == "county"
+        and country is not None
+        and country.abbr == "US"
+        and city.casefold() == "baltimore city"
+    ):
+        # Before the article is asked: this county-level city is in Maryland in every story.
+        subdivision = _lookup_subdivision("MD", "US")
     if subdivision is None and not explicit_country and not jurisdiction_must_be_explicit:
         inferred_abbr = _state_leading_district_name(location, location_type)
         if not inferred_abbr:
@@ -495,6 +525,16 @@ def _span_endpoints(primary: str, city: str, state_abbr: str) -> dict[str, Any]:
     return {"start": endpoint(start), "end": endpoint(end)}
 
 
+def _county_name(name: str) -> str:
+    """Add "County" to a bare county name, but not to an independent city."""
+    folded = name.casefold()
+    if "county" in folded:
+        return name
+    if folded.endswith(" city") and folded not in _COUNTIES_NAMED_CITY:
+        return name
+    return f"{name} County"
+
+
 def _neighborhood_from_parts(
     *,
     parts: list[str],
@@ -514,6 +554,7 @@ def build_components(
 ) -> dict[str, Any]:
     """Build production-shaped components deterministically from a location string."""
     location = normalize_journalistic_block_address(location)
+    location = _WASHINGTON_DC_RE.sub(r"\1, DC", location)
     components = _empty_components()
     parsed = _parse_location_parts(location, location_type, context)
     parts = parsed.parts
@@ -547,7 +588,7 @@ def build_components(
     if parsed.county:
         components["county"] = parsed.county
     elif location_type == "county":
-        components["county"] = primary if "county" in primary.lower() else f"{primary} County"
+        components["county"] = _county_name(primary)
 
     street_segment = primary
     tagged, label = _usaddress_tag(street_segment)
@@ -602,6 +643,6 @@ def build_components(
         if not components["city"] and context.anchor_city:
             components["city"] = context.anchor_city
     elif location_type == "county" and not components["county"]:
-        components["county"] = primary if "county" in primary.lower() else f"{primary} County"
+        components["county"] = _county_name(primary)
 
     return components
