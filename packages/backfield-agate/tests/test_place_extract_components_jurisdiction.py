@@ -73,6 +73,8 @@ def test_west_virginia_district_is_not_read_as_virginia() -> None:
         ("Washington D.C., USA", "Washington", "DC", "US"),
         ("Annapolis, Md.", "Annapolis", "MD", "US"),
         ("Buffalo, N.Y.", "Buffalo", "NY", "US"),
+        ("Buffalo, N. Y.", "Buffalo", "NY", "US"),
+        ("Buffalo, N. Y", "Buffalo", "NY", "US"),
         ("Fairfax, Va.", "Fairfax", "VA", "US"),
         ("Newark, N.J.", "Newark", "NJ", "US"),
         ("Charlotte, N.C.", "Charlotte", "NC", "US"),
