@@ -2240,6 +2240,114 @@ def test_two_opposite_merges_take_turns(
     assert [str(error) for error in errors] == ["target canonical not in this stylebook"]
 
 
+@pytest.mark.parametrize("edit", ["apply", "cleanup edit", "adopt"])
+def test_an_edit_waits_for_a_merge_of_the_same_record(
+    shared: _Shared, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """The merge wants a place that was linked after it locked the others, out of the id order."""
+    late_id, record_id = shared.linked_record()
+    with Session(shared.engine) as session:
+        late = session.get(SubstrateLocation, late_id)
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert late is not None and record is not None
+        stylebook_id = int(record.stylebook_id)
+        late.stylebook_location_canonical_id = None
+        early = SubstrateLocation(
+            project_id=shared.project_id,
+            name="Early",
+            normalized_name="early",
+            location_type="city",
+            status="resolved",
+            stylebook_location_canonical_id=record_id,
+            canonical_link_status="linked",
+        )
+        session.add(early)
+        target = create_standalone_canonical(session, stylebook_id=stylebook_id, label="Other")
+        run = open_run(
+            session,
+            stylebook_id=stylebook_id,
+            label=None,
+            client_run_ref=None,
+            credential_id=None,
+            credential_label=None,
+        )
+        session.flush()
+        early_id, target_id, run_id = int(early.id), str(target.id), str(run.id)  # type: ignore[arg-type]
+        session.commit()
+    assert late_id < early_id
+    results: list[Any] = []
+
+    def work(session: Session) -> None:
+        record = session.get(StylebookLocationCanonical, record_id)
+        late = session.get(SubstrateLocation, late_id)
+        assert record is not None and late is not None
+        if edit == "cleanup edit":
+            item = EditApplyItem(
+                item_id="a",
+                canonical_id=record_id,
+                changes={},
+                apply_geometry_to_saved_places=True,
+            )
+            [result] = apply_edit_items(
+                session,
+                cleanup_entity_models("locations"),
+                stylebook_id=stylebook_id,
+                organization_id=shared.organization_id,
+                body=EditRequestBody(run_id=run_id, dry_run=False, items=[item]),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+            ).items
+            results.append(result.reason)
+            return
+        with pytest.raises(LookupError):  # the merge deleted the record
+            if edit == "adopt":
+                adopt_saved_place_geometry(session, canon=record, place=late)
+            else:
+                apply_canonical_geometry_to_substrates(
+                    session,
+                    canon=record,
+                    substrate_ids=[early_id, late_id],
+                    visible_project_ids=[shared.project_id],
+                )
+        session.rollback()
+        results.append("not_found")
+
+    started: list[tuple[Thread, int, list[BaseException]]] = []
+    real = merge_module.lock_for_merge
+
+    def lock_and_link_late(session: Session, **records: Any) -> None:
+        real(session, **records)
+        with Session(shared.engine) as other:
+            other.execute(
+                text(
+                    "UPDATE substrate_location SET stylebook_location_canonical_id = :record, "
+                    "canonical_link_status = 'linked' WHERE id = :id"
+                ),
+                {"record": record_id, "id": late_id},
+            )
+            other.commit()
+        started.append(shared.start(work))
+        thread, pid, _ = started[0]
+        assert shared.wait_until_blocked(thread, pid)
+
+    monkeypatch.setattr(merge_module, "lock_for_merge", lock_and_link_late)
+    with Session(shared.engine) as session:
+        merge_location_canonical_into(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=shared.organization_id,
+            source_canonical_id=record_id,
+            target_canonical_id=target_id,
+        )
+        session.commit()
+    thread, _, errors = started[0]
+    thread.join(30)
+    assert (errors, results) == ([], ["not_found"])
+    with Session(shared.engine) as session:
+        for place_id in (late_id, early_id):
+            place = session.get(SubstrateLocation, place_id)
+            assert place is not None and place.stylebook_location_canonical_id == target_id
+
+
 def test_a_preview_goes_on_when_a_load_removes_a_boundary(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

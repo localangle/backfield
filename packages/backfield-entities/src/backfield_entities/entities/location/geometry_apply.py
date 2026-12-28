@@ -17,9 +17,12 @@ from sqlalchemy import delete, inspect
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
-from backfield_entities.entities.location.linked_locks import lock_places_of_record
+from backfield_entities.entities.location.linked_locks import (
+    lock_places_of_record,
+    take_merge_turn,
+)
 from backfield_entities.entities.location.types import is_address_like_location_type
-from backfield_entities.geo.boundary_lock import lock_shapes
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.h3_index import apply_h3_fields
@@ -213,6 +216,8 @@ def adopt_saved_place_geometry(
 
     Raises ``LookupError`` when one of the rows is gone or the place is not linked to the record.
     """
+    hold_boundary_shapes(session)
+    take_merge_turn(session, [str(canon.id)])
     lock_shapes(session, places=[place])
     if str(place.stylebook_location_canonical_id or "") != str(canon.id):
         # Before the lock on the record: see ``lock_places_of_record``.

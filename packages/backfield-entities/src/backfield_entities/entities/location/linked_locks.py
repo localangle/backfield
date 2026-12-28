@@ -49,8 +49,12 @@ def lock_places_of_record(
     The link can also change while the query waits. PostgreSQL then returns no row, but it keeps
     the lock. So each place has a savepoint of its own, which gives that lock back before the next
     wait. One query for all places would keep it.
+
+    A merge of the record locks a place that was linked late out of the id order, so this waits
+    for its turn first.
     """
     hold_boundary_shapes(session)
+    take_merge_turn(session, [str(canonical_id)])
     session.flush()  # reading the rows again would drop a change that is not saved yet
     locked: set[int] = set()
     for place_id in sorted(set(place_ids)):
