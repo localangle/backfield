@@ -136,7 +136,7 @@ from backfield_entities.geo.linked_places import (
     remove_outline_copies,
     restore_outline_copies,
 )
-from backfield_entities.geo.place_shape import boundary_outlines, place_shape
+from backfield_entities.geo.place_shape import boundary_outlines, place_shape, place_shapes
 from backfield_entities.geo.radius_match import SEARCH_CIRCLE_SQL, near_place_ctes
 from backfield_entities.ingest.geocode_cache.resolve import _canonical_winner_passes_content_sanity
 from backfield_entities.matching.spatial import (
@@ -2315,6 +2315,52 @@ def test_the_scores_of_a_linked_address_do_not_use_its_outline(world: _World) ->
     assert ranked() != without
 
 
+@pytest.mark.parametrize("has_point", [True, False])
+def test_the_scores_read_only_the_outlines_that_can_change_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch, has_point: bool
+) -> None:
+    from backfield_entities.entities.location import policy
+
+    layer = _Layer(world)
+    place, town = _town(world, layer)
+    area = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id,
+        label="Area",
+        slug=uuid4().hex,
+        location_type="neighborhood",
+    )
+    area.boundary_id = layer.boundary_id()
+    world.session.add(area)
+    address = _place(world, "1 Main St", _point(-76.2, 39.3), "address")
+    if not has_point:
+        address.geometry = address.geometry_json = None
+    world.session.flush()
+    recall = [(str(town.id), None), (str(area.id), None)]
+
+    def ranked() -> Any:
+        return rank_scored_canonical_recall_matches(world.session, location=address, recall=recall)
+
+    read: list[str] = []
+
+    def spy(session: Session, rows: Any) -> Any:
+        read.extend(str(row.id) for row in rows)
+        return place_shapes(session, rows)
+
+    monkeypatch.setattr(policy, "place_shapes", spy)
+    scores = ranked()
+    assert read == ([str(area.id)] if has_point else [])
+    # The gate itself still gets the outline.
+    seen: list[Any] = []
+    gate = policy._address_neighborhood_geometry_demotes_recall
+    monkeypatch.setattr(
+        policy,
+        "_address_neighborhood_geometry_demotes_recall",
+        lambda *args: seen.append(args[2].geometry_json) or gate(*args),
+    )
+    assert ranked() == scores and len(scores) == 2
+    assert (place_shape(world.session, area) in seen) is has_point
+
+
 def test_a_venue_far_from_its_linked_city_waits_for_review(world: _World) -> None:
     world.state_map()
     state = {"name": "Testland", "abbr": "MD"}
@@ -2758,7 +2804,9 @@ def test_another_shape_stays_unless_a_writer_replaces_the_geography(
         body = {"geometry_json": outline, "geometry_kind": "caller_box"}
         assert client.patch(url, json=body).status_code == 200
     elif step == "edit record":
-        assert _set_geometry(session, record, outline) is False
+        assert (
+            _set_geometry(session, record, {**outline, "bbox": [-76.5, 39, -76.4, 39.1]}) is False
+        )
     elif step == "reload":
         layer.load(("Town", _square(-76.4, 39.0)))
     elif step == "story":
@@ -3363,6 +3411,33 @@ def test_the_way_back_describes_the_shape_that_the_older_version_reads(
         assert (row.h3_cell, row.h3_resolution) == apply_h3_fields(geometry_json=point)
     again = restore_outline_copies(session, apply=False)
     assert (again.types, again.cells, again.completed) == (0, 0, 0)
+
+
+def test_the_way_back_does_not_change_a_row_that_it_cannot_convert(world: _World) -> None:
+    """The copy in the other column still works for the searches of the older version."""
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    outline = place_shape(session, place)
+    assert outline is not None
+    thin = {"type": "Polygon", "coordinates": [[[-76.2, 39.0], [-76.1, 39.0], [-76.2, 39.0]]]}
+    for row in (place, record):
+        row.geometry_json, row.geometry = thin, geometry_bind_value(session, outline)
+    session.flush()
+
+    def state() -> list[Any]:
+        session.expire_all()
+        return [
+            (row.geometry_json, _postgis(session, row), row.boundary_id)
+            + (row.geometry_type, row.geometry_kind, row.h3_cell, row.h3_resolution)
+            for row in (place, record)
+        ]
+
+    before = state()
+    assert before[0][:2] == (thin, outline)
+    preview = restore_outline_copies(session, apply=False)
+    assert restore_outline_copies(session, apply=True) == preview
+    assert set(preview.incomplete) == {"substrate_location", "stylebook_location_canonical"}
+    assert (preview.completed, state()) == (0, before)
 
 
 @pytest.mark.parametrize("columns", ["none", "copy", *_OTHER_COLUMNS])

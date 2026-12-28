@@ -98,9 +98,9 @@ The command needs only the database, and it is safe to repeat or to stop. It doe
   shape. A row that already has a shape keeps it.
 - It completes a row that has its own shape in only one column. The other column is empty or holds a
   copy of the outline, and gets that shape. The older version searches by `geometry` and shows
-  `geometry_json`. The report lists each row whose shape cannot be converted, and the command then
-  ends with status 1. Correct these rows and run the command again, or accept that the older version
-  does not find or show them.
+  `geometry_json`. The command does not change a row whose shape cannot be converted. The report lists
+  it, and the command then ends with status 1. Correct these rows and run the command again, or
+  accept that the older version can miss them or show a wrong shape.
 - It computes the map cell, the type, and the kind again for each linked row that kept another
   shape. The older version searches by that shape, and `remove-copies` had set the cell of the
   outline.

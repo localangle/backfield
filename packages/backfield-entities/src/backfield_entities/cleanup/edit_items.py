@@ -50,6 +50,7 @@ from backfield_entities.entities.location.geometry_apply import (
 from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
+from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 
 OPERATION = "edit"
@@ -206,7 +207,13 @@ def _geometry_columns(canonical: Any) -> dict[str, JsonValue]:
 
 def _set_geometry(session: Session, canonical: Any, geometry: dict[str, JsonValue] | None) -> bool:
     """Store (or clear) the geography. Returns True when it differs from what was stored."""
-    if place_shape(session, canonical) == geometry:
+    stored = place_shape(session, canonical)
+    if canonical.boundary_id is None:
+        unchanged = stored == geometry
+    else:
+        # A bbox or another extra member does not make it another shape, so the link stays.
+        unchanged = same_geometry_shape(geometry, stored)
+    if unchanged:
         return False
     assign_geojson_geometry(session, canonical, geometry)
     return True

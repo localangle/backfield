@@ -196,8 +196,8 @@ def format_restore_report(result: dict[str, Any]) -> str:
         f"{'completed' if done else 'to complete'}"
     )
     lines += [
-        f"    {table}: the shape cannot be converted, and the older version does not find or show "
-        f"the place. Correct these rows: {', '.join(ids)}"
+        f"    {table}: not changed, the shape cannot be converted. The older version can miss the "
+        f"place or show a wrong shape. Correct these rows: {', '.join(ids)}"
         for table, ids in result["incomplete_ids"].items()
     ]
     lines += [
@@ -214,7 +214,8 @@ def format_restore_report(result: dict[str, Any]) -> str:
     elif result["incomplete_ids"]:
         lines.append(
             "The copies are not complete. Correct the rows above and run the command again. Or "
-            "accept that the older version does not find or show these places, and start it."
+            "accept that the older version can miss these places or show a wrong shape, and start "
+            "it."
         )
     else:
         lines.append("Start the older version now.")

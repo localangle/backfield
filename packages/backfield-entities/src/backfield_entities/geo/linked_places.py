@@ -619,8 +619,8 @@ class CopyRestore:
     #: Rows that had only one column with their shape, and get the other one. The other one was
     #: empty, or it was a copy of the outline next to a shape of their own.
     completed: int = 0
-    #: Ids by table of the rows whose shape cannot be converted for the other column. An older
-    #: version does not find such a place, or does not show its shape.
+    #: Ids by table of the rows whose shape cannot be converted for the other column. They do not
+    #: change. An older version can miss such a place, or show another shape than it searches.
     incomplete: dict[str, list[str]] = field(default_factory=dict)
     #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
@@ -674,9 +674,10 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                     copied = not row.no_postgis and row.geometry_json is not None
                     other = _OtherShape(outline, "" if copied else _COPY[table], "")
                 if other.value is None and other.column:
+                    # Nothing changes, because the other column can hold a copy that still works.
                     result.incomplete.setdefault(table, []).append(str(row.id))
-                elif other.column:
-                    result.completed += 1
+                    continue
+                result.completed += bool(other.column)
                 right = _description(row, other.shape)
                 old_cell = (row.h3_cell, row.h3_resolution) != (right["cell"], right["resolution"])
                 old_type = (row.geometry_type, row.geometry_kind) != (right["type"], right["kind"])

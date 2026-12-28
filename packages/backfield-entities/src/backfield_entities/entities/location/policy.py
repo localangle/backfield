@@ -754,11 +754,17 @@ def rank_scored_canonical_recall_matches(
         geometry_json=unlinked_shape(location),
         formatted_address=location.formatted_address,
     )
-    # Only an address reads the outline of a candidate, to compare it with a neighborhood.
-    outlines: dict[str, dict[str, Any] | None] = {}
-    if (location.location_type or "").strip().lower() == "address":
-        candidates = [canon for canon, _ in bundles.values()]
-        outlines = dict(zip(bundles, place_shapes(session, candidates), strict=True))
+    # Only one gate reads an outline: it compares the point of an address with a neighborhood.
+    neighborhoods: dict[str, StylebookLocationCanonical] = {}
+    is_address = (location.location_type or "").strip().lower() == "address"
+    if is_address and geojson_point_lon_lat(unlinked_shape(location)) is not None:
+        neighborhoods = {
+            canon_id: canon
+            for canon_id, (canon, _) in bundles.items()
+            if (canon.location_type or "").strip().lower() == "neighborhood"
+        }
+    shapes = place_shapes(session, list(neighborhoods.values()))
+    outlines = dict(zip(neighborhoods, shapes, strict=True))
     rows: list[tuple[int, str, str, float]] = []
     for recall_index, (canon_id, hint) in enumerate(recall):
         row = bundles.get(canon_id)
