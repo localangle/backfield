@@ -136,6 +136,7 @@ from backfield_entities.geo.linked_places import (
     restore_outline_copies,
 )
 from backfield_entities.geo.place_shape import boundary_outlines, place_shape
+from backfield_entities.geo.radius_match import SEARCH_CIRCLE_SQL, near_place_ctes
 from backfield_entities.ingest.geocode_cache.resolve import _canonical_winner_passes_content_sanity
 from backfield_entities.matching.spatial import (
     _postgres_point_pairs,
@@ -628,6 +629,40 @@ def test_each_filter_applies_to_the_places_that_share_an_outline(world: _World) 
 
 
 # --- a layer that is loaded again --------------------------------------------
+
+
+def test_a_radius_search_of_records_does_not_measure_a_unit_that_cannot_match(
+    world: _World,
+) -> None:
+    """The state around the circle is a large outline, and its distance is slow to compute."""
+    world.state_map()
+    _record_of(world, _city(world))
+
+    def near_units(meters: int, *, measure: bool) -> int:
+        ctes = near_place_ctes(
+            "stylebook_location_canonical",
+            "slc",
+            where="slc.stylebook_id = :id",
+            distance_sql=":radius_meters",
+            units_must_fit=True,
+            measure=measure,
+        )
+        sql = f"""
+            WITH search_area AS (
+                SELECT ST_SetSRID(ST_MakePoint(:center_lng, :center_lat), 4326)::geography AS geom,
+                       {SEARCH_CIRCLE_SQL} AS area
+            ), {ctes}
+            SELECT count(*) FROM near_boundary
+        """
+        lng, lat = _CENTERS["in the city"]
+        values = {"id": world.stylebook_id, "radius_meters": meters}
+        found = world.session.execute(text(sql), {**values, "center_lng": lng, "center_lat": lat})
+        return int(found.scalar_one())
+
+    assert near_units(100, measure=True) == 0
+    assert near_units(100_000, measure=True) == 1
+    # The search of articles reads the flag, so it needs the row.
+    assert near_units(100, measure=False) == 1
 
 
 class _Layer:

@@ -84,6 +84,10 @@ def near_place_ctes(
         return f"{is_contained} AS is_contained{meters}"
 
     by_distance = "NOT ut.is_administrative" if units_must_fit else "true"
+    # The distance to a large outline costs more than the containment test, and a unit that is not
+    # contained cannot match. The article search does not measure, and reads ``is_contained``.
+    fits = "AND (NOT ut.is_administrative OR ST_CoveredBy(bd.geometry, sa.area))"
+    only_matches = fits if units_must_fit and measure else ""
     return f"""
         near_boundary AS MATERIALIZED (
             SELECT bd.id, {by_distance} AS by_distance, {columns("bd.geometry")}
@@ -95,6 +99,7 @@ def near_place_ctes(
                     WHERE {where} AND {alias}.boundary_id IS NOT NULL
                   )
               AND ST_DWithin(bd.geometry::geography, sa.geom, {distance_sql})
+              {only_matches}
         ),
         near_place AS MATERIALIZED (
             SELECT {alias}.id, true AS by_distance, {columns(f"{alias}.geometry")}
