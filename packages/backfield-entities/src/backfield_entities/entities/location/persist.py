@@ -53,7 +53,7 @@ from backfield_entities.entities.location.linked_locks import lock_places_linked
 from backfield_entities.entities.location.policy import plan_has_ambiguous_canonical_match
 from backfield_entities.entities.location.recall import location_alias_lookup_keys
 from backfield_entities.entities.location.types import is_address_like_location_type
-from backfield_entities.geo.boundary_lock import hold_linked_outline
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import place_shape, row_has_shape
@@ -332,7 +332,7 @@ def materialize_new_canonical_and_link(
         source_details.get("places_bucket") or ""
     ).strip().lower() == "needs_review":
         raise ValueError("rejected or review-required geocode cannot materialize a canonical")
-    hold_linked_outline(session, location)
+    lock_shapes(session, places=[location])
     # A linked place gives the record its link. Any other place gives a copy of its own shape.
     linked = location.boundary_id is not None
     gj = None if linked else location.geometry_json

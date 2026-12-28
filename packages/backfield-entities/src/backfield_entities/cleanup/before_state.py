@@ -24,7 +24,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.entity_models import CleanupEntityModels
-from backfield_entities.geo.boundary_lock import hold_linked_outline
+from backfield_entities.entities.location.linked_locks import lock_for_merge
 
 BEFORE_STATE_SCHEMA_VERSION = 1
 _SKIPPED_COLUMNS = frozenset({"geometry"})
@@ -177,11 +177,11 @@ def capture_merge_before_state(
     if target is None:
         raise LookupError("canonical not found")
     if models.singular == "location":
-        # Before the first read, so that a load of boundaries cannot change the rows after it.
+        # Before the first read, so that no load, worker, or editor can change the rows after it.
         source = session.get(models.canonical, source_canonical_id)
-        for canonical in (source, target):
-            if canonical is not None:
-                hold_linked_outline(session, canonical)
+        if source is None:
+            raise LookupError("canonical not found")
+        lock_for_merge(session, source=source, target=target)
     alias_column = models.column(models.alias, models.alias_canonical_column)
     meta_column = models.column(models.meta, models.meta_canonical_column)
     target_aliases = _child_rows(session, models.alias, alias_column, target_canonical_id)

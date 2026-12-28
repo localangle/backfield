@@ -37,6 +37,7 @@ from backfield_entities.canonical.link import CANONICAL_LINK_PENDING
 from backfield_entities.catalog.graph_stylebook_refs import reassign_stylebook_refs_in_org_graphs
 from backfield_entities.catalog.stylebook_record_slug import allocate_unique_stylebook_slug
 from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 
 
 class StylebookLibraryError(ValueError):
@@ -261,7 +262,9 @@ def _reset_substrate_links_for_stylebook_delete(
         ).all()
     )
     if location_ids:
-        # Lock order: linked saved places first, then the canonical rows (see linked_locks).
+        # Lock order: the stored outlines, because a load changes many places too. Then the linked
+        # saved places, and then the canonical rows (see linked_locks).
+        hold_boundary_shapes(session)
         lock_places_linked_to_canonicals(session, location_ids)
         session.exec(
             update(SubstrateLocation)

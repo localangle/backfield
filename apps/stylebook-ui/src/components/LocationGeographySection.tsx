@@ -244,7 +244,8 @@ export default function LocationGeographySection({
       setGeometryAddMode(null)
       setRectanglePreview(null)
       await onGeometrySaved()
-      await openApplyDialog({ quietIfEmpty: true })
+      // A deleted shape is not applied: the saved places keep theirs.
+      if (geometryDraft) await openApplyDialog({ quietIfEmpty: true })
     } catch (e) {
       console.error(e)
       const msg =
@@ -402,7 +403,7 @@ export default function LocationGeographySection({
               <Button
                 variant="outline"
                 onClick={() => void openApplyDialog({ quietIfEmpty: false })}
-                disabled={!canEdit || applyLoading || geometrySaving}
+                disabled={!canEdit || !geometry || applyLoading || geometrySaving}
               >
                 {applyLoading ? "Loading…" : "Apply to linked saved places"}
               </Button>

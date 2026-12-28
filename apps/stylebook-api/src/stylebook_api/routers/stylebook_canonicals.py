@@ -22,12 +22,13 @@ from backfield_entities.catalog.search import catalog_label_alias_ilike_filter
 from backfield_entities.cleanup.edit_ops import UI_RENAME_ALIAS_PROVENANCE, apply_field_edits
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.location.geometry_apply import (
+    NoGeographyToApplyError,
     adopt_saved_place_geometry,
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
 from backfield_entities.entities.location.persist import create_standalone_canonical
-from backfield_entities.geo.boundary_lock import hold_linked_outline
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
@@ -633,7 +634,7 @@ def patch_canonical_location_geometry(
     canon = session.get(StylebookLocationCanonical, canonical_id)
     if canon is None or int(canon.stylebook_id) != int(sb.id):
         raise HTTPException(status_code=404, detail="Canonical location not found")
-    hold_linked_outline(session, canon)
+    lock_shapes(session, records=[canon])
     try:
         # An unchanged shape keeps the kind it already has, whatever label the caller sends.
         # Dict equality ignores key order, so a reordered copy of the same shape counts as
@@ -685,14 +686,13 @@ def adopt_canonical_location_geometry_from_substrate(
         session, auth=auth, project_slug=None, organization_id=int(sb.organization_id)
     )
     place = session.get(SubstrateLocation, body.substrate_location_id)
-    if (
-        place is None
-        or int(place.project_id) not in project_ids
-        or str(place.stylebook_location_canonical_id or "") != str(canon.id)
-    ):
-        raise HTTPException(status_code=404, detail="Saved place not found for this location")
+    not_found = HTTPException(status_code=404, detail="Saved place not found for this location")
+    if place is None or int(place.project_id) not in project_ids:
+        raise not_found
     try:
         adopted = adopt_saved_place_geometry(session, canon=canon, place=place)
+    except LookupError as exc:
+        raise not_found from exc
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not adopted:
@@ -739,6 +739,8 @@ def apply_canonical_location_geometry_to_substrates(
             substrate_ids=body.substrate_location_ids,
             visible_project_ids=project_ids,
         )
+    except NoGeographyToApplyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     log_stylebook_activity_safe(

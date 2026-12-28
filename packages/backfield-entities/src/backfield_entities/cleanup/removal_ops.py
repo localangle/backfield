@@ -33,6 +33,7 @@ from backfield_entities.cleanup.before_state import RowJson, row_to_json
 from backfield_entities.cleanup.entity_models import CleanupEntityModels
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
 from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 
 STATUS_ACTIVE = "active"
 STATUS_INACTIVE = "inactive"
@@ -258,7 +259,9 @@ def delete_canonical(
     canonical_id = str(canonical.id)
     locks_linked_places = models.substrate is SubstrateLocation
     if locks_linked_places:
-        # Lock order: the linked saved places first, then the canonical row (see linked_locks).
+        # Lock order: the stored outlines, because a load changes many places too. Then the linked
+        # saved places, and then the canonical row (see linked_locks).
+        hold_boundary_shapes(session)
         lock_places_linked_to_canonicals(session, [canonical_id])
     # The delete event covers the per-record evidence changes made below.
     suppress_canonical_evidence_events(

@@ -16,7 +16,7 @@ from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.entities.location.types import is_address_like_location_type
-from backfield_entities.geo.boundary_lock import hold_linked_outline
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.place_shape import place_shape, place_shapes
@@ -67,6 +67,10 @@ def mark_geometry_editorial_override(location: SubstrateLocation) -> None:
     location.source_details_json = details
 
 
+class NoGeographyToApplyError(ValueError):
+    """The record has no shape. Applying it would clear the shapes of its saved places."""
+
+
 def clear_geometry_editorial_override(location: SubstrateLocation) -> None:
     details = (
         location.source_details_json if isinstance(location.source_details_json, dict) else None
@@ -88,7 +92,9 @@ def apply_canonical_geometry_to_substrates(
     """Give selected linked saved places the catalog geography and purge matching cache rows.
 
     When the record is linked to a stored boundary, the saved place gets the link. Otherwise it
-    gets a copy of the record's own shape.
+    gets a copy of the record's own shape. A record with no shape raises
+    ``NoGeographyToApplyError`` before any write, because a load can have removed its outline
+    after the editor saw it, and the saved places may have shapes that an editor drew.
     """
     requested = list(dict.fromkeys(int(sid) for sid in substrate_ids))
     visible = {int(pid) for pid in visible_project_ids}
@@ -96,9 +102,8 @@ def apply_canonical_geometry_to_substrates(
     now = datetime.now(UTC)
 
     skipped: list[GeometryApplySkip] = []
+    found: list[SubstrateLocation] = []
     places: list[SubstrateLocation] = []
-    hold_linked_outline(session, canon)
-    gj = place_shape(session, canon)
 
     for sid in requested:
         loc = session.get(SubstrateLocation, sid)
@@ -108,10 +113,16 @@ def apply_canonical_geometry_to_substrates(
         if int(loc.project_id) not in visible:
             skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_VISIBLE))
             continue
+        found.append(loc)
+
+    lock_shapes(session, places=found, records=[canon])
+    gj = place_shape(session, canon)
+    if gj is None:
+        raise NoGeographyToApplyError("This location has no geography to apply")
+    for loc in found:
         if str(loc.stylebook_location_canonical_id or "") != canonical_id:
-            skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_LINKED))
+            skipped.append(GeometryApplySkip(id=int(loc.id or 0), reason=SKIP_NOT_LINKED))
             continue
-        hold_linked_outline(session, loc)
         places.append(loc)
 
     for loc, saved_shape in zip(places, place_shapes(session, places), strict=True):
@@ -152,9 +163,12 @@ def adopt_saved_place_geometry(
 
     A place that is linked to a stored boundary gives the link. The shape does not come from the
     caller, because a shape that an editor saw on a map can be older than the outline.
+
+    Raises ``LookupError`` when the place is not linked to the record.
     """
-    hold_linked_outline(session, canon)
-    hold_linked_outline(session, place)
+    lock_shapes(session, places=[place], records=[canon])
+    if str(place.stylebook_location_canonical_id or "") != str(canon.id):
+        raise LookupError("saved place not linked to this record")
     shape = place_shape(session, place)
     if shape is None:
         return False

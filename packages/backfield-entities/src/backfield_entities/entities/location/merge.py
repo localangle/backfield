@@ -21,9 +21,11 @@ from backfield_entities.entities.linking.substrate_actions import (
     link_substrate_to_canonical_atomic,
 )
 from backfield_entities.entities.location.link_identity import location_merge_pair_blocked
-from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.entities.location.linked_locks import (
+    lock_for_merge,
+    lock_places_linked_to_canonicals,
+)
 from backfield_entities.entities.location.persist import seed_aliases_for_canonical_label
-from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.place_shape import place_shape, row_has_shape
@@ -297,12 +299,7 @@ def merge_location_canonical_into(
             "If they really are the same district, correct the name on one record first."
         )
 
-    # Lock order: the stored outlines first, before any row (boundary_lock). Then the rows below.
-    hold_linked_outline(session, source)
-    hold_linked_outline(session, target)
-
-    # Lock order: the saved places linked to the source first, then the source row (linked_locks).
-    lock_places_linked_to_canonicals(session, [source_id])
+    lock_for_merge(session, source=source, target=target)
 
     source_meta, target_meta_by_type = _preflight_meta_merge(
         session, source_id=source_id, target_id=target_id

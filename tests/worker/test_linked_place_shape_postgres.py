@@ -47,6 +47,9 @@ from backfield_db import (
 )
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
+from backfield_entities.catalog.stylebook_library import (
+    _reset_substrate_links_for_stylebook_delete,
+)
 from backfield_entities.cleanup.before_state import capture_merge_before_state
 from backfield_entities.cleanup.decision_items import DecisionApplyItem, _before_state
 from backfield_entities.cleanup.edit_items import (
@@ -59,13 +62,19 @@ from backfield_entities.cleanup.edit_items import (
 )
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.cleanup.ledger import ActionCaller
+from backfield_entities.cleanup.removal_ops import delete_canonical
 from backfield_entities.cleanup.runs import open_run
 from backfield_entities.entities.location.geometry_apply import (
     GEOMETRY_EDITORIAL_OVERRIDE_KEY,
+    NoGeographyToApplyError,
+    adopt_saved_place_geometry,
     apply_canonical_geometry_to_substrates,
     substrate_has_editorial_geometry_override,
 )
-from backfield_entities.entities.location.merge import _merge_geography
+from backfield_entities.entities.location.merge import (
+    _merge_geography,
+    merge_location_canonical_into,
+)
 from backfield_entities.entities.location.persist import (
     apply_canonical_persist_plan,
     materialize_new_canonical_and_link,
@@ -126,7 +135,12 @@ from sqlalchemy import func, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 from stylebook_api.deps import get_auth, get_session
+from stylebook_api.entities.location.locations import PatchGeometryBody, patch_location_geometry
 from stylebook_api.main import app
+from stylebook_api.routers.stylebook_canonicals import (
+    PatchCanonicalGeometryBody,
+    patch_canonical_location_geometry,
+)
 from worker.substrate.content.geography_guard import (
     DestructiveGeographyReplaceBlocked,
     assert_geography_retained,
@@ -750,6 +764,24 @@ def test_an_editors_choice_of_a_linked_outline_ends_with_the_outline(world: _Wor
     assert world.has_the_outline_of(place, layer.link(place))
 
 
+def test_the_type_of_a_shape_stays_when_a_reload_adds_an_island(world: _World) -> None:
+    """The store keeps each outline as a MultiPolygon, also one that came as a Polygon."""
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    town, island = _square(-76.5, 39.0), _square(-76.3, 39.0, 0.001)
+    before = place_shape(world.session, place)
+    assert before is not None and before["type"] == "MultiPolygon"
+    layer.load(
+        (
+            "Town",
+            {"type": "MultiPolygon", "coordinates": [town["coordinates"], island["coordinates"]]},
+        )
+    )
+    after = place_shape(world.session, place)
+    assert after is not None and len(after["coordinates"]) == 2
+    assert {place.geometry_type, record.geometry_type, after["type"]} == {"MultiPolygon"}
+
+
 def test_a_cell_left_by_a_deleted_boundary_is_not_counted(world: _World) -> None:
     """A boundary can also be deleted by hand, and then nothing clears the map cell."""
     world.state_map()
@@ -802,6 +834,10 @@ class _Shared:
             session.add(project)
             session.flush()
             self.project_id = int(project.id)  # type: ignore[arg-type]
+            user = BackfieldUser(email=f"{uuid4().hex}@example.com", password_hash="x")
+            session.add(user)
+            session.flush()
+            self.user_id = int(user.id)  # type: ignore[arg-type]
             world = _World(session, organization_id, self.project_id, int(project.stylebook_id), 0)
             layer = _Layer(world)
             layer.load(("Town", _OLD_TOWN))
@@ -968,6 +1004,9 @@ def shared() -> Iterator[_Shared]:
                 text("DELETE FROM backfield_boundary_license WHERE key = :key"),
                 {"key": state.spec.license.key},
             )
+            session.execute(
+                text("DELETE FROM backfield_user WHERE id = :id"), {"id": state.user_id}
+            )
             session.commit()
 
 
@@ -1008,6 +1047,37 @@ def test_a_save_waits_for_a_load_before_it_locks_a_place(shared: _Shared) -> Non
     assert shared.place() == (shared.boundary_id, *cell, "MultiPolygon", "boundary")
 
 
+@pytest.mark.parametrize("operation", ["delete the record", "delete the stylebook"])
+def test_a_delete_waits_for_a_load_before_it_locks_a_place(shared: _Shared, operation: str) -> None:
+    place_id, record_id = shared.linked_record()
+
+    def work(session: Session) -> None:
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        if operation == "delete the stylebook":
+            _reset_substrate_links_for_stylebook_delete(session, stylebook_id=record.stylebook_id)
+            return
+        delete_canonical(
+            session,
+            cleanup_entity_models("locations"),
+            record,
+            stylebook_id=record.stylebook_id,
+            organization_id=shared.organization_id,
+        )
+
+    with Session(shared.engine) as loader:
+        lock_boundary_loads(loader)
+        thread, pid, errors = shared.start(work)
+        assert shared.wait_until_blocked(thread, pid)
+        loader.execute(
+            text("SELECT id FROM substrate_location WHERE id = :id FOR UPDATE NOWAIT"),
+            {"id": place_id},
+        ).one()
+        loader.commit()
+    thread.join(30)
+    assert errors == []
+
+
 def _apply_to_place(session: Session, record_id: str, place_id: int, project_id: int) -> None:
     record = session.get(StylebookLocationCanonical, record_id)
     place = session.get(SubstrateLocation, place_id)
@@ -1023,15 +1093,20 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
 ) -> None:
     """The load removes the boundary while the save has the linked rows, with a copy, in memory.
 
-    With ``own_shape`` the record has the same shape as the outline and no link to it.
+    With ``own_shape`` the record has the same shape as the outline and no link to it. Without it
+    the record has nothing left to apply, and an editor drew the shape of the saved place.
     """
     place_id, record_id = shared.linked_record()
-    if own_shape:
-        with Session(shared.engine) as session:
-            record = session.get(StylebookLocationCanonical, record_id)
-            assert record is not None
+    drawn = _point(-76.4, 39.1)
+    with Session(shared.engine) as session:
+        record = session.get(StylebookLocationCanonical, record_id)
+        place = session.get(SubstrateLocation, place_id)
+        assert record is not None and place is not None
+        if own_shape:
             assign_geojson_geometry(session, record, place_shape(session, record))
-            session.commit()
+        else:
+            assign_geojson_geometry(session, place, drawn)
+        session.commit()
     with Session(shared.engine) as loader:
         lock_boundary_loads(loader)
         thread, pid, errors = shared.start(
@@ -1041,7 +1116,7 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
         shared.load(loader, None)
         loader.commit()
     thread.join(30)
-    assert errors == []
+    assert [type(error) for error in errors] == ([] if own_shape else [NoGeographyToApplyError])
     with Session(shared.engine) as session:
         place = session.get(SubstrateLocation, place_id)
         assert place is not None and place.boundary_id is None
@@ -1051,7 +1126,159 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
             assert place.geometry_json is not None and place.geometry_type == "MultiPolygon"
             assert (place.h3_cell, place.h3_resolution) == cell
         else:
-            assert (place.geometry, place.geometry_json, place.h3_cell) == (None, None, None)
+            assert place.geometry is not None and place.geometry_json == drawn
+
+
+_EDITS = (
+    "patch place",
+    "patch record",
+    "apply",
+    "apply link",
+    "adopt",
+    "edit",
+    "edit places",
+    "merge",
+    "create",
+)
+
+
+@pytest.mark.parametrize("edit", _EDITS)
+def test_an_edit_that_waited_for_a_link_keeps_the_shape_of_the_editor(
+    shared: _Shared, edit: str
+) -> None:
+    """Another writer links the row after the edit read it without a link, and commits first."""
+    place_id, record_id = shared.linked_record()
+    # The row that the other writer links. The edit gives it ``_OUTLINE``. But "create" and
+    # "apply link" give the new link to another row.
+    changes_place = edit in ("patch place", "apply", "edit places", "create")
+    other_id, run_id = "", ""
+    with Session(shared.engine) as session:
+        record = session.get(StylebookLocationCanonical, record_id)
+        place = session.get(SubstrateLocation, place_id)
+        project = session.get(BackfieldProject, shared.project_id)
+        assert record is not None and place is not None and project is not None
+        stylebook = session.get(Stylebook, record.stylebook_id)
+        assert stylebook is not None
+        project_slug, stylebook_slug = project.slug, stylebook.slug
+        assign_geojson_geometry(session, place, _OUTLINE if edit == "adopt" else _point(-76, 39))
+        assign_geojson_geometry(
+            session, record, _OUTLINE if edit in ("apply", "edit places") else _point(-76, 39)
+        )
+        if edit == "create":
+            place.stylebook_location_canonical_id = None
+        if edit == "merge":
+            other = StylebookLocationCanonical(
+                stylebook_id=record.stylebook_id, label="Other", slug=uuid4().hex
+            )
+            assign_geojson_geometry(session, other, _OUTLINE)
+            session.add(other)
+            session.flush()
+            other_id = str(other.id)
+        if edit in ("edit", "edit places"):
+            run_id = str(
+                open_run(
+                    session,
+                    stylebook_id=record.stylebook_id,
+                    label=None,
+                    client_run_ref=None,
+                    credential_id=None,
+                    credential_label=None,
+                ).id
+            )
+        session.commit()
+
+    def work(session: Session) -> None:
+        auth = {
+            "type": "session",
+            "user": session.get(BackfieldUser, shared.user_id),
+            "token_data": {},
+            "organization_id": shared.organization_id,
+            "org_role": "org_admin",
+            "is_admin": True,
+        }
+        record = session.get(StylebookLocationCanonical, record_id)
+        place = session.get(SubstrateLocation, place_id)
+        assert record is not None and place is not None
+        assert (place.boundary_id, record.boundary_id) == (None, None)
+        if edit == "patch place":
+            body = PatchGeometryBody(geometry_json=_OUTLINE)
+            patch_location_geometry(place_id, body, project_slug, session, auth)
+        elif edit == "patch record":
+            record_body = PatchCanonicalGeometryBody(geometry_json=_OUTLINE)
+            patch_canonical_location_geometry(stylebook_slug, record_id, record_body, session, auth)
+        elif edit in ("apply", "apply link"):
+            _apply_to_place(session, record_id, place_id, shared.project_id)
+        elif edit == "adopt":
+            assert adopt_saved_place_geometry(session, canon=record, place=place)
+        elif edit in ("edit", "edit places"):
+            places = edit == "edit places"
+            item = EditApplyItem(
+                item_id="a",
+                canonical_id=record_id,
+                changes={} if places else {"geometry": _OUTLINE},
+                apply_geometry_to_saved_places=places,
+            )
+            [result] = apply_edit_items(
+                session,
+                cleanup_entity_models("locations"),
+                stylebook_id=record.stylebook_id,
+                organization_id=shared.organization_id,
+                body=EditRequestBody(run_id=run_id, dry_run=False, items=[item]),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+            ).items
+            assert result.status == "applied", result.message
+            if places:
+                action = session.get(StylebookCleanupAction, result.action_id)
+                assert action is not None
+                [before] = action.before_state_json["saved_places"]
+                assert (before["boundary_id"], before["geometry_json"]) == (
+                    shared.boundary_id,
+                    None,
+                )
+        elif edit == "merge":
+            merge_location_canonical_into(
+                session,
+                stylebook_id=record.stylebook_id,
+                organization_id=shared.organization_id,
+                source_canonical_id=other_id,
+                target_canonical_id=record_id,
+                geometry_winner="source",
+            )
+        else:
+            materialize_new_canonical_and_link(
+                session, stylebook_id=record.stylebook_id, location=place
+            )
+
+    table = "substrate_location" if changes_place else "stylebook_location_canonical"
+    with Session(shared.engine) as worker:
+        worker.execute(
+            text(
+                f"UPDATE {table} SET boundary_id = :boundary_id, geometry = NULL, "
+                "geometry_json = NULL, geometry_type = 'MultiPolygon', geometry_kind = 'boundary' "
+                "WHERE id = :id"
+            ),
+            {"boundary_id": shared.boundary_id, "id": place_id if changes_place else record_id},
+        )
+        thread, pid, errors = shared.start(work)
+        waited = shared.wait_until_blocked(thread, pid)
+        worker.commit()
+    thread.join(30)
+    assert errors == [] and waited
+    with Session(shared.engine) as session:
+        place = session.get(SubstrateLocation, place_id)
+        assert place is not None
+        if edit == "create":
+            made = session.get(StylebookLocationCanonical, place.stylebook_location_canonical_id)
+            assert made is not None
+            assert (made.boundary_id, made.geometry_json) == (shared.boundary_id, None)
+            return
+        if edit == "apply link":
+            assert (place.boundary_id, place.geometry_json) == (shared.boundary_id, None)
+            return
+        row = place if changes_place else session.get(StylebookLocationCanonical, record_id)
+        assert row is not None
+        assert (row.boundary_id, row.geometry_json) == (None, _OUTLINE)
+        assert row.geometry_type == "Polygon" and row.geometry is not None
 
 
 @pytest.mark.parametrize("operation", ["merge", "decision", "edit"])
@@ -1537,6 +1764,26 @@ def test_a_record_adopts_the_geography_that_its_place_has_now(
     elsewhere.project_id = int(other.id)  # type: ignore[arg-type]
     assert adopt(elsewhere) == 404
     assert record.geometry_json == before
+
+
+def test_a_record_with_no_shape_is_not_applied(world: _World, client: TestClient) -> None:
+    session = world.session
+    drawn = _point(-76.4, 39.1)
+    place = _place(world, "Drawn", drawn)
+    record = _record_of(world, place)
+    assign_geojson_geometry(session, record, None)
+    session.flush()
+    stylebook = session.get(Stylebook, world.stylebook_id)
+    assert stylebook is not None
+    response = client.post(
+        f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}"
+        "/geometry/apply-to-substrates",
+        json={"substrate_location_ids": [place.id]},
+    )
+    assert response.status_code == 409, response.text
+    session.refresh(place)
+    assert place.geometry_json == drawn and place.geometry is not None
+    assert not substrate_has_editorial_geometry_override(place)
 
 
 def test_an_outline_is_read_once_for_many_places(

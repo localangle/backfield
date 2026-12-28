@@ -75,6 +75,23 @@ describe("LocationGeographySection", () => {
     expect(await screen.findByRole("button", { name: "Edit geography" })).toBeInTheDocument()
   })
 
+  it("does not offer to apply a deleted shape to the saved places", async () => {
+    const { onGeometrySaved } = open()
+    message.showConfirm.mockResolvedValue(true)
+    fireEvent.click(screen.getByRole("button", { name: "Delete geometry" }))
+    await screen.findByRole("button", { name: "Add point" })
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(onGeometrySaved).toHaveBeenCalled())
+    await screen.findByRole("button", { name: "Edit geography" })
+    expect(updateCanonicalLocationGeometry).toHaveBeenCalledWith(
+      "town",
+      "default",
+      null,
+      "caller_box",
+    )
+    expect(listCanonicalLinkedSubstrates).not.toHaveBeenCalled()
+  })
+
   it("sends a redrawn shape", async () => {
     const { onGeometrySaved } = open()
     fireEvent.click(screen.getByRole("button", { name: "Draw" }))

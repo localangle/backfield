@@ -46,7 +46,8 @@ from backfield_entities.entities.location.geometry_apply import (
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
-from backfield_entities.geo.boundary_lock import hold_boundary_shapes, hold_linked_outline
+from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 
@@ -229,10 +230,12 @@ def _saved_places_to_update(
     if not project_ids or shape is None:
         return []
     linked = session.exec(
-        select(SubstrateLocation).where(
+        select(SubstrateLocation)
+        .where(
             SubstrateLocation.stylebook_location_canonical_id == str(canonical.id),
             col(SubstrateLocation.project_id).in_(project_ids),
         )
+        .execution_options(populate_existing=True)
     ).all()
     return [
         place
@@ -278,9 +281,10 @@ def _apply_item(
 
     if models.singular == "location":
         if item.apply_geometry_to_saved_places:
-            # The saved places can be linked when the record is not. They are read below.
+            # The saved places are read below, and they are locked before the record.
             hold_boundary_shapes(session)
-        hold_linked_outline(session, canonical)
+            lock_places_linked_to_canonicals(session, [str(canonical.id)])
+        lock_shapes(session, records=[canonical])
     geometry_before = _geometry_columns(canonical) if models.singular == "location" else None
     # The caller sees the outline itself, also when the record only has a link to it.
     shape_before = (

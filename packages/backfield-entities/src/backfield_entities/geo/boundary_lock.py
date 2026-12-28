@@ -14,21 +14,13 @@ Writers share the lock, so they do not wait for each other.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from backfield_db import StylebookLocationCanonical, SubstrateLocation
 from sqlalchemy import inspect, text
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 BOUNDARY_LOAD_LOCK_KEY = 0x6266626F756E6431  # "bfbound1"
-
-_SHAPE_FIELDS = (
-    "boundary_id",
-    "geometry",
-    "geometry_json",
-    "geometry_type",
-    "geometry_kind",
-    "h3_cell",
-    "h3_resolution",
-)
 
 
 def _is_postgres(session: Session) -> bool:
@@ -48,19 +40,34 @@ def hold_boundary_shapes(session: Session) -> None:
         )
 
 
-def hold_linked_outline(
-    session: Session, row: SubstrateLocation | StylebookLocationCanonical
+def lock_shapes(
+    session: Session,
+    *,
+    places: Iterable[SubstrateLocation] = (),
+    records: Iterable[StylebookLocationCanonical] = (),
 ) -> None:
-    """Call this before a linked row's outline is read in order to write a place.
+    """Call this before a shape is read or compared in order to write one of these rows.
 
-    The link and the shape fields are read again under the lock. A load that ran in the meantime can
-    have removed the boundary and emptied them, and an old copy that is still in memory would then
-    look like a shape that an editor drew. A row with no link needs no lock.
+    It holds the stored outlines, locks the rows, and reads them again. A row that looks unlinked
+    needs this too, because a worker can link it after this session read it. The ORM writes only
+    the fields that differ from the ones in memory. It would then keep the new link, and every
+    reader would take the outline and not the shape that the editor drew.
+
+    The rows are locked like the worker does it: ``FOR NO KEY UPDATE``, the saved places before
+    the records, and each in ascending id order.
     """
-    if row.boundary_id is None or not _is_postgres(session):
-        return
     hold_boundary_shapes(session)
-    state = inspect(row)
-    # A refresh would drop a shape that this transaction has set and not saved yet.
-    if state.persistent and not any(state.attrs[f].history.has_changes() for f in _SHAPE_FIELDS):
-        session.refresh(row, _SHAPE_FIELDS)
+    if not _is_postgres(session):
+        return
+    # Reading the rows again would drop a change that is not saved yet.
+    session.flush()
+    for model, rows in ((SubstrateLocation, places), (StylebookLocationCanonical, records)):
+        ids = [row.id for row in rows if inspect(row).persistent]
+        if ids:
+            session.exec(
+                select(model)
+                .where(col(model.id).in_(ids))
+                .order_by(col(model.id))
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            ).all()
