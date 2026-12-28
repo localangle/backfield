@@ -368,6 +368,7 @@ def test_the_type_separates_the_two_baltimores(world: _World) -> None:
         ("Baltimore City, MD", "24510"),
         ("Baltimore City, Md.", "24510"),
         ("Baltimore City", "24510"),
+        ("Baltimore City 21202", "24510"),
         ("Baltimore County, MD", "24005"),
     ],
 )

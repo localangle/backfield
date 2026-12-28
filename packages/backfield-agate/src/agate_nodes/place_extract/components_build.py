@@ -590,7 +590,8 @@ def build_components(
     if parsed.county:
         components["county"] = parsed.county
     elif location_type == "county":
-        components["county"] = _county_name(primary)
+        # With no other part left, ``primary`` is the raw text and can still have a ZIP code.
+        components["county"] = _county_name(primary if parts else parsed.city or primary)
 
     street_segment = primary
     tagged, label = _usaddress_tag(street_segment)
