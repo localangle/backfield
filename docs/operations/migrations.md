@@ -32,23 +32,30 @@ backfield boundaries remove-copies
 backfield boundaries remove-copies --apply
 ```
 
-1. Stop every API and the worker.
+1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 5
+   is done.
 2. Run the migration.
-3. Start the new version of every service.
-4. Run the command without `--apply` and read the counts.
-5. Run it with `--apply`, before the next load of a boundary layer. A load that changes an outline
-   makes the old copy different from it, and the command then leaves the copy.
+3. Run the command of the new version without `--apply` and read the counts.
+4. Run it with `--apply`.
+5. Start the new version of every service.
 
 Stop all services first, because the old and the new version must not run together. The new APIs and
 the new worker write the link and no copy, and an older service reads only the copy. It would miss
 such a place in its searches and maps.
 
+Run the command before the new services start, because it also corrects the map cells that are older
+than the outline. A layer that was loaded again before this version left such cells. The new
+searches use the current outline at once, and the map would still count such a place in its old
+cell. A load between the migration and the command makes more copies differ from the outline, and
+the command then leaves those copies.
+
 The command is separate from the migration, because the migration has no way to know that the old
 services are gone. It covers saved places, Stylebook records, and location cache rows, commits after
-each batch, and is safe to repeat or to stop. It uses `BACKFIELD_DATABASE_URL_DIRECT`.
+each batch, and is safe to repeat or to stop. It needs only the database and
+`BACKFIELD_DATABASE_URL_DIRECT`, and no running service.
 
-A saved place or a record changes only when its shape is exactly the stored outline. The report lists the ids of the
-rows with another shape, and they stay as they are. Such a shape is a copy from before a layer was
+A saved place or a record changes only when its shape is exactly the stored outline. The report
+lists the ids of the rows with another shape, and they stay as they are. Such a shape is a copy from before a layer was
 loaded again, or one that a person wrote with SQL. No search or map reads it. The next story that
 links the place empties it.
 
@@ -56,19 +63,21 @@ A cache row gets its link from the geocoder's answer that it keeps, when that bo
 and the project can see it. Its shape goes, also when it is older than the stored outline, because
 no person edits the cache.
 
-The command also corrects the map cells that are older than the outline, from a layer that was
-loaded again before this version.
-
 The migration builds an index on `backfield_boundary` and blocks loads of boundaries while it does.
 With the 561 boundaries of one state it takes less than 0.1 seconds.
 
 PostgreSQL reuses the freed space. `VACUUM FULL` on the three tables returns it to the disk, and it
 locks each table while it runs.
 
-To run older code again, put the copies back first. This is needed as soon as the new version has
-run, also when the command has not. Stop every API and the worker, run these statements, and then
-start the older version. Run them before any downgrade of the schema, because the downgrade drops the
-link of the cache rows.
+To run older code again, look at how far the rollout came:
+
+- **After step 2 or 3** nothing has changed but the schema, and the older code ignores the new
+  column. Start the older version.
+- **From step 4 on**, also when the command stopped halfway, put the copies back first. Stop every
+  API and the worker, run these statements, and then start the older version.
+
+Run the statements before any downgrade of the schema, because the downgrade drops the link of the
+cache rows. The corrected map cells stay. They match the outline that the statements put back.
 
 ```sql
 UPDATE substrate_location p

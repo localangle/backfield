@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
@@ -48,6 +49,7 @@ from backfield_db import (
 )
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
+from backfield_entities.catalog.project_teardown import delete_project
 from backfield_entities.catalog.stylebook_library import (
     _reset_substrate_links_for_stylebook_delete,
 )
@@ -63,8 +65,13 @@ from backfield_entities.cleanup.edit_items import (
 )
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.cleanup.ledger import ActionCaller
-from backfield_entities.cleanup.removal_ops import delete_canonical
+from backfield_entities.cleanup.removal_ops import delete_canonical, retire_canonical
 from backfield_entities.cleanup.runs import open_run
+from backfield_entities.entities.linking.substrate_actions import (
+    dispose_orphan_substrate_without_requeue,
+    link_substrate_to_canonical_atomic,
+    unlink_substrate_from_canonical,
+)
 from backfield_entities.entities.location.geometry_apply import (
     GEOMETRY_EDITORIAL_OVERRIDE_KEY,
     NoGeographyToApplyError,
@@ -145,6 +152,9 @@ from stylebook_api.main import app
 from stylebook_api.routers.stylebook_canonicals import (
     PatchCanonicalGeometryBody,
     patch_canonical_location_geometry,
+)
+from stylebook_api.routers.stylebook_cleanup_actions import (
+    delete_empty_cleanup_canonical_location,
 )
 from worker.substrate.content.geography_guard import (
     DestructiveGeographyReplaceBlocked,
@@ -892,6 +902,29 @@ class _Shared:
             },
         )
 
+    def second_layer(self, place_id: int) -> Callable[[Session], None]:
+        """Link the place to a boundary of another layer. Returns a load that changes that layer."""
+        spec = replace(self.spec, key=f"{self.spec.key}-second")
+
+        def load(session: Session, shape: dict[str, Any]) -> None:
+            feature = BoundaryFeature(
+                external_id="Second", name="Second", unit_type="cdp", geometry=shape
+            )
+            load_boundary_layer(session, spec, [feature])
+
+        with Session(self.engine) as session:
+            load(session, _OLD_TOWN)
+            session.execute(
+                text(
+                    "UPDATE substrate_location SET boundary_id = (SELECT b.id "
+                    "FROM backfield_boundary b JOIN backfield_boundary_layer l "
+                    "ON l.id = b.layer_id WHERE l.key = :key) WHERE id = :id"
+                ),
+                {"key": spec.key, "id": place_id},
+            )
+            session.commit()
+        return lambda session: load(session, _NEW_TOWN)
+
     def linked_record(self) -> tuple[int, str]:
         """Commit a linked place and its record, both with a copy of the outline."""
         with Session(self.engine) as session:
@@ -1002,7 +1035,7 @@ def shared() -> Iterator[_Shared]:
                 session.execute(text(statement), {"id": state.project_id})
             delete_test_project_tree(session, state.project_id)
             session.execute(
-                text("DELETE FROM backfield_boundary_layer WHERE key = :key"),
+                text("DELETE FROM backfield_boundary_layer WHERE key LIKE :key || '%'"),
                 {"key": state.spec.key},
             )
             session.execute(
@@ -1232,6 +1265,160 @@ def test_an_edit_of_a_deleted_row_is_not_found(shared: _Shared, edit: str, gone:
             assert response.json()["updated_ids"] == []
         else:
             assert response.status_code == 404, response.text
+
+
+@pytest.mark.parametrize("edit", ["adopt", "apply"])
+def test_a_place_of_another_record_is_refused_before_the_record_is_locked(
+    shared: _Shared, edit: str
+) -> None:
+    """Another request holds the record, as a merge into it does, and then wants the place."""
+    place_id, record_id = shared.linked_record()
+    with Session(shared.engine) as session:
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        other = create_standalone_canonical(
+            session, stylebook_id=int(record.stylebook_id), label="Other"
+        )
+        other_id = str(other.id)
+        session.commit()
+    results: list[Any] = []
+
+    def work(session: Session) -> None:
+        record = session.get(StylebookLocationCanonical, record_id)
+        place = session.get(SubstrateLocation, place_id)
+        assert record is not None and place is not None
+        assert place.stylebook_location_canonical_id == record_id
+        if edit == "adopt":
+            with pytest.raises(LookupError):
+                adopt_saved_place_geometry(session, canon=record, place=place)
+            session.rollback()
+            return
+        results.append(
+            apply_canonical_geometry_to_substrates(
+                session,
+                canon=record,
+                substrate_ids=[place_id],
+                visible_project_ids=[shared.project_id],
+            )
+        )
+
+    with Session(shared.engine) as holder, Session(shared.engine) as mover:
+        mover.execute(
+            text(
+                "UPDATE substrate_location SET stylebook_location_canonical_id = :other "
+                "WHERE id = :id"
+            ),
+            {"other": other_id, "id": place_id},
+        )
+        holder.execute(
+            text("SELECT id FROM stylebook_location_canonical WHERE id = :id FOR NO KEY UPDATE"),
+            {"id": record_id},
+        )
+        thread, pid, errors = shared.start(work)
+        assert shared.wait_until_blocked(thread, pid)  # it waits for the place
+        mover.commit()
+        if edit == "adopt":
+            thread.join(10)  # it does not wait for the record
+            assert not thread.is_alive()
+        else:
+            holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            for _ in range(200):
+                with shared.engine.connect() as connection:
+                    blockers = connection.execute(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": pid}
+                    ).scalar_one()
+                if blockers == [holder_pid]:
+                    break
+                sleep(0.05)
+            assert blockers == [holder_pid]
+        holder.execute(
+            text("SELECT id FROM substrate_location WHERE id = :id FOR UPDATE NOWAIT"),
+            {"id": place_id},
+        ).one()
+        holder.commit()
+    thread.join(30)
+    assert errors == []
+    if edit == "apply":
+        assert results[0].updated_ids == ()
+        assert [(skip.id, skip.reason) for skip in results[0].skipped] == [(place_id, "not_linked")]
+
+
+_MANY = ("unlink", "link", "delete place", "retire", "delete project", "delete empty record")
+
+
+@pytest.mark.parametrize("change", _MANY)
+def test_a_load_of_two_layers_and_a_change_of_two_rows_take_turns(
+    shared: _Shared, change: str
+) -> None:
+    """The record is linked in the first layer, and its last place is linked in the second."""
+    place_id, record_id = shared.linked_record()
+    second = shared.second_layer(place_id)
+    with Session(shared.engine) as session:
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        stylebook_id = int(record.stylebook_id)
+        other = create_standalone_canonical(session, stylebook_id=stylebook_id, label="Other")
+        other_id = str(other.id)
+        if change == "delete empty record":
+            place = session.get(SubstrateLocation, place_id)
+            assert place is not None
+            place.stylebook_location_canonical_id = None
+        session.commit()
+
+    def work(session: Session) -> None:
+        place = session.get(SubstrateLocation, place_id)
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert place is not None and record is not None
+        if change == "unlink":
+            unlink_substrate_from_canonical(session, stylebook_id=stylebook_id, location=place)
+        elif change == "link":
+            link_substrate_to_canonical_atomic(
+                session,
+                stylebook_id=stylebook_id,
+                location=place,
+                target_canonical_id=other_id,
+            )
+        elif change == "delete place":
+            dispose_orphan_substrate_without_requeue(session, location=place, provenance="test")
+            session.rollback()  # the mentions of the test keep the place
+        elif change == "retire":
+            retire_canonical(
+                session,
+                cleanup_entity_models("locations"),
+                record,
+                stylebook_id=stylebook_id,
+                organization_id=shared.organization_id,
+                disposition="requeue",
+            )
+        elif change == "delete project":
+            delete_project(session, shared.project_id)
+            session.rollback()
+        else:
+            project = session.get(BackfieldProject, shared.project_id)
+            stylebook = session.get(Stylebook, stylebook_id)
+            assert project is not None and stylebook is not None
+            auth = {
+                "type": "session",
+                "user": session.get(BackfieldUser, shared.user_id),
+                "token_data": {},
+                "organization_id": shared.organization_id,
+                "org_role": "org_admin",
+                "is_admin": True,
+            }
+            delete_empty_cleanup_canonical_location(stylebook.slug, record_id, session, auth)
+
+    with Session(shared.engine) as loader:
+        shared.load(loader, _NEW_TOWN)  # holds the record
+        thread, pid, errors = shared.start(work)
+        assert shared.wait_until_blocked(thread, pid)
+        loader.execute(
+            text("SELECT id FROM substrate_location WHERE id = :id FOR UPDATE NOWAIT"),
+            {"id": place_id},
+        ).one()
+        second(loader)  # wants the place
+        loader.commit()
+    thread.join(30)
+    assert errors == []
 
 
 @pytest.mark.parametrize("captured", [False, True])

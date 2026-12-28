@@ -10,6 +10,11 @@ while it reads outlines, and a load changes a boundary and then its places. With
 could wait for each other. Take this lock before any lock on a place, and they cannot.
 
 Writers share the lock, so they do not wait for each other.
+
+One rule: a transaction that can lock more than one place or record takes this lock first, also
+when it reads no outline. A load locks the rows of several layers, one layer after the other. It
+could hold a record and wait for a place, while the other transaction holds the place and waits for
+the record. A transaction that changes only one of these rows cannot be part of such a circle.
 """
 
 from __future__ import annotations

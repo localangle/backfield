@@ -165,6 +165,10 @@ def retire_canonical(
 ) -> RemovalOutcome:
     """Make a canonical inactive, release its linked records, and close its open connections."""
     canonical_id = str(canonical.id)
+    if models.substrate is SubstrateLocation:
+        # The same lock order as in delete_canonical.
+        hold_boundary_shapes(session)
+        lock_places_linked_to_canonicals(session, [canonical_id])
     outcome = RemovalOutcome(canonical_id=canonical_id, label=str(canonical.label))
     records = linked_records_for_canonical(
         session, models, organization_id=organization_id, canonical_id=canonical_id

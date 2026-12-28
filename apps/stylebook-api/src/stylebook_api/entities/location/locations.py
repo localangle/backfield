@@ -24,7 +24,7 @@ from backfield_entities.entities.linking.substrate_actions import (
     unlink_substrate_from_canonical,
 )
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
-from backfield_entities.geo.boundary_lock import lock_shapes
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
@@ -696,6 +696,8 @@ def delete_location(
     if loc is None or int(loc.project_id) != int(proj.id):
         raise HTTPException(status_code=404, detail="Location not found")
 
+    # The delete can also change or remove the record of the place: see geo.boundary_lock.
+    hold_boundary_shapes(session)
     mention_filters: list[ColumnElement[bool]] = [
         SubstrateLocationMention.location_id == location_id,
         SubstrateLocationMention.deleted == false(),
