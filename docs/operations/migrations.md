@@ -20,6 +20,55 @@ those rows stay `backfield_s3_ingestion`. The command uses `BACKFIELD_DATABASE_U
 public `external_source` filters and facets use outlet names; `backfield_s3_ingestion` is no
 longer a facet value for repaired rows.
 
+## Copies of stored outlines
+
+A place that is linked to a stored boundary reads its shape from the boundary store (see
+[boundary containment](../architecture/boundary-containment.md#the-shape-of-a-linked-place)). Rows
+from before that change still have a full copy of the outline. Revision `banner_010_cache_boundary`
+adds the link to the location cache and removes no copy. An operator command removes them:
+
+```bash
+backfield boundaries remove-copies
+backfield boundaries remove-copies --apply
+```
+
+1. Run the migration.
+2. Deploy the APIs, and then the worker, or all of them together. The new worker writes no copy, and
+   it empties the copy of each place that it saves again. An older API reads the copies, so such a
+   place is missing from its searches and maps.
+3. Run the command without `--apply` and read the counts.
+4. Run it with `--apply`, before the next load of a boundary layer. A load that changes an outline
+   makes the old copy different from it, and the command then leaves the copy.
+
+The command is separate from the migration because the migration runs before the new code does. It
+covers saved places, Stylebook records, and location cache rows, commits after each batch, and is
+safe to repeat or to stop. It uses `BACKFIELD_DATABASE_URL_DIRECT`.
+
+A row changes only when its shape is exactly the stored outline. The report lists the ids of the
+rows with another shape, and they stay as they are: the shape can be one that a person drew, or a
+copy from before a layer was loaded again. No search or map reads it. The next story that links the
+place empties it. A cache row gets its link from the geocoder's answer that it keeps, when that
+boundary still exists and the project can see it.
+
+PostgreSQL reuses the freed space. `VACUUM FULL` on the three tables returns it to the disk, and it
+locks each table while it runs.
+
+To run older code again, put the copies back first. This is needed as soon as the new worker has
+run, also when the command has not. Stop the worker, run these statements, and then start the older
+code:
+
+```sql
+UPDATE substrate_location p
+SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
+FROM backfield_boundary b WHERE b.id = p.boundary_id;
+UPDATE stylebook_location_canonical p
+SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::jsonb
+FROM backfield_boundary b WHERE b.id = p.boundary_id;
+UPDATE substrate_location_cache p
+SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
+FROM backfield_boundary b WHERE b.id = p.boundary_id;
+```
+
 ## Connection knowledge-graph cutover
 
 Phase A connection redesign landed as schema revisions `077_conn_kg_phase_a` and

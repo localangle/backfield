@@ -214,6 +214,10 @@ follows the catalog shape. The next ingest of the same geocode finds the existin
 identity fingerprint and keeps the editorial geometry unless an authoritative geocode
 rejection clears it.
 
+A place that is linked to a stored boundary has a `boundary_id` and no shape on its row. Read the
+shape of a place with `backfield_entities.geo.place_shape`, never from `geometry` or `geometry_json`
+alone; see [boundary containment](../../architecture/boundary-containment.md#the-shape-of-a-linked-place).
+
 Every stored geometry has a `geometry_kind` on its row: `boundary`, `viewport_box`, `llm_box`,
 `caller_box`, or `line`. A point has no kind (NULL). An LLM estimate is always `llm_box`. A
 rectangle drawn in the Stylebook editor is `caller_box`. The kind is set when the row is written.

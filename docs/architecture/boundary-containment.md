@@ -58,7 +58,7 @@ Shares are areas on the spheroid (`geography`), so they do not depend on a local
 
 One predicate decides how a location relates to the search boundary. It is in `packages/backfield-entities/src/backfield_entities/geo/boundary_match.py`. Article search (`match_articles_in_boundary`), cell counts (`aggregate_article_geo_cells_in_boundary`), and canonical location search (`match_locations_in_boundary`) all use it. The point-and-radius search and the bbox search do not use it (see [Searching by point and radius](#searching-by-point-and-radius)).
 
-A location can name the stored boundary that it stands for, in `boundary_id` on `substrate_location` and `stylebook_location_canonical`. The geocode agent sets this link (see [Linking a place](#linking-a-place)). Deleting a boundary clears the link and keeps the location.
+A location can name the stored boundary that it stands for, in `boundary_id` on `substrate_location` and `stylebook_location_canonical`. The geocode agent sets this link (see [Linking a place](#linking-a-place)), and the shape of a linked location is the stored outline (see [The shape of a linked place](#the-shape-of-a-linked-place)). Deleting a boundary clears the link and keeps the location.
 
 | Location | Contained | Partial |
 |---|---|---|
@@ -98,7 +98,7 @@ A radius search asks what is near a point. The distance from a point to the stat
 
 The geocode agent decides the shape of an area before it asks any geocoder. An area is a country, state, county, city, neighborhood, region, natural place, road span, or political district. A street is a line, so it does not follow these rules.
 
-- **A boundary exists:** the place is linked to it. The agent's output has the link and not the outline, because the outline of a state is hundreds of kilobytes. The worker copies the outline to the location when it saves the place. If the boundary was removed in the meantime, the place is saved with no link and no shape.
+- **A boundary exists:** the place is linked to it. The agent's output has the link and not the outline, because the outline of a state is hundreds of kilobytes. The worker saves the link and no copy of the outline. If the boundary was removed in the meantime, the place is saved with no link and no shape.
 - **No boundary exists:** the agent abstains. The place keeps its name, type, and Stylebook identity, and has no geometry. It is not sent to review. If the place was saved earlier with a box, the box is removed, unless an editor chose it. A place that is already linked keeps its link. A bounding box from a geocoder or a language model is not stored, because it also covers the neighbors of the place.
 - **The lookup fails:** the place goes to review with the error. A failure is never recorded as "no boundary".
 
@@ -117,13 +117,48 @@ The lookup (`packages/backfield-entities/src/backfield_entities/geo/boundary_loo
 
 **Every write of a location's shape sets or clears the link.** `assign_geojson_geometry` clears it. `assign_geojson_geometry_exact_kind` requires the caller to state it.
 
-A location holds a copy of the outline. When a layer is loaded again with a changed shape, the copy does not change until the place is geocoded again. A search by stored boundary is not affected, because it reads the link. The point-and-radius search and the bbox search read the copy.
-
-When a boundary is deleted, a Stylebook record that was linked to it keeps the copy of the outline. The agent then reads the copy as a shape that an editor drew, and does not link the record again.
-
 A shared name can give the wrong unit. In Maryland, Bel Air, Chevy Chase, and Queen Anne are each a town and a Census designated place, and a mention with no county gets the town.
 
 The public article and location routes return no `geometry_json` for a linked place. They return its `geometry_type`. The cleanup routes return the outline, because an edit needs the values before and after.
+
+## The shape of a linked place
+
+An outline is stored once, in `backfield_boundary`. A saved place, a Stylebook record, or a location cache row that has a `boundary_id` has no shape of its own: `geometry` and `geometry_json` are empty. It keeps `geometry_type`, `geometry_kind`, and its map cell, which are small. A place with no link, such as a point, a street, or a shape that an editor drew, keeps its shape on its own row.
+
+**An empty `geometry` does not mean that a place has no shape.** Code that needs the shape reads it through `packages/backfield-entities/src/backfield_entities/geo/place_shape.py`:
+
+| To | Use |
+|---|---|
+| Read the GeoJSON of one row, or of a list of rows | `place_shape`, `place_shapes` |
+| Ask whether a loaded row has a shape | `row_has_shape` |
+| Keep the rows that have a shape, in a query | `has_shape` |
+| Search by radius or by box | `near_place_ctes` in `geo/radius_match.py` |
+
+- **The link decides.** When a linked row still has a shape of its own, that shape is not read.
+- **The searches test each outline once.** `near_place_ctes` finds the near boundaries first, and then the places that are linked to them. Outlines and own shapes each use the spatial index on their table. A search over `COALESCE` of the two shapes could not use an index.
+- **An editor who saves an unchanged outline keeps the link.** A changed shape goes on the row, and the link is cleared.
+- **An export of a Stylebook has the outline and not the link**, because another database has other boundary ids. An imported record therefore has a shape of its own.
+
+### When a layer is loaded again
+
+A changed outline is the new shape of every linked place at once. No place is geocoded again.
+
+- **The map cell** is stored on the place, so the load computes it again for each linked place, record, and cache row of a changed boundary, in the same transaction. The load report gives the number.
+- **The extent of a mention** is not computed again. The worker sets a container mention to `within_place` when the story also names a smaller place inside it, and it compares the shapes when it saves the story. A new outline can change that answer only when the line moves across a whole place. The extent is set again when the story is processed again.
+
+A new vintage is a new layer with new boundaries. A place stays linked to the old one until it is geocoded again, so do not delete an old layer while places are linked to it: each of them would lose its shape.
+
+### When a boundary is deleted
+
+The link is cleared, and the place has no shape. **A Stylebook record stays**, with its name, aliases, and stories. It is active, no radius, box, or cell search finds it, and the Stylebook check for missing geography lists it. An editor can draw a shape or merge the record. The record is not linked again on its own: a saved place gets a link when a later story names it, and a record does not take a shape from its saved places.
+
+The alternatives were to refuse the deletion, which would stop a layer from being loaded without a shape that its source removed, and to copy the outline to each place first. A copy looks like a shape that an editor drew, so nothing would replace it.
+
+A load that removes a boundary also empties the type, the kind, and the map cell of its places, and the load report gives the number. When an editor gave a saved place the outline of its record, the load also clears the mark that protects that choice, so that a later story can link the place again. A deletion by hand does none of this. No search returns such a place, because each one asks for a shape, but a place with the mark then stays without a shape until an editor changes it.
+
+### Removing the old copies
+
+Linked places used to hold a copy of the outline. [Database migrations](../operations/migrations.md#copies-of-stored-outlines) describes the command that removes the copies.
 
 ## The map cell of a place
 
@@ -135,7 +170,7 @@ Each location stores one H3 cell, not a set of cells that covers it. The cell co
 
 The point is inside the outline. The center of the cell can be outside it, because a cell is often larger than the place. The cell of Baltimore County has its center in Baltimore city.
 
-A stored cell does not change until the shape is written again.
+A stored cell changes when the shape is written again, and when a layer is loaded with a changed outline.
 
 ## Loading TIGER/Line
 
