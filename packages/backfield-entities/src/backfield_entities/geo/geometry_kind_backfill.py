@@ -44,6 +44,7 @@ from backfield_db import (
     SubstrateLocationCache,
 )
 from backfield_db.session import create_direct_engine
+from backfield_entities.entities.location.linked_locks import take_merge_turn
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.geo.geometry_kind import (
     GEOMETRY_KIND_BOUNDARY,
@@ -288,12 +289,14 @@ def _lock_primary_then_canonical(
 ) -> bool:
     """Lock the primary, then the canonical. Return True when the primary is unchanged.
 
-    Lock order, the same as the worker link and the canonical delete, after the stored outlines:
+    Lock order, the same as the worker link and the canonical delete, after the stored outlines
+    and the turn of a merge of the canonical:
     1. The primary saved place, FOR SHARE. Its label inputs are compared with the batch read.
     2. The canonical row, FOR UPDATE. The guarded UPDATE runs after this lock.
     ``between`` runs after step 1 and before step 2. Tests use it to start a writer.
     """
     hold_boundary_shapes(session)
+    take_merge_turn(session, [str(row_id)])
     still_current = True
     if primary_id is not None and primary is not None:
         still_current = _primary_unchanged_under_lock(session, primary_id, primary)

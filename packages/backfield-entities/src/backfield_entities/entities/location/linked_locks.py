@@ -62,14 +62,28 @@ def lock_for_removal(session: Session, record: StylebookLocationCanonical) -> No
 _MERGE_LOCK = 0x626D7267  # "bmrg"
 
 
+def take_merge_turn(session: Session, record_ids: Iterable[str]) -> None:
+    """Wait for each merge of these records, and keep the next one waiting. Not a lock on a row.
+
+    A merge locks a place that was linked to its source late, after it locked its target. So a
+    transaction that locks a place and then its record calls this before it locks the place.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        for record_id in sorted(set(record_ids)):
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(:kind, hashtext(:id))"),
+                {"kind": _MERGE_LOCK, "id": record_id},
+            )
+
+
 def lock_for_merge(
     session: Session, *, source: StylebookLocationCanonical, target: StylebookLocationCanonical
 ) -> None:
     """Lock and read again what a merge of ``source`` into ``target`` reads and writes.
 
     The order is the stored outlines, the two records against another merge, the places of the
-    source, and then the row of the target. Only merges take the lock on the two records. Without
-    it, a merge of A into B and one of B into A each wait for the other at the delete.
+    source, and then the row of the target. Without the lock on the two records, a merge of A into B
+    and one of B into A each wait for the other at the delete.
 
     The row of the source is read again and not locked. The merge locks its places once more
     before it deletes the source, and another writer can then hold a place while it waits for the
@@ -78,12 +92,7 @@ def lock_for_merge(
     Raises ``ValueError`` when one of the records is gone.
     """
     hold_boundary_shapes(session)
-    if session.get_bind().dialect.name == "postgresql":
-        for record_id in sorted((str(source.id), str(target.id))):
-            session.execute(
-                text("SELECT pg_advisory_xact_lock(:kind, hashtext(:id))"),
-                {"kind": _MERGE_LOCK, "id": record_id},
-            )
+    take_merge_turn(session, (str(source.id), str(target.id)))
     lock_places_linked_to_canonicals(session, [str(source.id)])
     try:
         lock_shapes(session, records=[target])

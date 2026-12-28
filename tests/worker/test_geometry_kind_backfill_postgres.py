@@ -947,3 +947,86 @@ def test_canonical_counts_for_labeled_raced_and_skipped_rows_across_batches(
     assert _kind(engine, StylebookLocationCanonical, canon_ok) == "llm_box"
     assert _kind(engine, StylebookLocationCanonical, canon_raced) is None
     assert _kind(engine, StylebookLocationCanonical, canon_none) is None
+
+
+@requires_postgres
+def test_a_merge_that_gets_a_late_place_does_not_deadlock_the_backfill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The primary place of the surviving record is linked to the other record during the merge.
+
+    The merge has the surviving record by then, and it still has to lock the place. The backfill
+    must not hold the place while it waits for the record.
+    """
+    import threading
+
+    from backfield_entities.entities.location import merge as merge_module
+    from backfield_entities.entities.location.persist import create_standalone_canonical
+
+    engine = make_test_engine(_DATABASE_URL, connect_args={"options": "-c lock_timeout=10s"})
+    with Session(engine) as session:
+        project_id, stylebook_id = _project(session, uuid4().hex[:8])
+        place = _location(session, project_id, "Late Place", _TILTED, "nominatim")
+        target = _canonical(session, stylebook_id, _TILTED, place)
+        other_record = create_standalone_canonical(session, stylebook_id=stylebook_id, label="S")
+        assign_geojson_geometry(session, other_record, _RECTANGLE)
+        source = str(other_record.id)
+        project = session.get(BackfieldProject, project_id)
+        assert project is not None
+        organization_id = int(project.organization_id)
+        session.commit()
+
+    outcome: list[str] = []
+
+    def backfill() -> None:
+        try:
+            with Session(engine) as session:
+                session.execute(text("SET application_name = 'late_place_backfill'"))
+                backfill_geometry_kind(session, BackfillScope(stylebook_id=stylebook_id))
+            outcome.append("done")
+        except Exception as exc:
+            outcome.append(f"{type(exc).__name__}: {exc}")
+
+    thread = threading.Thread(target=backfill)
+    real = merge_module.rewire_connections_for_canonical_merge
+
+    def link_the_place_and_start_the_backfill(*args: Any, **kwargs: Any) -> Any:
+        with Session(engine) as other:
+            late = other.get(SubstrateLocation, place)
+            assert late is not None
+            late.stylebook_location_canonical_id = source
+            late.geometry_kind = "boundary"
+            late.canonical_link_status = "linked"
+            other.add(late)
+            other.commit()
+        thread.start()
+        blocked = text(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'late_place_backfill' "
+            "AND wait_event_type = 'Lock'"
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with engine.connect() as connection:
+                if connection.execute(blocked).scalar_one():
+                    return real(*args, **kwargs)
+            time.sleep(0.02)
+        raise AssertionError("the backfill did not wait")
+
+    monkeypatch.setattr(
+        merge_module,
+        "rewire_connections_for_canonical_merge",
+        link_the_place_and_start_the_backfill,
+    )
+    with Session(engine) as session:
+        result = merge_module.merge_location_canonical_into(
+            session,
+            stylebook_id=stylebook_id,
+            organization_id=organization_id,
+            source_canonical_id=source,
+            target_canonical_id=target,
+            geometry_winner="source",  # so the merge has written the surviving record
+        )
+        session.commit()
+    thread.join(timeout=20)
+    assert (outcome, result.relinked_substrate_count) == (["done"], 1)
+    assert _kind(engine, StylebookLocationCanonical, target) == "viewport_box"  # of the source
