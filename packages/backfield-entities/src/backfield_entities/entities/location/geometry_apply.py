@@ -142,6 +142,30 @@ def apply_canonical_geometry_to_substrates(
     )
 
 
+def adopt_saved_place_geometry(
+    session: Session, *, canon: StylebookLocationCanonical, place: SubstrateLocation
+) -> bool:
+    """Give a record the geography of one of its saved places. False when the place has none.
+
+    A place that is linked to a stored boundary gives the link. The shape does not come from the
+    caller, because a shape that an editor saw on a map can be older than the outline.
+    """
+    hold_linked_outline(session, canon)
+    hold_linked_outline(session, place)
+    shape = place_shape(session, place)
+    if shape is None:
+        return False
+    # An identical shape keeps the record's own kind, and its link when the place has none.
+    unchanged = same_geometry_shape(shape, place_shape(session, canon))
+    owner = canon if unchanged and place.boundary_id is None else place
+    assign_geojson_geometry_exact_kind(
+        session, canon, shape, kind=owner.geometry_kind, boundary_id=owner.boundary_id
+    )
+    canon.updated_at = datetime.now(UTC)
+    session.add(canon)
+    return True
+
+
 def _purge_matching_location_cache_rows(
     session: Session,
     *,

@@ -22,6 +22,7 @@ from backfield_entities.catalog.search import catalog_label_alias_ilike_filter
 from backfield_entities.cleanup.edit_ops import UI_RENAME_ALIAS_PROVENANCE, apply_field_edits
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.location.geometry_apply import (
+    adopt_saved_place_geometry,
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
@@ -137,6 +138,10 @@ class PatchCanonicalGeometryBody(BaseModel):
     # Only the drawing editor sends a label, and it can only say "caller_box". Any other
     # kind is derived from the shape, so a client cannot label an estimate as a boundary.
     geometry_kind: Literal["caller_box"] | None = None
+
+
+class AdoptSavedPlaceGeometryBody(BaseModel):
+    substrate_location_id: int
 
 
 class ApplyCanonicalGeometryBody(BaseModel):
@@ -586,6 +591,30 @@ def patch_canonical_location(
     )
 
 
+def _record_geometry_update(
+    session: Session, *, stylebook_id: int, auth: dict[str, Any], canon: StylebookLocationCanonical
+) -> None:
+    log_stylebook_activity_safe(
+        session,
+        stylebook_id=stylebook_id,
+        actor_type="user",
+        actor_user_id=_created_by_user_id(auth),
+        source="manual_ui",
+        event_type=EVENT_CANONICAL_UPDATED,
+        entity_type="location",
+        entity_id=str(canon.id),
+        entity_label=str(canon.label),
+        payload_json={"geometry_updated": True},
+    )
+    record_canonical_updated(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type="location",
+        canonical_id=str(canon.id),
+        label=str(canon.label),
+    )
+
+
 @router.patch(
     "/{stylebook_slug}/canonical-locations/{canonical_id}/geometry",
     response_model=dict[str, str],
@@ -627,26 +656,48 @@ def patch_canonical_location_geometry(
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     canon.updated_at = datetime.now(UTC)
-    log_stylebook_activity_safe(
-        session,
-        stylebook_id=int(sb.id),
-        actor_type="user",
-        actor_user_id=_created_by_user_id(auth),
-        source="manual_ui",
-        event_type=EVENT_CANONICAL_UPDATED,
-        entity_type="location",
-        entity_id=str(canon.id),
-        entity_label=str(canon.label),
-        payload_json={"geometry_updated": True},
-    )
-    record_canonical_updated(
-        session,
-        stylebook_id=int(sb.id),
-        entity_type="location",
-        canonical_id=str(canon.id),
-        label=str(canon.label),
-    )
+    _record_geometry_update(session, stylebook_id=int(sb.id), auth=auth, canon=canon)
     session.add(canon)
+    session.commit()
+    return {"message": "ok", "id": str(canon.id)}
+
+
+@router.post(
+    "/{stylebook_slug}/canonical-locations/{canonical_id}/geometry/adopt-from-substrate",
+    response_model=dict[str, str],
+)
+def adopt_canonical_location_geometry_from_substrate(
+    stylebook_slug: str,
+    canonical_id: str,
+    body: AdoptSavedPlaceGeometryBody,
+    session: Session = Depends(get_session),
+    auth: dict[str, Any] = Depends(get_auth),
+) -> dict[str, str]:
+    """Give the record the geography that one of its saved places has now."""
+    require_stylebook_edit_access(session, auth=auth, stylebook_slug=stylebook_slug)
+    sb = require_stylebook_by_slug_in_auth_org(session, auth=auth, stylebook_slug=stylebook_slug)
+    if sb.id is None:
+        raise HTTPException(status_code=404, detail="Stylebook not found")
+    canon = session.get(StylebookLocationCanonical, canonical_id)
+    if canon is None or int(canon.stylebook_id) != int(sb.id):
+        raise HTTPException(status_code=404, detail="Canonical location not found")
+    project_ids = optional_project_filter_to_ids(
+        session, auth=auth, project_slug=None, organization_id=int(sb.organization_id)
+    )
+    place = session.get(SubstrateLocation, body.substrate_location_id)
+    if (
+        place is None
+        or int(place.project_id) not in project_ids
+        or str(place.stylebook_location_canonical_id or "") != str(canon.id)
+    ):
+        raise HTTPException(status_code=404, detail="Saved place not found for this location")
+    try:
+        adopted = adopt_saved_place_geometry(session, canon=canon, place=place)
+    except GeometryBindError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not adopted:
+        raise HTTPException(status_code=400, detail="This saved place has no geography")
+    _record_geometry_update(session, stylebook_id=int(sb.id), auth=auth, canon=canon)
     session.commit()
     return {"message": "ok", "id": str(canon.id)}
 

@@ -191,18 +191,19 @@ export async function replaceSavedPlaceMentionOccurrences(
   )
 }
 
-export async function updateStylebookCanonicalGeometry(
+/** Give the Stylebook place the geography that this story's saved place has now. */
+export async function adoptSavedPlaceGeometry(
   canonicalId: string,
   stylebookSlug: string,
-  geometryJson: Record<string, unknown> | null,
+  savedPlaceId: number,
 ): Promise<void> {
   await stylebookJsonFetch<{ message: string; id: string }>(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
       canonicalId,
-    )}/geometry`,
+    )}/geometry/adopt-from-substrate`,
     {
-      method: 'PATCH',
-      body: JSON.stringify({ geometry_json: geometryJson }),
+      method: 'POST',
+      body: JSON.stringify({ substrate_location_id: savedPlaceId }),
     },
   )
 }

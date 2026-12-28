@@ -286,6 +286,20 @@ export async function updateCanonicalLocationGeometry(
   )
 }
 
+/** Give the Stylebook location the geography that the saved place has now. */
+export async function adoptSavedPlaceGeometry(
+  canonicalId: string,
+  stylebookSlug: string,
+  savedPlaceId: number,
+): Promise<{ message: string; id: string }> {
+  return stylebookJsonFetch<{ message: string; id: string }>(
+    `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
+      canonicalId,
+    )}/geometry/adopt-from-substrate`,
+    { method: "POST", body: JSON.stringify({ substrate_location_id: savedPlaceId }) },
+  )
+}
+
 export interface ApplyCanonicalGeometryResult {
   updated_ids: number[]
   skipped: Array<{ id: number; reason: string }>

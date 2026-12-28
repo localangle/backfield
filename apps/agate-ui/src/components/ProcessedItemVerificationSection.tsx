@@ -63,8 +63,8 @@ import {
   deleteSavedPlace,
   replaceSavedPlaceMentionOccurrences,
   updateSavedPlace,
+  adoptSavedPlaceGeometry,
   updateSavedPlaceGeometry,
-  updateStylebookCanonicalGeometry,
 } from '@/lib/stylebookLocationsApi'
 import {
   appendUserAddedPlaceToOverlay,
@@ -673,14 +673,14 @@ export function ProcessedItemVerificationSection({
         const anchor = getMergedRowAnchor(row)
         const freshRow = (fresh.merged_locations ?? []).find((r) => getMergedRowAnchor(r) === anchor)
         const loc = freshRow?.location as Record<string, unknown> | undefined
-        const geom = extractGeometryFromPlace(loc ?? null)
-        if (!geom) {
+        const savedPlaceId = freshRow ? getMergedRowPersistedLocationId(freshRow) : null
+        if (savedPlaceId === null || !extractGeometryFromPlace(loc ?? null)) {
           showError('This story’s place does not have saved geography to adopt.', {
             title: 'Adopt for Stylebook',
           })
           return
         }
-        await updateStylebookCanonicalGeometry(canonicalId, stylebookSlug, geom)
+        await adoptSavedPlaceGeometry(canonicalId, stylebookSlug, savedPlaceId)
         const updated = await getProcessedItem(runId, item.id)
         onItemUpdated(updated)
         if (anchor) {

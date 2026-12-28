@@ -1258,6 +1258,70 @@ def test_only_a_redrawn_outline_is_stored_on_the_row(
         assert row.boundary_id == (None if redrawn else boundary_id)
 
 
+def test_a_record_adopts_the_geography_that_its_place_has_now(
+    world: _World, client: TestClient
+) -> None:
+    session = world.session
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    boundary_id = layer.boundary_id()
+    stylebook = session.get(Stylebook, world.stylebook_id)
+    assert stylebook is not None
+    url = (
+        f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}"
+        "/geometry/adopt-from-substrate"
+    )
+
+    def adopt(saved_place: SubstrateLocation) -> int:
+        session.flush()
+        status = client.post(url, json={"substrate_location_id": saved_place.id}).status_code
+        session.refresh(record)
+        return status
+
+    # The record has another shape, and the layer was loaded again after the editor saw the place.
+    assign_geojson_geometry(session, record, _OUTLINE)
+    layer.load(("Town", _NEW_TOWN))
+    assert adopt(place) == 200
+    assert (record.boundary_id, record.geometry_json) == (boundary_id, None)
+    assert record.geometry_kind == "boundary"
+    assert place_shape(session, record) == place_shape(session, place) is not None
+    assert (record.h3_cell, record.h3_resolution) == apply_h3_fields(geometry_json=_NEW_TOWN)
+
+    # The same shape without a link: the record keeps the link, or takes the one of the place.
+    copy = _place(world, "Copy", place_shape(session, place) or {})
+    copy.stylebook_location_canonical_id = str(record.id)
+    assert adopt(copy) == 200
+    assert record.boundary_id == boundary_id
+    assign_geojson_geometry(session, record, place_shape(session, place))
+    assert record.boundary_id is None
+    assert adopt(place) == 200
+    assert (record.boundary_id, record.geometry_kind) == (boundary_id, "boundary")
+
+    # A shape that an editor drew on the place replaces the link.
+    assign_geojson_geometry(session, copy, _point(-76.4, 39.1))
+    assert adopt(copy) == 200
+    assert (record.boundary_id, record.geometry_json) == (None, _point(-76.4, 39.1))
+
+    before = record.geometry_json
+    assign_geojson_geometry(session, copy, None)
+    assert adopt(copy) == 400
+    assert adopt(_place(world, "Of no record", _point(-76.0, 39.0))) == 404
+    elsewhere = _place(world, "Elsewhere", _point(-76.0, 39.0))
+    elsewhere.stylebook_location_canonical_id = str(record.id)
+    organization_id = _organization(session)
+    other = BackfieldProject(
+        **project_ownership_fields(session, organization_id),
+        organization_id=organization_id,
+        name="Other",
+        slug=uuid4().hex,
+    )
+    session.add(other)
+    session.flush()
+    elsewhere.project_id = int(other.id)  # type: ignore[arg-type]
+    assert adopt(elsewhere) == 404
+    assert record.geometry_json == before
+
+
 # --- the worker --------------------------------------------------------------
 
 

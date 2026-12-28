@@ -179,6 +179,8 @@ export default function LocationGeographySection({
   const orgMapDefault = useOrgMapDefaultViewport()
   const [geometryEditing, setGeometryEditing] = useState(false)
   const [geometryDraft, setGeometryDraft] = useState<Record<string, unknown> | null>(geometry)
+  // The shape as it was when editing began. `geometry` can change while the editor is open.
+  const [geometryAtStart, setGeometryAtStart] = useState<Record<string, unknown> | null>(geometry)
   const [geometrySaving, setGeometrySaving] = useState(false)
   const [geometryAddMode, setGeometryAddMode] = useState<"point" | "rectangle" | null>(null)
   const [rectanglePreview, setRectanglePreview] = useState<{
@@ -228,14 +230,16 @@ export default function LocationGeographySection({
   const saveGeometry = async () => {
     setGeometrySaving(true)
     try {
-      // A shape changed by hand in the editor is a caller box. An unchanged shape keeps no new label.
-      const drawnInEditor = !sameGeometry(geometryDraft, geometry)
-      await updateCanonicalLocationGeometry(
-        canonicalId,
-        stylebookSlug,
-        geometryDraft,
-        drawnInEditor ? "caller_box" : undefined,
-      )
+      // An unchanged shape is not sent. The stored one can be newer, and it would be replaced.
+      if (!sameGeometry(geometryDraft, geometryAtStart)) {
+        // A shape changed by hand in the editor is a caller box.
+        await updateCanonicalLocationGeometry(
+          canonicalId,
+          stylebookSlug,
+          geometryDraft,
+          "caller_box",
+        )
+      }
       setGeometryEditing(false)
       setGeometryAddMode(null)
       setRectanglePreview(null)
@@ -406,6 +410,7 @@ export default function LocationGeographySection({
                 variant="outline"
                 onClick={() => {
                   setGeometryDraft(geometry)
+                  setGeometryAtStart(geometry)
                   setGeometryAddMode(null)
                   setRectanglePreview(null)
                   setGeometryEditing(true)

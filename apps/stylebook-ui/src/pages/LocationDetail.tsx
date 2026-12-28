@@ -54,7 +54,7 @@ import {
 } from "@/components/ui/dialog"
 import { SimilarCanonicalNotice } from "@/components/SimilarCanonicalNotice"
 import { LeafletMap } from "@backfield/ui/LeafletMap"
-import { updateCanonicalLocationGeometry } from "@/lib/stylebook-api/locations"
+import { adoptSavedPlaceGeometry } from "@/lib/stylebook-api/locations"
 import { mergeCleanupLocationCanonical } from "@/lib/stylebook-api/cleanup"
 import { profileLinesForLocation } from "@/lib/connectionGraphEntityProfile"
 import { useOrgMapDefaultViewport } from "@/lib/useOrgMapDefaultViewport"
@@ -350,7 +350,7 @@ export default function LocationDetail() {
     if (!substrateGeometryJson || typeof substrateGeometryJson !== "object") return
     setAdoptingSubstrateGeometry(true)
     try {
-      await updateCanonicalLocationGeometry(canonical.id, stylebookSlug, substrateGeometryJson)
+      await adoptSavedPlaceGeometry(canonical.id, stylebookSlug, substrateGeometrySubstrate.id)
       await loadCanonical(canonical.id, stylebookSlug, true)
       setSubstrateGeometryOpen(false)
     } catch (e) {
