@@ -229,9 +229,10 @@ export default function LocationGeographySection({
 
   const saveGeometry = async () => {
     setGeometrySaving(true)
+    const changed = !sameGeometry(geometryDraft, geometryAtStart)
     try {
       // An unchanged shape is not sent. The stored one can be newer, and it would be replaced.
-      if (!sameGeometry(geometryDraft, geometryAtStart)) {
+      if (changed) {
         // A shape changed by hand in the editor is a caller box.
         await updateCanonicalLocationGeometry(
           canonicalId,
@@ -244,8 +245,9 @@ export default function LocationGeographySection({
       setGeometryAddMode(null)
       setRectanglePreview(null)
       await onGeometrySaved()
-      // A deleted shape is not applied: the saved places keep theirs.
-      if (geometryDraft) await openApplyDialog({ quietIfEmpty: true })
+      // A deleted shape is not applied: the saved places keep theirs. Nor is an unchanged one: the
+      // stored shape can be newer than the one that the editor saw.
+      if (changed && geometryDraft) await openApplyDialog({ quietIfEmpty: true })
     } catch (e) {
       console.error(e)
       const msg =

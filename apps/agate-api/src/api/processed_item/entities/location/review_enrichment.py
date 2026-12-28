@@ -156,8 +156,9 @@ def _apply_persisted_geometry_to_place(
     because its boundary was removed, and no search finds it by the old one.
     """
     out = copy.deepcopy(place)
+    # The review reads this one first, so a shape of the run or of the notes would hide the other.
+    out.pop("geometry", None)
     if geometry is None:
-        out.pop("geometry", None)
         shown = out.get("geocode")
         if isinstance(shown, dict) and isinstance(shown.get("result"), dict):
             shown["result"].pop("geometry", None)

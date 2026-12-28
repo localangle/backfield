@@ -82,22 +82,23 @@ export function previewReviewRow(
   const location = row.location as Record<string, unknown> | undefined
   if (!location || !patch) return row
   const merged = shallowMergePlacePatch(location, patch)
-  const geocode = patch.geocode
-  if (
-    getMergedRowPersistedLocationId(row) === null ||
-    !geocode ||
-    typeof geocode !== 'object' ||
-    Array.isArray(geocode)
-  ) {
-    return { ...row, location: merged }
-  }
-  const { result, ...rest } = geocode as Record<string, unknown>
-  const saved: Record<string, unknown> =
-    result && typeof result === 'object' && !Array.isArray(result) ? { ...result } : {}
-  delete saved.geometry
+  if (getMergedRowPersistedLocationId(row) === null) return { ...row, location: merged }
+
+  // The notes can hold a geography in either place, or no geocode at all.
+  const { geometry: _noted, ...shown } = merged
   const geometry = extractGeometryFromPlace(location)
-  if (geometry) saved.geometry = geometry
-  return { ...row, location: { ...merged, geocode: { ...rest, result: saved } } }
+  const geocode = shown.geocode
+  if (geocode && typeof geocode === 'object' && !Array.isArray(geocode)) {
+    const { result, ...rest } = geocode as Record<string, unknown>
+    const saved: Record<string, unknown> =
+      result && typeof result === 'object' && !Array.isArray(result) ? { ...result } : {}
+    delete saved.geometry
+    if (geometry) saved.geometry = geometry
+    shown.geocode = { ...rest, result: saved }
+  } else if (geometry) {
+    shown.geometry = geometry
+  }
+  return { ...row, location: shown }
 }
 
 export function getMergedRowStylebookCanonicalId(row: Record<string, unknown>): string | null {

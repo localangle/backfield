@@ -111,6 +111,18 @@ describe('previewReviewRow', () => {
     expect(patch.geocode.result.geometry).toEqual(drawn)
   })
 
+  it.each([
+    ['at the top', { geometry: drawn }],
+    ['at the top and in the geocode', { ...patch, geometry: drawn }],
+    ['with an empty geocode', { geocode: null }],
+    ['with a geocode without a result', { geocode: { geocode_type: 'manual', result: null } }],
+  ])('keeps the geography of the saved place for a note %s', (_where, noted) => {
+    const show = (r: Record<string, unknown>) =>
+      extractGeometryFromPlace(previewReviewRow(r, noted).location as never)
+    expect(show(row(7, outline))).toEqual(outline)
+    expect(show(row(7))).toBeNull()
+  })
+
   it('shows the drawn geography of a place that is not saved', () => {
     expect(shown(row(null, outline))).toEqual(drawn)
   })

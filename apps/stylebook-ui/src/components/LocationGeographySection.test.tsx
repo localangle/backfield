@@ -73,6 +73,13 @@ describe("LocationGeographySection", () => {
     await waitFor(() => expect(onGeometrySaved).toHaveBeenCalled())
     expect(updateCanonicalLocationGeometry).not.toHaveBeenCalled()
     expect(await screen.findByRole("button", { name: "Edit geography" })).toBeInTheDocument()
+    // Nor does it offer to apply the newer shape, which the editor did not see. The editor can
+    // still ask for it from the page.
+    const apply = await screen.findByRole("button", { name: "Apply to linked saved places" })
+    expect(apply).toBeEnabled()
+    expect(listCanonicalLinkedSubstrates).not.toHaveBeenCalled()
+    fireEvent.click(apply)
+    await waitFor(() => expect(listCanonicalLinkedSubstrates).toHaveBeenCalledTimes(1))
   })
 
   it("does not offer to apply a deleted shape to the saved places", async () => {
@@ -103,5 +110,6 @@ describe("LocationGeographySection", () => {
       drawn,
       "caller_box",
     )
+    await waitFor(() => expect(listCanonicalLinkedSubstrates).toHaveBeenCalledTimes(1))
   })
 })
