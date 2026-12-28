@@ -80,6 +80,7 @@ def test_west_virginia_district_is_not_read_as_virginia() -> None:
         ("Orlando, Fla.", "Orlando", "FL", "US"),
         ("Orlando, Fla", "Orlando", "FL", "US"),
         ("Orlando, Fla., USA", "Orlando", "FL", "US"),
+        ("Orlando, Fla., US", "Orlando", "FL", "US"),
         ("Little Rock, Ark.", "Little Rock", "AR", "US"),
         ("Little Rock, Ark", "Little Rock", "AR", "US"),
         ("Portland, Ore.", "Portland", "OR", "US"),
