@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   deleteCanonicalLocation,
@@ -101,6 +101,8 @@ export default function LocationDetail() {
   const [substrateGeometryJson, setSubstrateGeometryJson] = useState<Record<string, unknown> | null>(
     null,
   )
+  // Counts the previews, so that a late answer for an earlier place does not replace this one.
+  const substrateGeometryRequest = useRef(0)
   const [adoptingSubstrateGeometry, setAdoptingSubstrateGeometry] = useState(false)
   const [mergingSimilarId, setMergingSimilarId] = useState<string | null>(null)
 
@@ -328,18 +330,21 @@ export default function LocationDetail() {
         showError("Missing project for this linked place.")
         return
       }
+      const request = ++substrateGeometryRequest.current
       setSubstrateGeometrySubstrate(sub)
       setSubstrateGeometryJson(null)
       setSubstrateGeometryOpen(true)
       setSubstrateGeometryLoading(true)
       try {
         const row = await getLocation(sub.id, sub.project_slug)
+        if (request !== substrateGeometryRequest.current) return
         const g = (row.geometry_json as Record<string, unknown> | undefined) ?? null
         setSubstrateGeometryJson(g)
       } catch (e) {
+        if (request !== substrateGeometryRequest.current) return
         showError(e instanceof Error ? e.message : "Could not load substrate geometry")
       } finally {
-        setSubstrateGeometryLoading(false)
+        if (request === substrateGeometryRequest.current) setSubstrateGeometryLoading(false)
       }
     },
     [showError],
@@ -527,6 +532,7 @@ export default function LocationDetail() {
       geography={
         canonical && stylebookSlug ? (
           <LocationGeographySection
+            key={canonical.id} // a draft or a list of places must not go over to another location
             canonicalId={canonical.id}
             stylebookSlug={stylebookSlug}
             geometry={geometry}
