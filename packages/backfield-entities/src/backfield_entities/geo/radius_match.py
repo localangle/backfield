@@ -58,6 +58,7 @@ def near_place_ctes(
     distance_sql: str,
     units_must_fit: bool,
     measure: bool = False,
+    contain: bool = True,
 ) -> str:
     """Two CTEs that find the rows of ``table`` near ``search_area``. Read ``near_place``.
 
@@ -66,7 +67,8 @@ def near_place_ctes(
     - ``id``
     - ``by_distance``: false for a unit of government when ``units_must_fit`` is true. It then
       matches only when it is contained.
-    - ``is_contained``: the area covers the whole shape.
+    - ``is_contained``: the area covers the whole shape. Always false without ``contain``, for a
+      search that does not use it.
     - ``meters`` from the area, only with ``measure``.
 
     The query must define ``search_area`` first, with one row: ``geom`` (geography) for the
@@ -78,7 +80,8 @@ def near_place_ctes(
 
     def columns(shape: str) -> str:
         meters = f", ST_Distance({shape}::geography, sa.geom) AS meters" if measure else ""
-        return f"ST_CoveredBy({shape}, sa.area) AS is_contained{meters}"
+        is_contained = f"ST_CoveredBy({shape}, sa.area)" if contain else "false"
+        return f"{is_contained} AS is_contained{meters}"
 
     by_distance = "NOT ut.is_administrative" if units_must_fit else "true"
     return f"""

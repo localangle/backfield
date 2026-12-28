@@ -237,6 +237,7 @@ def _postgres_geo_ids(
             distance_sql=distance_sql,
             units_must_fit=is_point,
             measure=is_point,
+            contain=is_point,
         )
         + """
         SELECT slc.id

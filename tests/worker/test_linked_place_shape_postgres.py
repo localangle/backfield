@@ -5,7 +5,8 @@ place with no shape. So each reader has a test here with a place that holds the 
 else.
 
 The searches are compared with ``_Reference``: queries that read the shape from a copy on the row,
-which is how the searches worked when a linked place had one.
+which is how the searches worked when a linked place had one. They are also compared with
+``data/searches_with_outline_copies.json``: the answers of that earlier code for the same places.
 
 These tests need ``BACKFIELD_DATABASE_URL_DIRECT`` pointing at PostgreSQL with PostGIS, migrated to
 head. Each test runs inside one outer transaction that is rolled back.
@@ -16,6 +17,7 @@ head. Each test runs inside one outer transaction that is rolled back.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -231,6 +233,7 @@ def _own_shapes(world: _World, table: str) -> int:
 
 # --- the searches ------------------------------------------------------------
 
+_EARLIER_ANSWERS = Path(__file__).parent / "data" / "searches_with_outline_copies.json"
 _CENTERS = {"in the city": (-76.45, 39.05), "in the town": (-76.45, 39.55), "far": (-75.0, 38.0)}
 _RADII = (1.0, 6.0, 12.0, 60.0, 400.0)
 _BOXES = {
@@ -381,6 +384,44 @@ def _searches(world: _World) -> dict[str, list[Any]]:
     return found
 
 
+def _named_searches(world: _World) -> dict[str, str]:
+    """``_searches`` with names for ids. ``Pier:cnw`` is three articles about the pier, by extent:
+    coextensive, none, and within_place.
+    """
+    names = {
+        article_id: (name, (extent or "none")[0])
+        for article_id, name, extent in world.session.execute(
+            text(
+                "SELECT m.article_id, p.name, m.extent FROM substrate_location_mention m "
+                "JOIN substrate_location p ON p.id = m.location_id WHERE p.project_id = :id"
+            ),
+            {"id": world.project_id},
+        )
+    }
+    labels = {
+        str(row.id): row.label
+        for row in world.session.exec(
+            select(StylebookLocationCanonical).where(
+                StylebookLocationCanonical.stylebook_id == world.stylebook_id
+            )
+        )
+    }
+    found: dict[str, str] = {}
+    for key, rows in _searches(world).items():
+        if key.startswith("records"):
+            found[key] = " > ".join(labels[row] for row in rows)
+            continue
+        extents: dict[str, list[str]] = {}
+        for row in rows:
+            is_cell = key.startswith("cells")
+            name, extent = names[row[0] if is_cell else row[1]]
+            extents.setdefault(f"{name} {row[1]}" if is_cell else name, []).append(extent)
+        found[key] = " | ".join(
+            f"{name}:{''.join(sorted(extents[name]))}" for name in sorted(extents)
+        )
+    return found
+
+
 def _boundary_searches(world: _World, boundary_ids: list[int]) -> list[Any]:
     session, project_id = world.session, world.project_id
     whole = PublicArticleGeoCellsParams(0, 0, 0, 0)
@@ -445,6 +486,8 @@ def test_each_search_gives_the_same_result_with_the_copy_and_without_it(world: _
     assert all(_own_shapes(world, table) == 0 for table in _TABLES)
     without_copies = _searches(world)
     boundary_without_copies = _boundary_searches(world, linked)
+    # The answers of the code from when each linked row had a copy, for the same places.
+    assert _named_searches(world) == json.loads(_EARLIER_ANSWERS.read_text())
 
     _put_copies_back(world)
     assert _own_shapes(world, "substrate_location") == 6
