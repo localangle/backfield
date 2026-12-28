@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { adoptSavedPlaceGeometry, isShapeChangedError } from './stylebookLocationsApi'
+import { adoptSavedPlaceGeometry, isOutdatedAdoptionError } from './stylebookLocationsApi'
 
 describe('adoptSavedPlaceGeometry', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('names the saved place and sends the shape that the review read', async () => {
+  it('names the saved place and sends the shape that it gets', async () => {
     const fetchMock = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) =>
         new Response(JSON.stringify({ message: 'ok', id: 'town' }), {
@@ -28,12 +28,13 @@ describe('adoptSavedPlaceGeometry', () => {
 
   it.each([
     [409, true],
+    [404, true],
     [400, false],
-  ])('says for the answer %i if the shape changed', async (status, changed) => {
+  ])('says for the answer %i if the review is out of date', async (status, outdated) => {
     const answer = new Response(JSON.stringify({ detail: 'Look again.' }), { status })
     vi.stubGlobal('fetch', vi.fn(async () => answer))
     const error: unknown = await adoptSavedPlaceGeometry('town', 'default', 7, {}).catch((e) => e)
     expect((error as Error).message).toBe('Look again.')
-    expect(isShapeChangedError(error)).toBe(changed)
+    expect(isOutdatedAdoptionError(error)).toBe(outdated)
   })
 })

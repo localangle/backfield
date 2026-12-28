@@ -7,6 +7,7 @@ import {
   resolveProcessedItemArticleId,
   resolveStylebookSlugForLinkedRow,
   shouldShowAdoptForStylebook,
+  adoptionOfRow,
   previewReviewRow,
 } from './reviewRow'
 import { extractGeometryFromPlace } from './placeGeometry'
@@ -83,6 +84,28 @@ describe('processedItemReviewRow', () => {
     expect(resolveStylebookSlugForLinkedRow(row, 'default')).toBe('illinois-stylebook')
     expect(resolveStylebookSlugForLinkedRow(row, null)).toBe('illinois-stylebook')
     expect(resolveStylebookSlugForLinkedRow({ anchor: 'a' }, 'default')).toBe('default')
+  })
+})
+
+describe('adoptionOfRow', () => {
+  const shape = { type: 'Point', coordinates: [1, 2] }
+  const row = {
+    persisted_location_id: 42,
+    stylebook_location_canonical_id: 'uuid-1',
+    stylebook_link: { label: 'Hall', geometry: { type: 'Point', coordinates: [8, 9] } },
+    location: { geocode: { result: { geometry: shape } } },
+  }
+
+  it('takes the ids and the shape of the saved place, not the one of the Stylebook place', () => {
+    expect(adoptionOfRow(row)).toEqual({ canonicalId: 'uuid-1', savedPlaceId: 42, shape })
+  })
+
+  it.each([
+    { persisted_location_id: null },
+    { stylebook_location_canonical_id: null },
+    { location: {} },
+  ])('has nothing to send for %o', (missing) => {
+    expect(adoptionOfRow({ ...row, ...missing })).toBeNull()
   })
 })
 

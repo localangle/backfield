@@ -200,14 +200,17 @@ export async function replaceSavedPlaceMentionOccurrences(
   )
 }
 
-/** True when the API changed nothing, because the shape is not the one that the page sent. */
-export function isShapeChangedError(error: unknown): boolean {
-  return error instanceof StylebookApiError && error.status === 409
+/**
+ * True when the API changed nothing, because the review is out of date: the saved place has another
+ * shape (409), or it is gone or belongs to another Stylebook place (404).
+ */
+export function isOutdatedAdoptionError(error: unknown): boolean {
+  return error instanceof StylebookApiError && [404, 409].includes(error.status)
 }
 
 /**
  * Give the Stylebook place the geography that this story's saved place has now. The API answers
- * 409 when that is not the shape that the review read last.
+ * 409 when that is not the shape that the review showed.
  */
 export async function adoptSavedPlaceGeometry(
   canonicalId: string,

@@ -164,6 +164,22 @@ export function shouldShowAdoptForStylebook(row: Record<string, unknown>): boole
   ) !== null
 }
 
+/**
+ * What "Adopt for Stylebook" sends for a row: the ids and the shape that the review shows. Read it
+ * before the editor confirms, and never from a later answer, which can have another shape.
+ */
+export function adoptionOfRow(row: Record<string, unknown>): {
+  canonicalId: string
+  savedPlaceId: number
+  shape: Record<string, unknown>
+} | null {
+  const canonicalId = getMergedRowStylebookCanonicalId(row)
+  const savedPlaceId = getMergedRowPersistedLocationId(row)
+  const shape = extractGeometryFromPlace(row.location as Record<string, unknown> | undefined)
+  if (canonicalId === null || savedPlaceId === null || shape === null) return null
+  return { canonicalId, savedPlaceId, shape }
+}
+
 export function isReviewOnlyMergedRow(row: Record<string, unknown>): boolean {
   return getMergedRowPersistedLocationId(row) === null
 }
