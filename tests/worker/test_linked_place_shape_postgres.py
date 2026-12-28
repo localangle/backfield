@@ -37,6 +37,7 @@ from backfield_db import (
     BackfieldProject,
     BackfieldUser,
     Stylebook,
+    StylebookCleanupAction,
     StylebookLocationCanonical,
     SubstrateLocation,
     SubstrateLocationCache,
@@ -904,6 +905,15 @@ def shared() -> Iterator[_Shared]:
                 "(SELECT id FROM agate_graph WHERE project_id = :id)",
                 "DELETE FROM agate_graph WHERE project_id = :id",
                 "DELETE FROM stylebook_activity WHERE project_id = :id",
+                *(
+                    f"DELETE FROM {table} WHERE stylebook_id = "
+                    "(SELECT stylebook_id FROM backfield_project WHERE id = :id)"
+                    for table in (
+                        "stylebook_activity",
+                        "stylebook_cleanup_action",
+                        "stylebook_cleanup_run",
+                    )
+                ),
             ):
                 session.execute(text(statement), {"id": state.project_id})
             delete_test_project_tree(session, state.project_id)
@@ -1001,12 +1011,28 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
             assert (place.geometry, place.geometry_json, place.h3_cell) == (None, None, None)
 
 
-@pytest.mark.parametrize("operation", ["merge", "decision"])
+@pytest.mark.parametrize("operation", ["merge", "decision", "edit"])
 def test_a_record_of_the_state_before_a_cleanup_waits_for_a_load(
     shared: _Shared, operation: str
 ) -> None:
     place_id, record_id = shared.linked_record()
     rows: list[dict[str, Any]] = []
+    if operation == "edit":
+        # The record has another shape and no link, so only the saved place depends on the load.
+        with Session(shared.engine) as session:
+            record = session.get(StylebookLocationCanonical, record_id)
+            assert record is not None
+            assign_geojson_geometry(session, record, _OUTLINE)
+            run = open_run(
+                session,
+                stylebook_id=record.stylebook_id,
+                label=None,
+                client_run_ref=None,
+                credential_id=None,
+                credential_label=None,
+            )
+            run_id = str(run.id)
+            session.commit()
 
     def capture(session: Session) -> None:
         models = cleanup_entity_models("locations")
@@ -1017,6 +1043,32 @@ def test_a_record_of_the_state_before_a_cleanup_waits_for_a_load(
             return
         record = session.get(StylebookLocationCanonical, record_id)
         assert record is not None
+        if operation == "edit":
+            [result] = apply_edit_items(
+                session,
+                models,
+                stylebook_id=record.stylebook_id,
+                organization_id=shared.organization_id,
+                body=EditRequestBody(
+                    run_id=run_id,
+                    dry_run=False,
+                    items=[
+                        EditApplyItem(
+                            item_id="a",
+                            canonical_id=record_id,
+                            changes={},
+                            apply_geometry_to_saved_places=True,
+                        )
+                    ],
+                ),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+            ).items
+            assert result.status == "applied", result.message
+            action = session.get(StylebookCleanupAction, result.action_id)
+            assert action is not None
+            [saved_place] = action.before_state_json["saved_places"]
+            rows.append(saved_place)
+            return
         other = StylebookLocationCanonical(
             stylebook_id=record.stylebook_id, label="Other", slug=uuid4().hex
         )
