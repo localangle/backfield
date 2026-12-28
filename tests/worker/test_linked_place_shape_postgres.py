@@ -1129,6 +1129,35 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
             assert place.geometry is not None and place.geometry_json == drawn
 
 
+def test_a_preview_goes_on_when_a_load_removes_a_boundary(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _legacy(world)
+    monkeypatch.setattr("backfield_entities.geo.linked_places.boundary_outlines", lambda *_args: {})
+    report = _run(world, apply=False)
+    assert not any(_mine(rows, report).values())
+
+
+def test_a_load_reads_only_the_outlines_that_a_place_uses(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    layer = _Layer(world)
+    layer.load(("Town", _square(-76.5, 39.0)), ("Empty", _square(-77.5, 39.0)))
+    place = world.save(*world.geocode("city", "Town, TL", city="Town"))
+    place.boundary_id, place.geometry, place.geometry_json = layer.boundary_id(), None, None
+    world.session.flush()
+    reads: list[set[int]] = []
+
+    def spy(session: Session, ids: Any) -> Any:
+        reads.append(set(ids))
+        return boundary_outlines(session, ids)
+
+    monkeypatch.setattr("backfield_entities.geo.linked_places.boundary_outlines", spy)
+    result = layer.load(("Town", _NEW_TOWN), ("Empty", _square(-77.6, 39.0)))
+    assert (result.updated, result.map_cells_moved) == (2, 1)
+    assert reads == [{layer.boundary_id()}]
+
+
 _EDITS = (
     "patch place",
     "patch record",

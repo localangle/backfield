@@ -61,10 +61,32 @@ def _cell_params(session: Session, boundary_id: int) -> dict[str, Any]:
     return {"cell": cell, "resolution": resolution, "boundary_id": boundary_id}
 
 
+def lock_places_of(session: Session, boundary_ids: Sequence[int]) -> set[int]:
+    """Lock every row that is linked to these boundaries. Returns the boundaries that have one.
+
+    The order is the one of every other writer: the saved places, the records, and the cache rows,
+    each by id. A statement that changes many rows locks them in any order.
+    """
+    linked: set[int] = set()
+    for table in PLACE_TABLES:
+        rows = session.execute(
+            text(
+                f"SELECT boundary_id FROM {table} WHERE boundary_id = ANY(:ids) "
+                "ORDER BY id FOR NO KEY UPDATE"
+            ),
+            {"ids": list(boundary_ids)},
+        )
+        linked.update(int(row.boundary_id) for row in rows)
+    return linked
+
+
 def refresh_map_cells(session: Session, boundary_ids: Sequence[int]) -> int:
-    """Store the map cell of each boundary on its linked places again. Returns the rows changed."""
+    """Store the map cell of each boundary on its linked places again. Returns the rows changed.
+
+    Most boundaries of a layer have no place, so only the outlines of the others are read.
+    """
     changed = 0
-    for boundary_id in boundary_ids:
+    for boundary_id in sorted(lock_places_of(session, boundary_ids)):
         # One outline at a time, because an outline can be hundreds of kilobytes.
         params = _cell_params(session, boundary_id)
         for table in PLACE_TABLES:
@@ -84,10 +106,11 @@ def refresh_map_cells(session: Session, boundary_ids: Sequence[int]) -> int:
 def clear_places_of_removed(session: Session, boundary_ids: Sequence[int]) -> int:
     """Empty the shape fields of each place linked to a boundary that is about to be removed.
 
-    Call it before the boundaries are deleted. Returns the number of places that lose their
-    shape. A copy of the outline goes too. The shape on a linked row is never an editor's own:
-    each writer that stores another shape clears the link. Without the link, the copy would look
-    like a shape that an editor drew, and the searches would find the place by it.
+    Call it before the boundaries are deleted, and after ``lock_places_of``. Returns the number of
+    places that lose their shape. A copy of the outline goes too. The shape on a linked row is
+    never an editor's own: each writer that stores another shape clears the link. Without the link,
+    the copy would look like a shape that an editor drew, and the searches would find the place by
+    it.
 
     An editor can give a saved place the outline of its record, and the place is then marked so
     that a later story does not change its shape. The mark goes with the shape. Otherwise it would
@@ -205,10 +228,13 @@ def remove_outline_copies(
                 break
             outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
             for row in rows:
+                outline = outlines.get(int(row.boundary_id))
+                if outline is None:
+                    # Only a preview, which does not wait for a load: the load just removed the
+                    # boundary, and the copy with it.
+                    continue
                 shape = json.loads(row.geometry_json) if row.geometry_json else None
-                same_json = shape is None or same_geometry_shape(
-                    shape, outlines[int(row.boundary_id)]
-                )
+                same_json = shape is None or same_geometry_shape(shape, outline)
                 if not is_cache and not (row.same_geometry and same_json):
                     count.different.append(str(row.id))
                     continue

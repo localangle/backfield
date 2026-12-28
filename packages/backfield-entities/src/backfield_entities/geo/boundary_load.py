@@ -28,7 +28,11 @@ from backfield_entities.geo.boundary_overlap import (
     assign_parents,
     record_layer_overlaps,
 )
-from backfield_entities.geo.linked_places import clear_places_of_removed, refresh_map_cells
+from backfield_entities.geo.linked_places import (
+    clear_places_of_removed,
+    lock_places_of,
+    refresh_map_cells,
+)
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -357,6 +361,7 @@ def load_boundary_layer(
     ]
     removed_ids = list(session.execute(_REMOVED_SQL, params).scalars())
     # The places read their shape through the link. Their stored map cell has to follow it.
+    lock_places_of(session, [*removed_ids, *changed_ids])
     places_without_shape = clear_places_of_removed(session, removed_ids) if removed_ids else 0
     deleted = int(session.execute(_DELETE_SQL, {"ids": removed_ids}).rowcount or 0)
     updated = int(session.execute(_UPDATE_SQL, params).rowcount or 0)
