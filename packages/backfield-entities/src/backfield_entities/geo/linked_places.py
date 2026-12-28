@@ -209,6 +209,21 @@ def _other_column(
     return shape, column, written if known else None
 
 
+def _columns_agree(session: Session, table: str, row: Any, shape: Any) -> bool:
+    """Whether both columns of a row hold ``shape``, which is the GeoJSON of the row."""
+    wkt = _postgis_text(session, shape)
+    rounded = f"ST_SetSRID(ST_GeomFromGeoJSON(ST_AsGeoJSON(geometry, {OUTLINE_DIGITS})), 4326)"
+    return wkt is not None and bool(
+        session.execute(
+            text(
+                "SELECT ST_AsEWKB(ST_GeomFromText(:wkt, 4326)) "
+                f"IN (ST_AsEWKB(geometry), ST_AsEWKB({rounded})) FROM {table} WHERE id = :id"
+            ),
+            {"wkt": wkt, "id": row.id},
+        ).scalar_one()
+    )
+
+
 @dataclass(frozen=True)
 class _OtherShape:
     """What stays on a row that has another shape than the outline of its boundary."""
@@ -400,8 +415,11 @@ def _next_copies(
     shapes: bool = True,
     compare: bool = False,
     boundary_ids: Sequence[int] | None = None,
+    linked_only: bool = False,
 ) -> Sequence[Any]:
     """Linked rows that have a shape of their own, by id, or only those of ``boundary_ids``.
+
+    A cache row counts as linked when its answer names a boundary, unless ``linked_only``.
 
     ``compare`` adds ``same_geometry``. It is false when nothing reads it, because the comparison
     reads both outlines in full. ``shapes`` is false when nothing reads the shapes.
@@ -412,18 +430,23 @@ def _next_copies(
     # The old worker made the copy from the GeoJSON of the outline. A coordinate between -10 and 10
     # can have more digits than the GeoJSON keeps, and the copy then differs in its last bits. So
     # the outline is also compared after the same step. That is exact too, and has no tolerance.
-    copied = f"ST_SetSRID(ST_GeomFromGeoJSON(ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})), 4326)"
-    same_geometry = (
-        "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry) "
-        f"OR ST_AsEWKB(p.geometry) = ST_AsEWKB({copied}))"
-        if compare
-        else "NULL::boolean"
-    )
+    #
+    # Many rows of a page can have the same boundary, and an outline can have tens of thousands of
+    # points. So both forms of it are computed once for each page.
+    copied = f"ST_SetSRID(ST_GeomFromGeoJSON(ST_AsGeoJSON(geometry, {OUTLINE_DIGITS})), 4326)"
+    outlines = f"""
+        , outline AS MATERIALIZED (
+            SELECT id, ST_AsEWKB(geometry) AS stored, ST_AsEWKB({copied}) AS copied
+            FROM backfield_boundary WHERE id IN (SELECT boundary_id FROM p)
+        )
+    """
+    same_geometry = "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) IN (o.stored, o.copied))"
     geometry_json = "NULLIF(p.geometry_json::text, 'null')" if shapes else "NULL::text"
     shape_json = f"""
         CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
             THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END
     """
+    only_linked = "AND p.boundary_id IS NOT NULL" if linked_only else ""
     of_boundaries = "AND p.boundary_id = ANY(:boundary_ids)" if boundary_ids is not None else ""
     params: dict[str, Any] = {"limit": limit}
     if after_id is not None:
@@ -433,20 +456,27 @@ def _next_copies(
     return session.execute(
         text(
             f"""
-            SELECT p.id, b.id AS boundary_id,
+            WITH p AS MATERIALIZED (
+                SELECT p.id, b.id AS boundary_id, p.geometry, p.geometry_json,
+                       p.geometry_type, p.geometry_kind, p.h3_cell, p.h3_resolution
+                FROM {table} p
+                {_CACHE_BOUNDARY if is_cache else _LINKED_BOUNDARY}
+                WHERE {_HAS_OWN_SHAPE} {only_linked} {of_boundaries} {after}
+                ORDER BY p.id
+                LIMIT :limit
+                {locking}
+            )
+            {outlines if compare else ""}
+            SELECT p.id, p.boundary_id,
                    {geometry_json} AS geometry_json,
                    {shape_json if shapes else "NULL::text"} AS shape_json,
                    p.geometry IS NULL AS no_postgis,
                    p.geometry_type, p.geometry_kind, p.h3_cell, p.h3_resolution,
-                   {same_geometry} AS same_geometry,
+                   {same_geometry if compare else "NULL::boolean"} AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
                        + COALESCE(pg_column_size(p.geometry_json), 0) AS bytes
-            FROM {table} p
-            {_CACHE_BOUNDARY if is_cache else _LINKED_BOUNDARY}
-            WHERE {_HAS_OWN_SHAPE} {of_boundaries} {after}
+            FROM p {"INNER JOIN outline o ON o.id = p.boundary_id" if compare else ""}
             ORDER BY p.id
-            LIMIT :limit
-            {locking}
             """
         ),
         params,
@@ -622,6 +652,9 @@ class CopyRestore:
     #: Ids by table of the rows whose shape cannot be converted for the other column. They do not
     #: change. An older version can miss such a place, or show another shape than it searches.
     incomplete: dict[str, list[str]] = field(default_factory=dict)
+    #: Ids by table of the rows with two different shapes, and neither is the outline. The older
+    #: version searches by one and shows the other, as it did before the copies were removed.
+    two_shapes: dict[str, list[str]] = field(default_factory=dict)
     #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
     #: Rows whose type or kind is not the one of the shape that they have.
@@ -663,6 +696,7 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                 limit=batch_size,
                 lock=apply,
                 compare=True,
+                linked_only=True,
             )
             outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
             for row in rows:
@@ -677,6 +711,8 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                     # Nothing changes, because the other column can hold a copy that still works.
                     result.incomplete.setdefault(table, []).append(str(row.id))
                     continue
+                if not other.column and not _columns_agree(session, table, row, other.shape):
+                    result.two_shapes.setdefault(table, []).append(str(row.id))
                 result.completed += bool(other.column)
                 right = _description(row, other.shape)
                 old_cell = (row.h3_cell, row.h3_resolution) != (right["cell"], right["resolution"])

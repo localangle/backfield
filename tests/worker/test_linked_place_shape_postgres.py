@@ -991,6 +991,34 @@ def test_the_type_of_a_shape_stays_when_a_reload_adds_an_island(world: _World) -
     assert {place.geometry_type, record.geometry_type, after["type"]} == {"MultiPolygon"}
 
 
+def test_a_place_with_only_geojson_is_found_by_its_cell(world: _World) -> None:
+    """PostGIS cannot store each shape, such as a box around the world. The place has a cell."""
+    session = world.session
+    place = _place(world, "Hall", _point(-76.6, 39.3))
+    article_id = world.article(place)
+    empty = _place(world, "Empty", _point(-76.6, 39.3))
+    world.article(empty)
+    for row in (place, empty):
+        row.geometry = None
+    empty.geometry_json = None
+    session.flush()
+    assert place.h3_cell is not None and place.h3_cell == empty.h3_cell
+    detail = search_public_articles_in_cell(
+        session,
+        project_id=world.project_id,
+        params=PublicArticleGeoCellDetailParams(h3_cell=str(place.h3_cell)),
+    )
+    assert [item.article.id for item in detail.items] == [article_id]
+    batch = search_public_articles_in_cells(
+        session,
+        project_id=world.project_id,
+        params=PublicArticleGeoCellsBatchParams(
+            cells=(str(place.h3_cell),), resolution=int(place.h3_resolution or 0)
+        ),
+    )
+    assert batch.total == 1
+
+
 def test_a_cell_left_by_a_deleted_boundary_is_not_counted(world: _World) -> None:
     """A boundary can also be deleted by hand, and then nothing clears the map cell."""
     world.state_map()
@@ -3413,6 +3441,81 @@ def test_the_way_back_describes_the_shape_that_the_older_version_reads(
     assert (again.types, again.cells, again.completed) == (0, 0, 0)
 
 
+@pytest.mark.parametrize("agree", [True, False])
+def test_the_way_back_names_a_row_with_two_shapes(world: _World, agree: bool) -> None:
+    """The older version had both shapes before the upgrade, so this is not a failure."""
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    in_json, in_postgis = _point(1.1234567890123457, 39.3), _point(-76.0, 39.1)
+    for row in (place, record):
+        row.geometry_json = in_json
+        # The digits that GeoJSON does not keep do not make it another shape.
+        row.geometry = geometry_bind_value(session, in_json if agree else in_postgis)
+    session.flush()
+    ids = {
+        "substrate_location": [str(place.id)],
+        "stylebook_location_canonical": [str(record.id)],
+    }
+    preview = restore_outline_copies(session, apply=False)
+    assert restore_outline_copies(session, apply=True) == preview
+    assert (preview.two_shapes, preview.incomplete) == ({} if agree else ids, {})
+    session.expire_all()
+    for row in (place, record):
+        assert row.geometry_json == in_json
+        if not agree:
+            assert _postgis(session, row) == in_postgis
+
+
+def test_the_way_back_leaves_a_cache_row_without_a_link(world: _World) -> None:
+    """Its answer names the boundary, and the older version never knew a link."""
+    session = world.session
+    cached = _legacy(world)["substrate_location_cache"]
+    thin = {"type": "Polygon", "coordinates": [[[-76.2, 39.0], [-76.1, 39.0], [-76.2, 39.0]]]}
+    cached.geometry_json, cached.geometry_type = thin, "Polygon"
+    session.flush()
+    assert cached.boundary_id is None and cached.geometry is not None
+    shape, answer = _postgis(session, cached), cached.response_payload_json
+    result = restore_outline_copies(session, apply=True)
+    assert result.incomplete == {}
+    session.expire_all()
+    assert (cached.geometry_json, _postgis(session, cached)) == (thin, shape)
+    assert (cached.geometry_type, cached.response_payload_json) == ("Polygon", answer)
+
+
+def test_the_cleanup_reads_each_outline_once_for_a_page(world: _World) -> None:
+    """Many places can have an old copy of one large outline."""
+    session, layer = world.session, _Layer(world)
+    place, _record = _town(world, layer)
+    boundary_id = layer.boundary_id()
+    for number in range(4):
+        row = _place(world, f"Copy {number}", _NEW_TOWN)
+        row.boundary_id = boundary_id
+    session.flush()
+    plans: list[str] = []
+
+    def explain(_c: Any, cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        if "same_geometry" in statement:
+            with cursor.connection.cursor() as other:
+                other.execute("EXPLAIN (ANALYZE, TIMING OFF) " + statement, parameters)
+                plans.append("\n".join(line[0] for line in other.fetchall()))
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", explain)
+    rows = linked_places._next_copies(
+        session,
+        "substrate_location",
+        after_id=None,
+        limit=50,
+        compare=True,
+        boundary_ids=[boundary_id],
+    )
+    event.remove(connection, "before_cursor_execute", explain)
+    assert len(rows) == 4 and not any(row.same_geometry for row in rows)
+    # One row of the outlines for the four places.
+    outline = plans[0].split("CTE outline")[1].splitlines()[1]
+    assert "rows=1 loops=1" in outline.split("actual")[1]
+
+
 def test_the_way_back_does_not_change_a_row_that_it_cannot_convert(world: _World) -> None:
     """The copy in the other column still works for the searches of the older version."""
     session, layer = world.session, _Layer(world)
@@ -3898,6 +4001,7 @@ def test_the_way_back_says_when_it_is_not_complete(
         "copies": {"substrate_location": 4},
         "completed": 2,
         "incomplete_ids": incomplete,
+        "two_shapes_ids": {"substrate_location": ["11"]},
         "map_cells": 0,
         "types": 1,
         "cache_links": 0,
@@ -3913,3 +4017,4 @@ def test_the_way_back_says_when_it_is_not_complete(
     assert ("The copies are not complete" in report) is (applied and bool(incomplete))
     assert ("--apply" in report) is not applied
     assert ("Correct these rows: 7, 9" in report) is bool(incomplete)
+    assert "two different shapes" in report and "as it did then: 11" in report

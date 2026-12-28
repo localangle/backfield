@@ -177,6 +177,7 @@ def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
         "copies": result.filled,
         "completed": result.completed,
         "incomplete_ids": result.incomplete,
+        "two_shapes_ids": result.two_shapes,
         "map_cells": result.cells,
         "types": result.types,
         "cache_links": result.cache_links,
@@ -199,6 +200,11 @@ def format_restore_report(result: dict[str, Any]) -> str:
         f"    {table}: not changed, the shape cannot be converted. The older version can miss the "
         f"place or show a wrong shape. Correct these rows: {', '.join(ids)}"
         for table, ids in result["incomplete_ids"].items()
+    ]
+    lines += [
+        f"    {table}: two different shapes on the row, from before the copies were removed. The "
+        f"older version searches by one and shows the other, as it did then: {', '.join(ids)}"
+        for table, ids in result["two_shapes_ids"].items()
     ]
     lines += [
         f"  map cells that do not match the shape: {result['map_cells']} "

@@ -92,7 +92,7 @@ A load during these steps can set the map cell of a changed outline on a row tha
 already done. The older version would then find the place by its old shape and count it in the new
 cell.
 
-The command needs only the database, and it is safe to repeat or to stop. It does four things:
+The command needs only the database, and it is safe to repeat or to stop. It does these things:
 
 - It writes a copy of the outline, and the map cell of the outline, on each linked row that has no
   shape. A row that already has a shape keeps it.
@@ -101,6 +101,9 @@ The command needs only the database, and it is safe to repeat or to stop. It doe
   `geometry_json`. The command does not change a row whose shape cannot be converted. The report lists
   it, and the command then ends with status 1. Correct these rows and run the command again, or
   accept that the older version can miss them or show a wrong shape.
+- It keeps both shapes of a row that has two different ones, neither of them the outline. The older
+  version searches by one and shows the other, as it did before the upgrade. The report lists these
+  rows, and they do not change the status of the command.
 - It computes the map cell, the type, and the kind again for each linked row that kept another
   shape. The older version searches by that shape, and `remove-copies` had set the cell of the
   outline.
