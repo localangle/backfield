@@ -23,6 +23,15 @@ from sqlmodel import Session, col, select
 BOUNDARY_LOAD_LOCK_KEY = 0x6266626F756E6431  # "bfbound1"
 
 
+class RowGoneError(LookupError):
+    """Another request deleted a row after this session read it."""
+
+    def __init__(self, model: type, ids: Iterable[int | str]) -> None:
+        self.ids = frozenset(ids)
+        noun = "saved place" if model is SubstrateLocation else "location"
+        super().__init__(f"This {noun} no longer exists")
+
+
 def _is_postgres(session: Session) -> bool:
     return session.get_bind().dialect.name == "postgresql"
 
@@ -54,7 +63,8 @@ def lock_shapes(
     reader would take the outline and not the shape that the editor drew.
 
     The rows are locked like the worker does it: ``FOR NO KEY UPDATE``, the saved places before
-    the records, and each in ascending id order.
+    the records, and each in ascending id order. A row that is gone raises ``RowGoneError``,
+    because the object in memory still has its old shape.
     """
     hold_boundary_shapes(session)
     if not _is_postgres(session):
@@ -64,10 +74,13 @@ def lock_shapes(
     for model, rows in ((SubstrateLocation, places), (StylebookLocationCanonical, records)):
         ids = [row.id for row in rows if inspect(row).persistent]
         if ids:
-            session.exec(
+            found = session.exec(
                 select(model)
                 .where(col(model.id).in_(ids))
                 .order_by(col(model.id))
                 .with_for_update(key_share=True)
                 .execution_options(populate_existing=True)
             ).all()
+            gone = set(ids) - {row.id for row in found}
+            if gone:
+                raise RowGoneError(model, gone)

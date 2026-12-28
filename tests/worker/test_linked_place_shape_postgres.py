@@ -26,6 +26,7 @@ from time import sleep
 from typing import Any
 from uuid import uuid4
 
+import backfield_entities.entities.location.merge as merge_module
 import pytest
 from api.processed_item.entities.location.review_enrichment import (
     enrich_merged_locations_for_review,
@@ -77,6 +78,7 @@ from backfield_entities.entities.location.merge import (
 )
 from backfield_entities.entities.location.persist import (
     apply_canonical_persist_plan,
+    create_standalone_canonical,
     materialize_new_canonical_and_link,
 )
 from backfield_entities.entities.location.policy import (
@@ -1129,6 +1131,153 @@ def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
             assert place.geometry is not None and place.geometry_json == drawn
 
 
+@pytest.mark.parametrize(
+    ("edit", "gone"),
+    [
+        ("patch", "place"),
+        ("patch", "record"),
+        ("adopt", "place"),
+        ("adopt", "record"),
+        ("apply", "place"),
+        ("apply", "record"),
+        ("create", "place"),
+        ("cleanup edit", "record"),
+    ],
+)
+def test_an_edit_of_a_deleted_row_is_not_found(shared: _Shared, edit: str, gone: str) -> None:
+    """Another request deletes the row after the edit read it."""
+    place_id, record_id = shared.linked_record()
+    with Session(shared.engine) as session, Session(shared.engine) as other:
+        place = session.get(SubstrateLocation, place_id)
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert place is not None and record is not None
+        project = session.get(BackfieldProject, shared.project_id)
+        stylebook = session.get(Stylebook, record.stylebook_id)
+        assert project is not None and stylebook is not None
+        auth = {
+            "type": "session",
+            "user": session.get(BackfieldUser, shared.user_id),
+            "token_data": {},
+            "organization_id": shared.organization_id,
+            "org_role": "org_admin",
+            "is_admin": True,
+        }
+        run_id = ""
+        if edit == "cleanup edit":
+            run = open_run(
+                session,
+                stylebook_id=record.stylebook_id,
+                label=None,
+                client_run_ref=None,
+                credential_id=None,
+                credential_label=None,
+            )
+            run_id = str(run.id)
+            session.commit()
+            assert record.boundary_id is not None  # the record is in memory again
+        if gone == "place":
+            for statement in (
+                "DELETE FROM substrate_location_mention_occurrence WHERE location_mention_id IN "
+                "(SELECT id FROM substrate_location_mention WHERE location_id = :id)",
+                "DELETE FROM substrate_location_mention WHERE location_id = :id",
+                "DELETE FROM substrate_location WHERE id = :id",
+            ):
+                other.execute(text(statement), {"id": place_id})
+        else:
+            # The place keeps its link in the memory of the edit.
+            other.execute(
+                text("DELETE FROM stylebook_location_canonical WHERE id = :id"), {"id": record_id}
+            )
+        other.commit()
+
+        if edit == "cleanup edit":
+            item = EditApplyItem(
+                item_id="a", canonical_id=record_id, changes={"geometry": _OUTLINE}
+            )
+            [result] = apply_edit_items(
+                session,
+                cleanup_entity_models("locations"),
+                stylebook_id=stylebook.id,  # type: ignore[arg-type]
+                organization_id=shared.organization_id,
+                body=EditRequestBody(run_id=run_id, dry_run=False, items=[item]),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+            ).items
+            assert (result.status, result.reason) == ("error", "not_found")
+            return
+        base = f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record_id}/geometry"
+        in_project = f"?project_slug={project.slug}"
+        url, body = {
+            "adopt": (f"{base}/adopt-from-substrate", {"substrate_location_id": place_id}),
+            "apply": (f"{base}/apply-to-substrates", {"substrate_location_ids": [place_id]}),
+            "create": (f"/v1/candidates/{place_id}/accept{in_project}", {"create_new": True}),
+            "patch": (
+                base if gone == "record" else f"/v1/locations/{place_id}/geometry{in_project}",
+                {"geometry_json": _OUTLINE},
+            ),
+        }[edit]
+        app.dependency_overrides[get_session] = lambda: session
+        app.dependency_overrides[get_auth] = lambda: auth
+        try:
+            response = TestClient(app).request(
+                "PATCH" if edit == "patch" else "POST", url, json=body
+            )
+        finally:
+            app.dependency_overrides.pop(get_session, None)
+            app.dependency_overrides.pop(get_auth, None)
+        if edit == "apply" and gone == "place":
+            assert response.json()["skipped"] == [{"id": place_id, "reason": "not_found"}]
+            assert response.json()["updated_ids"] == []
+        else:
+            assert response.status_code == 404, response.text
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_two_opposite_merges_take_turns(
+    shared: _Shared, monkeypatch: pytest.MonkeyPatch, captured: bool
+) -> None:
+    """The second one finds that its record is gone, and does not wait for ever."""
+    _, record_id = shared.linked_record()
+    with Session(shared.engine) as session:
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        stylebook_id = int(record.stylebook_id)
+        other = create_standalone_canonical(session, stylebook_id=stylebook_id, label="Other")
+        other_id = str(other.id)
+        session.commit()
+
+    def merge(session: Session, source: str, target: str) -> None:
+        for record_id in (source, target):  # in memory, from before the other merge
+            assert session.get(StylebookLocationCanonical, record_id) is not None
+        ids = {
+            "stylebook_id": stylebook_id,
+            "organization_id": shared.organization_id,
+            "source_canonical_id": source,
+            "target_canonical_id": target,
+        }
+        if captured:
+            capture_merge_before_state(session, cleanup_entity_models("locations"), **ids)
+        merge_location_canonical_into(session, **ids)
+
+    started: list[tuple[Thread, int, list[BaseException]]] = []
+    real = merge_module.record_canonical_merged
+
+    def start_the_other(*args: Any, **kwargs: Any) -> Any:
+        # The first merge is about to delete its source.
+        if not started:
+            started.append(shared.start(lambda session: merge(session, record_id, other_id)))
+            thread, pid, _ = started[0]
+            assert shared.wait_until_blocked(thread, pid)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(merge_module, "record_canonical_merged", start_the_other)
+    with Session(shared.engine) as session:
+        merge(session, other_id, record_id)
+        session.commit()
+    thread, _, errors = started[0]
+    thread.join(30)
+    assert [str(error) for error in errors] == ["target canonical not in this stylebook"]
+
+
 def test_a_preview_goes_on_when_a_load_removes_a_boundary(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1540,7 +1689,7 @@ def test_a_cleanup_edit_sees_the_outline_of_a_linked_record(world: _World) -> No
     place = _city(world)
     record = _record_of(world, place)
     outline = place_shape(world.session, record)
-    organization = {"organization_id": world.organization_id}
+    organization = {"organization_id": world.organization_id, "locked_ids": [place.id]}
     # The saved place has the same link, so there is nothing to copy.
     assert _saved_places_to_update(world.session, record, **organization) == []
     assert not _set_geometry(world.session, record, outline)
@@ -1549,6 +1698,9 @@ def test_a_cleanup_edit_sees_the_outline_of_a_linked_record(world: _World) -> No
     other = _city(world, "Bel Air")
     other.stylebook_location_canonical_id = str(record.id)
     world.session.flush()
+    # A place that is not locked yet is left out. A lock on it now could deadlock.
+    assert _saved_places_to_update(world.session, record, **organization) == []
+    organization["locked_ids"] = [place.id, other.id]
     updates = _saved_places_to_update(world.session, record, **organization)
     assert [row.id for row in updates] == [other.id]
 
@@ -1760,13 +1912,11 @@ def test_a_record_adopts_the_geography_that_its_place_has_now(
     assert place_shape(session, record) == place_shape(session, place) is not None
     assert (record.h3_cell, record.h3_resolution) == apply_h3_fields(geometry_json=_NEW_TOWN)
 
-    # The same shape without a link: the record keeps the link, or takes the one of the place.
+    # The record gets the link of the place, or none, also when the shape is the same.
     copy = _place(world, "Copy", place_shape(session, place) or {})
     copy.stylebook_location_canonical_id = str(record.id)
     assert adopt(copy) == 200
-    assert record.boundary_id == boundary_id
-    assign_geojson_geometry(session, record, place_shape(session, place))
-    assert record.boundary_id is None
+    assert (record.boundary_id, record.geometry_json) == (None, place_shape(session, place))
     assert adopt(place) == 200
     assert (record.boundary_id, record.geometry_kind) == (boundary_id, "boundary")
 

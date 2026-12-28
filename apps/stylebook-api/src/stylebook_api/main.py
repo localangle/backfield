@@ -8,8 +8,10 @@ from backfield_auth.deployment_secrets import require_deployment_secrets
 from backfield_auth.path_prefix import install_path_prefix
 from backfield_auth.request_logging_middleware import RequestLoggingMiddleware
 from backfield_auth.structured_logging import configure_structured_logging
-from fastapi import FastAPI
+from backfield_entities.geo.boundary_lock import RowGoneError
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from stylebook_api.entities.location import candidates, locations, meta
 from stylebook_api.entities.organization import candidates as organization_candidates
@@ -79,6 +81,13 @@ app.add_middleware(
 app.add_middleware(RequestLoggingMiddleware, service_name="stylebook-api")
 # Outermost: strip CloudFront path prefix (e.g. /api/stylebook) before routing.
 install_path_prefix(app)
+
+
+@app.exception_handler(RowGoneError)
+def row_gone(_request: Request, exc: RowGoneError) -> JSONResponse:
+    """Another request deleted the row after this one read it. Nothing was written."""
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
+
 
 app.include_router(health.router)
 app.include_router(taxonomy.router)

@@ -25,6 +25,7 @@ from backfield_entities.cleanup.envelope import (
     ItemResult,
 )
 from backfield_entities.cleanup.runs import require_run
+from backfield_entities.geo.boundary_lock import RowGoneError
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,9 @@ def process_items(
         except ItemRefused as refusal:
             session.rollback()
             result = error_result(item, refusal.reason, refusal.message)
+        except RowGoneError as exc:
+            session.rollback()
+            result = error_result(item, REASON_NOT_FOUND, str(exc))
         except ValueError as exc:
             session.rollback()
             message = str(exc)

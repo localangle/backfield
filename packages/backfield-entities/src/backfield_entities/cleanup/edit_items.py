@@ -6,6 +6,7 @@ optionally be copied onto the saved places linked to it that should follow it.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from backfield_db import BackfieldProject, SubstrateLocation
@@ -222,9 +223,13 @@ def _organization_project_ids(session: Session, organization_id: int) -> list[in
 
 
 def _saved_places_to_update(
-    session: Session, canonical: Any, *, organization_id: int
+    session: Session, canonical: Any, *, organization_id: int, locked_ids: Collection[int]
 ) -> list[SubstrateLocation]:
-    """Linked saved places that should follow the record's geography and do not yet."""
+    """Linked saved places that should follow the record's geography and do not yet.
+
+    Only the places in ``locked_ids``. A place that was linked after those were locked is left
+    out, because a lock on it now, after the one on the record, can deadlock.
+    """
     project_ids = _organization_project_ids(session, organization_id)
     shape = place_shape(session, canonical)
     if not project_ids or shape is None:
@@ -234,6 +239,7 @@ def _saved_places_to_update(
         .where(
             SubstrateLocation.stylebook_location_canonical_id == str(canonical.id),
             col(SubstrateLocation.project_id).in_(project_ids),
+            col(SubstrateLocation.id).in_(locked_ids),
         )
         .execution_options(populate_existing=True)
     ).all()
@@ -279,11 +285,12 @@ def _apply_item(
     if refusal is not None:
         raise refusal
 
+    locked_ids: list[int] = []
     if models.singular == "location":
         if item.apply_geometry_to_saved_places:
             # The saved places are read below, and they are locked before the record.
             hold_boundary_shapes(session)
-            lock_places_linked_to_canonicals(session, [str(canonical.id)])
+            locked_ids = lock_places_linked_to_canonicals(session, [str(canonical.id)])
         lock_shapes(session, records=[canonical])
     geometry_before = _geometry_columns(canonical) if models.singular == "location" else None
     # The caller sees the outline itself, also when the record only has a link to it.
@@ -307,7 +314,9 @@ def _apply_item(
             raise ItemRefused(
                 REASON_INVALID_ITEM, "This record has no geography to copy onto saved places."
             )
-        saved_places = _saved_places_to_update(session, canonical, organization_id=organization_id)
+        saved_places = _saved_places_to_update(
+            session, canonical, organization_id=organization_id, locked_ids=locked_ids
+        )
         saved_places_before = [_saved_place_before(place) for place in saved_places]
         if saved_places:
             apply_canonical_geometry_to_substrates(

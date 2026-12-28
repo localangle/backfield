@@ -16,7 +16,7 @@ from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.entities.location.types import is_address_like_location_type
-from backfield_entities.geo.boundary_lock import lock_shapes
+from backfield_entities.geo.boundary_lock import RowGoneError, lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.place_shape import place_shape, place_shapes
@@ -113,13 +113,24 @@ def apply_canonical_geometry_to_substrates(
         if int(loc.project_id) not in visible:
             skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_VISIBLE))
             continue
+        if str(loc.stylebook_location_canonical_id or "") != canonical_id:
+            skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_LINKED))
+            continue
         found.append(loc)
 
-    lock_shapes(session, places=found, records=[canon])
+    try:
+        lock_shapes(session, places=found)
+    except RowGoneError as exc:
+        found = [loc for loc in found if loc.id not in exc.ids]
+        skipped.extend(
+            GeometryApplySkip(id=int(sid), reason=SKIP_NOT_FOUND) for sid in sorted(exc.ids)
+        )
+    lock_shapes(session, records=[canon])
     gj = place_shape(session, canon)
     if gj is None:
         raise NoGeographyToApplyError("This location has no geography to apply")
     for loc in found:
+        # Again under the lock, because another request can have linked it to another record.
         if str(loc.stylebook_location_canonical_id or "") != canonical_id:
             skipped.append(GeometryApplySkip(id=int(loc.id or 0), reason=SKIP_NOT_LINKED))
             continue
@@ -164,7 +175,10 @@ def adopt_saved_place_geometry(
     A place that is linked to a stored boundary gives the link. The shape does not come from the
     caller, because a shape that an editor saw on a map can be older than the outline.
 
-    Raises ``LookupError`` when the place is not linked to the record.
+    The record gets all of the geography, also when it has the same shape already. So a place with
+    a shape of its own ends the link of the record.
+
+    Raises ``LookupError`` when one of the rows is gone or the place is not linked to the record.
     """
     lock_shapes(session, places=[place], records=[canon])
     if str(place.stylebook_location_canonical_id or "") != str(canon.id):
@@ -172,11 +186,8 @@ def adopt_saved_place_geometry(
     shape = place_shape(session, place)
     if shape is None:
         return False
-    # An identical shape keeps the record's own kind, and its link when the place has none.
-    unchanged = same_geometry_shape(shape, place_shape(session, canon))
-    owner = canon if unchanged and place.boundary_id is None else place
     assign_geojson_geometry_exact_kind(
-        session, canon, shape, kind=owner.geometry_kind, boundary_id=owner.boundary_id
+        session, canon, shape, kind=place.geometry_kind, boundary_id=place.boundary_id
     )
     canon.updated_at = datetime.now(UTC)
     session.add(canon)
