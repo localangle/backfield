@@ -23,6 +23,7 @@ from backfield_entities.entities.location.policy import (
     decide_location_canonical_persist_plan,
     plan_requires_llm_canonical_adjudication,
 )
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from sqlmodel import Session, col, select
 
 from worker.substrate.canonical.adjudication import (
@@ -185,6 +186,8 @@ class LocationPersistHandler:
                 )
             return adj_model, adj_config_id
 
+        # Again here, because another domain can have committed since the persist began.
+        hold_boundary_shapes(session)
         fingerprints, external_identities = location_identities_for_entries(
             project_id=ctx.project_id, entries=_iter_place_entries(places)
         )
@@ -358,6 +361,8 @@ class LocationPersistHandler:
                 ],
                 max_workers=max_workers,
             )
+            # The commit released this lock too. Take it before the rows are locked again.
+            hold_boundary_shapes(session)
             applied = relock_in_id_order(
                 session,
                 col(SubstrateLocation.id),

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from backfield_db.boundary_models import BackfieldBoundaryLayer, BackfieldBoundaryLicense
+from backfield_entities.geo.boundary_lock import lock_boundary_loads
 from backfield_entities.geo.boundary_overlap import (
     LayerOverlapReport,
     assign_parents,
@@ -30,9 +31,6 @@ from backfield_entities.geo.boundary_overlap import (
 from backfield_entities.geo.linked_places import clear_places_of_removed, refresh_map_cells
 from sqlalchemy import text
 from sqlmodel import Session, select
-
-#: Advisory lock key that serializes boundary loads (the ASCII bytes of ``bfbound1``).
-BOUNDARY_LOAD_LOCK_KEY = 0x6266626F756E6431
 
 _GEOMETRY_TYPES = frozenset({"Polygon", "MultiPolygon"})
 
@@ -118,11 +116,6 @@ class LayerLoadResult:
             or self.updated
             or self.deleted
         )
-
-
-def lock_boundary_loads(session: Session) -> None:
-    """Wait for, then hold until the transaction ends, the lock that serializes loads."""
-    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": BOUNDARY_LOAD_LOCK_KEY})
 
 
 def _license(session: Session, spec: LicenseSpec) -> tuple[BackfieldBoundaryLicense, bool]:

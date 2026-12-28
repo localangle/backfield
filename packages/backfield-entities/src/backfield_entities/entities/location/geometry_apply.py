@@ -16,6 +16,7 @@ from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.entities.location.types import is_address_like_location_type
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.place_shape import place_shape
@@ -96,6 +97,7 @@ def apply_canonical_geometry_to_substrates(
 
     skipped: list[GeometryApplySkip] = []
     updated: list[SubstrateLocation] = []
+    hold_linked_outline(session, canon)
     gj = place_shape(session, canon)
 
     for sid in requested:

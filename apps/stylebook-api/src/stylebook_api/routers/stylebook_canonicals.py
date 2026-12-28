@@ -26,6 +26,7 @@ from backfield_entities.entities.location.geometry_apply import (
     suggest_substrate_for_geometry_apply,
 )
 from backfield_entities.entities.location.persist import create_standalone_canonical
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
@@ -603,6 +604,7 @@ def patch_canonical_location_geometry(
     canon = session.get(StylebookLocationCanonical, canonical_id)
     if canon is None or int(canon.stylebook_id) != int(sb.id):
         raise HTTPException(status_code=404, detail="Canonical location not found")
+    hold_linked_outline(session, canon)
     try:
         # An unchanged shape keeps the kind it already has, whatever label the caller sends.
         # Dict equality ignores key order, so a reordered copy of the same shape counts as

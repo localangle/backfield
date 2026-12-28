@@ -46,6 +46,7 @@ from backfield_entities.entities.person.persist import (
 from backfield_entities.entities.person.persist import (
     materialize_new_canonical_and_link as materialize_person,
 )
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import GeometryBindError, assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import place_shape
@@ -265,6 +266,7 @@ def _create_location(
         canon_geometry: object | None = None
         shape = gj
     else:
+        hold_linked_outline(session, loc)
         shape = place_shape(session, loc)
         # A linked place gives the record its link and not a copy of the outline.
         gj = dict(shape) if shape is not None and loc.boundary_id is None else None

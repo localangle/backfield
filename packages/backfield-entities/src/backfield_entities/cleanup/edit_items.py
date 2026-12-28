@@ -46,6 +46,7 @@ from backfield_entities.entities.location.geometry_apply import (
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 
@@ -275,6 +276,8 @@ def _apply_item(
     if refusal is not None:
         raise refusal
 
+    if models.singular == "location":
+        hold_linked_outline(session, canonical)
     geometry_before = _geometry_columns(canonical) if models.singular == "location" else None
     # The caller sees the outline itself, also when the record only has a link to it.
     shape_before = (

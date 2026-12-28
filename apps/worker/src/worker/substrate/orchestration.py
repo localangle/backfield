@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agate_runtime.nodes.json_input import resolve_document_body_text
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.ingest.db_output_settings import (
     DbOutputCanonicalSettings,
     ReconciliationPolicy,
@@ -150,6 +151,10 @@ def persist_from_consolidated(
             "consolidated['article_embedding'], consolidated['article_metadata'], "
             "and/or consolidated['custom_records']"
         )
+
+    if "places" in active_keys:
+        # Before any lock on a place: see backfield_entities.geo.boundary_lock.
+        hold_boundary_shapes(session)
 
     upsert = _upsert_article(
         session,

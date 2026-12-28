@@ -24,6 +24,7 @@ from backfield_entities.entities.linking.substrate_actions import (
     unlink_substrate_from_canonical,
 )
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
@@ -648,6 +649,7 @@ def patch_location_geometry(
     loc = session.get(SubstrateLocation, location_id)
     if loc is None or int(loc.project_id) != int(proj.id):
         raise HTTPException(status_code=404, detail="Location not found")
+    hold_linked_outline(session, loc)
     try:
         if same_geometry_shape(body.geometry_json, place_shape(session, loc)):
             # Saving an unchanged shape keeps its kind and its link to a stored boundary.

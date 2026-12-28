@@ -21,6 +21,7 @@ from backfield_entities.geo.area_disposition import (
     DISPOSITION_KEY,
     STREET_ABSTENTIONS,
 )
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.geo.boundary_lookup import visible_boundary_geometry
 from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry_exact_kind,
@@ -1015,7 +1016,8 @@ def _upsert_location(
     )
     if boundary_id is not None:
         # The place gets the link and not the outline, also when the entry has a copy of it. The
-        # outline is only read here for its type and map cell.
+        # outline is only read here for its type and map cell. A persist already holds the shapes.
+        hold_boundary_shapes(session)
         outline = visible_boundary_geometry(
             session, project_id=project_id, boundary_id=boundary_id
         )

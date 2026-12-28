@@ -17,7 +17,6 @@ from uuid import uuid4
 import pytest
 from backfield_db import BackfieldBoundary, BackfieldBoundaryLayer, BackfieldOrganization
 from backfield_entities.geo.boundary_load import (
-    BOUNDARY_LOAD_LOCK_KEY,
     BoundaryFeature,
     BoundaryLoadError,
     InvalidBoundaryShapeError,
@@ -25,6 +24,7 @@ from backfield_entities.geo.boundary_load import (
     LicenseSpec,
     load_boundary_layer,
 )
+from backfield_entities.geo.boundary_lock import BOUNDARY_LOAD_LOCK_KEY
 from backfield_entities.geo.tiger import tiger_layer_spec, tiger_review
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
