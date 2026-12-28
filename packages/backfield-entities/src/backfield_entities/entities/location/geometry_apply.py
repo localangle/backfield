@@ -19,7 +19,7 @@ from backfield_entities.entities.location.types import is_address_like_location_
 from backfield_entities.geo.boundary_lock import hold_linked_outline
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
-from backfield_entities.geo.place_shape import place_shape
+from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 
 GEOMETRY_EDITORIAL_OVERRIDE_KEY = "geometry_editorial_override"
@@ -96,7 +96,7 @@ def apply_canonical_geometry_to_substrates(
     now = datetime.now(UTC)
 
     skipped: list[GeometryApplySkip] = []
-    updated: list[SubstrateLocation] = []
+    places: list[SubstrateLocation] = []
     hold_linked_outline(session, canon)
     gj = place_shape(session, canon)
 
@@ -111,11 +111,15 @@ def apply_canonical_geometry_to_substrates(
         if str(loc.stylebook_location_canonical_id or "") != canonical_id:
             skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_LINKED))
             continue
+        hold_linked_outline(session, loc)
+        places.append(loc)
+
+    for loc, saved_shape in zip(places, place_shapes(session, places), strict=True):
         # Provenance policy: an identical shape keeps the place's own kind. A changed shape
         # takes the canonical's kind, which may be None. The kind is never derived from the
         # shape here. The link to a stored boundary always comes from the canonical, because
         # the editor chose the canonical's geography.
-        if same_geometry_shape(gj, place_shape(session, loc)):
+        if same_geometry_shape(gj, saved_shape):
             kind = loc.geometry_kind
         else:
             kind = canon.geometry_kind
@@ -125,18 +129,17 @@ def apply_canonical_geometry_to_substrates(
         mark_geometry_editorial_override(loc)
         loc.updated_at = now
         session.add(loc)
-        updated.append(loc)
 
     cache_rows_purged = 0
-    if updated:
+    if places:
         cache_rows_purged = _purge_matching_location_cache_rows(
             session,
             canon=canon,
-            updated=updated,
+            updated=places,
         )
 
     return GeometryApplyResult(
-        updated_ids=tuple(int(loc.id) for loc in updated if loc.id is not None),
+        updated_ids=tuple(int(loc.id) for loc in places if loc.id is not None),
         skipped=tuple(skipped),
         cache_rows_purged=cache_rows_purged,
     )

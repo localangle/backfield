@@ -3,7 +3,9 @@
 Captured from the database before the operation runs, so undo (and a person with SQL) can rebuild
 what was there. Rows are stored by column name; the binary geometry column is skipped because it
 is rebuilt from ``geometry_json``. A record that is linked to a stored boundary has its
-``boundary_id`` here and no shape: the outline is in the boundary store.
+``boundary_id`` here and no shape: the outline is in the boundary store. Undo gives back the link,
+so the record has the outline that the boundary has at that time, and its map cell must be computed
+again. When the boundary is gone, the record has no shape, as after its removal.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
 from backfield_entities.cleanup.entity_models import CleanupEntityModels
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 
 BEFORE_STATE_SCHEMA_VERSION = 1
 _SKIPPED_COLUMNS = frozenset({"geometry"})
@@ -173,6 +176,12 @@ def capture_merge_before_state(
     target = session.get(models.canonical, target_canonical_id)
     if target is None:
         raise LookupError("canonical not found")
+    if models.singular == "location":
+        # Before the first read, so that a load of boundaries cannot change the rows after it.
+        source = session.get(models.canonical, source_canonical_id)
+        for canonical in (source, target):
+            if canonical is not None:
+                hold_linked_outline(session, canonical)
     alias_column = models.column(models.alias, models.alias_canonical_column)
     meta_column = models.column(models.meta, models.meta_canonical_column)
     target_aliases = _child_rows(session, models.alias, alias_column, target_canonical_id)

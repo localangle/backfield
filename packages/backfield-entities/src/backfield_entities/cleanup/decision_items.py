@@ -59,6 +59,7 @@ from backfield_entities.cleanup.item_driver import (
 from backfield_entities.cleanup.ledger import ActionCaller, record_action
 from backfield_entities.cleanup.runs import require_run
 from backfield_entities.entities.cleanup_alias_provenance import CLEANUP_API_ALIAS_PROVENANCE
+from backfield_entities.geo.boundary_lock import hold_linked_outline
 
 OPERATION = "decision"
 ACTIVITY_SOURCE = "cleanup_api"
@@ -247,6 +248,9 @@ def _refuse_inactive_target(
 def _before_state(
     session: Session, models: CleanupEntityModels, *, item: DecisionApplyItem, candidate: Any
 ) -> DecisionBeforeState:
+    if models.singular == "location":
+        # Before the row is read, so that a load of boundaries cannot change it after that.
+        hold_linked_outline(session, candidate)
     alias_norms: list[str] = []
     if item.action == "link" and item.canonical_id:
         alias_column = models.column(models.alias, models.alias_canonical_column)

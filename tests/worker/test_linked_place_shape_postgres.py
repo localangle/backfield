@@ -44,6 +44,8 @@ from backfield_db import (
 )
 from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
 from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
+from backfield_entities.cleanup.before_state import capture_merge_before_state
+from backfield_entities.cleanup.decision_items import DecisionApplyItem, _before_state
 from backfield_entities.cleanup.edit_items import (
     EditApplyItem,
     EditApplyResult,
@@ -80,7 +82,7 @@ from backfield_entities.geo.boundary_lock import lock_boundary_loads
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
-from backfield_entities.geo.place_shape import place_shape
+from backfield_entities.geo.place_shape import boundary_outlines, place_shape
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoCellDetailParams,
     search_public_articles_in_cell,
@@ -746,7 +748,7 @@ class _Shared:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
         with Session(engine) as session:
-            organization_id = _organization(session)
+            organization_id = self.organization_id = _organization(session)
             project = BackfieldProject(
                 **project_ownership_fields(session, organization_id),
                 organization_id=organization_id,
@@ -804,6 +806,37 @@ class _Shared:
                 "places": {"areas": {"cities": [self.entry]}},
             },
         )
+
+    def linked_record(self) -> tuple[int, str]:
+        """Commit a linked place and its record, both with a copy of the outline."""
+        with Session(self.engine) as session:
+            self.persist(session)
+            place = session.exec(
+                select(SubstrateLocation).where(SubstrateLocation.project_id == self.project_id)
+            ).one()
+            project = session.get(BackfieldProject, self.project_id)
+            assert project is not None and project.stylebook_id is not None
+            if place.stylebook_location_canonical_id is None:
+                materialize_new_canonical_and_link(
+                    session, stylebook_id=int(project.stylebook_id), location=place
+                )
+            session.flush()
+            record_id = str(place.stylebook_location_canonical_id)
+            for table, json_type, row_id in (
+                ("substrate_location", "json", place.id),
+                ("stylebook_location_canonical", "jsonb", record_id),
+            ):
+                session.execute(
+                    text(
+                        f"UPDATE {table} p SET geometry = b.geometry, "
+                        f"geometry_json = ST_AsGeoJSON(b.geometry, 15)::{json_type} "
+                        "FROM backfield_boundary b WHERE b.id = p.boundary_id AND p.id = :id"
+                    ),
+                    {"id": row_id},
+                )
+            place_id = int(place.id)  # type: ignore[arg-type]
+            session.commit()
+        return place_id, record_id
 
     def place(self) -> tuple[Any, ...]:
         with Session(self.engine) as session:
@@ -920,6 +953,95 @@ def test_a_save_waits_for_a_load_before_it_locks_a_place(shared: _Shared) -> Non
     assert errors == []
     cell = apply_h3_fields(geometry_json=_NEW_TOWN)
     assert shared.place() == (shared.boundary_id, *cell, "MultiPolygon", "boundary")
+
+
+def _apply_to_place(session: Session, record_id: str, place_id: int, project_id: int) -> None:
+    record = session.get(StylebookLocationCanonical, record_id)
+    place = session.get(SubstrateLocation, place_id)
+    assert record is not None and place is not None
+    apply_canonical_geometry_to_substrates(
+        session, canon=record, substrate_ids=[place_id], visible_project_ids=[project_id]
+    )
+
+
+@pytest.mark.parametrize("own_shape", [False, True])
+def test_a_save_that_waited_for_a_load_does_not_use_an_old_copy(
+    shared: _Shared, own_shape: bool
+) -> None:
+    """The load removes the boundary while the save has the linked rows, with a copy, in memory.
+
+    With ``own_shape`` the record has the same shape as the outline and no link to it.
+    """
+    place_id, record_id = shared.linked_record()
+    if own_shape:
+        with Session(shared.engine) as session:
+            record = session.get(StylebookLocationCanonical, record_id)
+            assert record is not None
+            assign_geojson_geometry(session, record, place_shape(session, record))
+            session.commit()
+    with Session(shared.engine) as loader:
+        lock_boundary_loads(loader)
+        thread, pid, errors = shared.start(
+            lambda session: _apply_to_place(session, record_id, place_id, shared.project_id)
+        )
+        assert shared.wait_until_blocked(thread, pid)
+        shared.load(loader, None)
+        loader.commit()
+    thread.join(30)
+    assert errors == []
+    with Session(shared.engine) as session:
+        place = session.get(SubstrateLocation, place_id)
+        assert place is not None and place.boundary_id is None
+        if own_shape:
+            # Every shape field is written, also one that had the same value before the load.
+            cell = apply_h3_fields(geometry_json=place.geometry_json)
+            assert place.geometry_json is not None and place.geometry_type == "MultiPolygon"
+            assert (place.h3_cell, place.h3_resolution) == cell
+        else:
+            assert (place.geometry, place.geometry_json, place.h3_cell) == (None, None, None)
+
+
+@pytest.mark.parametrize("operation", ["merge", "decision"])
+def test_a_record_of_the_state_before_a_cleanup_waits_for_a_load(
+    shared: _Shared, operation: str
+) -> None:
+    place_id, record_id = shared.linked_record()
+    rows: list[dict[str, Any]] = []
+
+    def capture(session: Session) -> None:
+        models = cleanup_entity_models("locations")
+        if operation == "decision":
+            candidate = session.get(SubstrateLocation, place_id)
+            item = DecisionApplyItem(item_id="a", candidate_id=place_id, action="defer")
+            rows.append(_before_state(session, models, item=item, candidate=candidate).candidate)
+            return
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert record is not None
+        other = StylebookLocationCanonical(
+            stylebook_id=record.stylebook_id, label="Other", slug=uuid4().hex
+        )
+        session.add(other)
+        session.flush()
+        state = capture_merge_before_state(
+            session,
+            models,
+            stylebook_id=record.stylebook_id,
+            organization_id=shared.organization_id,
+            source_canonical_id=record_id,
+            target_canonical_id=str(other.id),
+        )
+        rows.append(state.source.canonical)
+
+    with Session(shared.engine) as loader:
+        lock_boundary_loads(loader)
+        thread, pid, errors = shared.start(capture)
+        assert shared.wait_until_blocked(thread, pid)
+        shared.load(loader, None)
+        loader.commit()
+    thread.join(30)
+    assert errors == []
+    [row] = rows
+    assert (row["boundary_id"], row["geometry_json"], row["h3_cell"]) == (None, None, None)
 
 
 # --- the Stylebook -----------------------------------------------------------
@@ -1320,6 +1442,55 @@ def test_a_record_adopts_the_geography_that_its_place_has_now(
     elsewhere.project_id = int(other.id)  # type: ignore[arg-type]
     assert adopt(elsewhere) == 404
     assert record.geometry_json == before
+
+
+def test_an_outline_is_read_once_for_many_places(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = world.session
+    layer = _Layer(world)
+    town, record = _town(world, layer)
+    places = [town] + [_place(world, f"Place {n}", _point(-76.0, 39.0)) for n in range(3)]
+    for place in places[1:]:
+        place.stylebook_location_canonical_id = str(record.id)
+        place.boundary_id, place.geometry, place.geometry_json = layer.boundary_id(), None, None
+    session.flush()
+    reads: list[set[int]] = []
+
+    def spy(session_: Session, ids: Any) -> Any:
+        reads.append(set(ids))
+        return boundary_outlines(session_, ids)
+
+    monkeypatch.setattr("backfield_entities.geo.place_shape.boundary_outlines", spy)
+    result = apply_canonical_geometry_to_substrates(
+        session,
+        canon=record,
+        substrate_ids=[int(place.id) for place in places],  # type: ignore[arg-type]
+        visible_project_ids=[world.project_id],
+    )
+    assert len(result.updated_ids) == len(places)
+    assert [ids for ids in reads if ids] == [{layer.boundary_id()}] * 2  # the record, the places
+
+    records = [record] + [
+        StylebookLocationCanonical(
+            stylebook_id=world.stylebook_id,
+            label=f"Town {n}",
+            slug=uuid4().hex,
+            location_type="neighborhood",
+            boundary_id=layer.boundary_id(),
+        )
+        for n in range(3)
+    ]
+    session.add_all(records)
+    session.flush()
+    address = _place(world, "1 Main St", _point(-76.45, 39.05), "address")
+    reads.clear()
+    rank_scored_canonical_recall_matches(
+        session,
+        location=address,
+        recall=[(str(row.id), None) for row in records],
+    )
+    assert [ids for ids in reads if ids] == [{layer.boundary_id()}]
 
 
 # --- the worker --------------------------------------------------------------

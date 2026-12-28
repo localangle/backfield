@@ -20,6 +20,16 @@ from sqlmodel import Session
 
 BOUNDARY_LOAD_LOCK_KEY = 0x6266626F756E6431  # "bfbound1"
 
+_SHAPE_FIELDS = (
+    "boundary_id",
+    "geometry",
+    "geometry_json",
+    "geometry_type",
+    "geometry_kind",
+    "h3_cell",
+    "h3_resolution",
+)
+
 
 def _is_postgres(session: Session) -> bool:
     return session.get_bind().dialect.name == "postgresql"
@@ -43,13 +53,14 @@ def hold_linked_outline(
 ) -> None:
     """Call this before a linked row's outline is read in order to write a place.
 
-    The link is read again under the lock, because a load can have removed the boundary. A row with
-    no link needs no lock.
+    The link and the shape fields are read again under the lock. A load that ran in the meantime can
+    have removed the boundary and emptied them, and an old copy that is still in memory would then
+    look like a shape that an editor drew. A row with no link needs no lock.
     """
     if row.boundary_id is None or not _is_postgres(session):
         return
     hold_boundary_shapes(session)
     state = inspect(row)
-    # A refresh would drop a link that this transaction has set and not saved yet.
-    if state.persistent and not state.attrs.boundary_id.history.has_changes():
-        session.refresh(row, ["boundary_id"])
+    # A refresh would drop a shape that this transaction has set and not saved yet.
+    if state.persistent and not any(state.attrs[f].history.has_changes() for f in _SHAPE_FIELDS):
+        session.refresh(row, _SHAPE_FIELDS)
