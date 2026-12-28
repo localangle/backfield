@@ -709,6 +709,7 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                 if outline is None:
                     continue  # only a preview: a load just removed the boundary
                 other = _other_shape(session, table, row, outline)
+                is_copy = other is None
                 if other is None:
                     copied = not row.no_postgis and row.geometry_json is not None
                     other = _OtherShape(outline, "" if copied else _COPY[table], "")
@@ -716,7 +717,10 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                     # Nothing changes, because the other column can hold a copy that still works.
                     result.incomplete.setdefault(table, []).append(str(row.id))
                     continue
-                if not other.column and not _columns_agree(session, table, row, other.shape):
+                # The columns of a copy were both compared with the outline already.
+                if not (
+                    is_copy or other.column or _columns_agree(session, table, row, other.shape)
+                ):
                     result.two_shapes.setdefault(table, []).append(str(row.id))
                 result.completed += bool(other.column)
                 right = _description(row, other.shape)

@@ -803,6 +803,21 @@ def _town(world: _World, layer: _Layer) -> tuple[SubstrateLocation, StylebookLoc
     return place, _record_of(world, place)
 
 
+def test_a_load_with_no_boundary_empties_the_layer_and_its_places(world: _World) -> None:
+    """The guide names this call. ``load-tiger`` refuses an empty file.
+
+    The three rows are the place, its record, and its cache row.
+    """
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    result = load_boundary_layer(world.session, layer.spec, [])
+    assert (result.deleted, result.places_without_shape) == (2, 3)
+    world.session.expire_all()
+    for row in (place, record):
+        assert (row.boundary_id, row.h3_cell, row.geometry_type) == (None, None, None)
+        assert place_shape(world.session, row) is None
+
+
 def test_every_search_uses_the_new_shape_after_a_reload(world: _World) -> None:
     layer = _Layer(world)
     place, record = _town(world, layer)
@@ -3371,6 +3386,43 @@ def test_an_entry_with_the_same_outline_and_no_boundary_keeps_the_link(world: _W
     assert world.has_the_outline_of(again, boundary_id)
 
 
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_new_shape_that_postgis_cannot_store_leaves_no_older_one(
+    world: _World, linked: bool
+) -> None:
+    """The searches read the PostGIS column, and would find the place where it no longer is."""
+    session = world.session
+    world.state_map()
+    place = _city(world)
+    cached = session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    for row in (place, cached):
+        # An older outline that nobody reads while the row is linked.
+        row.geometry_json, row.geometry = _BOX, geometry_bind_value(session, _BOX)
+        if not linked:
+            row.boundary_id = None
+    session.flush()
+
+    def shapes() -> list[tuple[Any, Any]]:
+        session.expire_all()
+        return [(row.geometry_json, _postgis(session, row)) for row in (place, cached)]
+
+    # An entry with no shape changes neither column. A box around the world counts as none.
+    before = shapes()
+    assert before[0][1] is not None and before[1][1] is not None
+    ring = [[-180.0, -80.0], [180.0, -80.0], [180.0, 80.0], [-180.0, 80.0], [-180.0, -80.0]]
+    for nothing in (None, {"type": "Polygon", "coordinates": [ring]}):
+        assert world.save("areas.cities", _entry_for(place, nothing)).id == place.id
+        assert shapes() == before
+
+    # A ring with two points is no polygon for PostGIS.
+    thin = {"type": "Polygon", "coordinates": [[[-76.4, 39.2], [-76.3, 39.2]]]}
+    assert world.save("areas.cities", _entry_for(place, thin)).id == place.id
+    assert shapes() == [(thin, None), (thin, None)]
+    assert (place.boundary_id, cached.boundary_id) == (None, None)
+
+
 def test_a_cached_link_replaces_an_old_box_and_gives_way_to_a_new_one(world: _World) -> None:
     ids = world.state_map()
 
@@ -3689,6 +3741,25 @@ def test_the_way_back_names_a_row_with_two_shapes(world: _World, agree: bool) ->
         assert row.geometry_json == in_json
         if not agree:
             assert _postgis(session, row) == in_postgis
+
+
+def test_the_way_back_compares_a_copy_once(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = world.session
+    rows = _legacy(world)
+    other = _place(world, "Other", _OUTLINE)
+    other.boundary_id = rows["substrate_location"].boundary_id
+    session.flush()
+    compared: list[str] = []
+    real = linked_places._columns_agree
+
+    def note(session: Session, table: str, row: Any, shape: Any) -> bool:
+        compared.append(str(row.id))
+        return real(session, table, row, shape)
+
+    monkeypatch.setattr(linked_places, "_columns_agree", note)
+    restore_outline_copies(session, apply=False)
+    assert str(other.id) in compared
+    assert not {str(row.id) for row in rows.values()} & set(compared)
 
 
 def test_the_way_back_leaves_a_cache_row_without_a_link(world: _World) -> None:

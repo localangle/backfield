@@ -284,7 +284,8 @@ def _merge_location_cache_row(
         if not same_geometry_shape(candidate.geometry_json, row.geometry_json):
             row.geometry_kind = candidate.geometry_kind
         row.boundary_id = None
-        row.geometry = candidate.geometry or row.geometry
+        # Also when it is empty: PostGIS cannot store each shape, and the old value is another one.
+        row.geometry = candidate.geometry
         row.geometry_json = candidate.geometry_json
     row.h3_cell = candidate.h3_cell or row.h3_cell
     row.h3_resolution = (
@@ -862,7 +863,9 @@ def _apply_substrate_location_merge(
                     loc.geometry_kind = geometry_kind
                     loc.boundary_id = None
                 if loc.boundary_id is None:
-                    loc.geometry = geometry_value or loc.geometry
+                    # Also when it is empty: PostGIS cannot store each shape, and the searches
+                    # must not find the place by an older one.
+                    loc.geometry = geometry_value
                     loc.geometry_json = geometry_json
             elif drop_unlinked_shape and loc.boundary_id is None:
                 # The place was found again by its Stylebook identity, and it still has an old
