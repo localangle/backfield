@@ -529,7 +529,7 @@ def _span_endpoints(primary: str, city: str, state_abbr: str) -> dict[str, Any]:
 
 def _county_name(name: str) -> str:
     """Add "County" to a bare county name, but not to an independent city."""
-    name = re.sub(r"^City of (.+)$", r"\1 City", name, flags=re.IGNORECASE)
+    name = re.sub(r"^City of (.+?)( City)?$", r"\1 City", name, flags=re.IGNORECASE)
     folded = name.casefold()
     if "county" in folded:
         return name
