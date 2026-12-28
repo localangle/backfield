@@ -36,6 +36,29 @@ def lock_places_linked_to_canonicals(session: Session, canonical_ids: Iterable[s
     return [int(row) for row in rows if row is not None]
 
 
+def _read_again(session: Session, record: StylebookLocationCanonical) -> None:
+    session.flush()  # a change that is not saved yet would be lost
+    record_id = str(record.id)
+    fresh = session.exec(
+        select(StylebookLocationCanonical)
+        .where(col(StylebookLocationCanonical.id) == record_id)
+        .execution_options(populate_existing=True)
+    ).first()
+    if fresh is None:
+        raise RowGoneError(StylebookLocationCanonical, [record_id])
+
+
+def lock_for_removal(session: Session, record: StylebookLocationCanonical) -> None:
+    """Hold the stored outlines, lock the places of a record, and read the record again.
+
+    Call it before the state of the record is written down and the record is retired or deleted.
+    The record is not locked, for the reason in ``lock_for_merge``. Raises ``RowGoneError``.
+    """
+    hold_boundary_shapes(session)
+    lock_places_linked_to_canonicals(session, [str(record.id)])
+    _read_again(session, record)
+
+
 _MERGE_LOCK = 0x626D7267  # "bmrg"
 
 
@@ -66,11 +89,7 @@ def lock_for_merge(
         lock_shapes(session, records=[target])
     except RowGoneError as exc:
         raise ValueError("target canonical not in this stylebook") from exc
-    session.flush()
-    fresh = session.exec(
-        select(StylebookLocationCanonical)
-        .where(col(StylebookLocationCanonical.id) == source.id)
-        .execution_options(populate_existing=True)
-    ).first()
-    if fresh is None:
-        raise ValueError("source canonical not in this stylebook")
+    try:
+        _read_again(session, source)
+    except RowGoneError as exc:
+        raise ValueError("source canonical not in this stylebook") from exc

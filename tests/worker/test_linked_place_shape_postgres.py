@@ -65,6 +65,12 @@ from backfield_entities.cleanup.edit_items import (
 )
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.cleanup.ledger import ActionCaller
+from backfield_entities.cleanup.removal_items import (
+    DeletionRequestBody,
+    RetirementRequestBody,
+    apply_deletion_items,
+    apply_retirement_items,
+)
 from backfield_entities.cleanup.removal_ops import delete_canonical, retire_canonical
 from backfield_entities.cleanup.runs import open_run
 from backfield_entities.entities.linking.substrate_actions import (
@@ -1649,18 +1655,19 @@ def test_an_edit_that_waited_for_a_link_keeps_the_shape_of_the_editor(
         assert row.geometry_type == "Polygon" and row.geometry is not None
 
 
-@pytest.mark.parametrize("operation", ["merge", "decision", "edit"])
+@pytest.mark.parametrize("operation", ["merge", "decision", "edit", "retire", "delete"])
 def test_a_record_of_the_state_before_a_cleanup_waits_for_a_load(
     shared: _Shared, operation: str
 ) -> None:
     place_id, record_id = shared.linked_record()
     rows: list[dict[str, Any]] = []
-    if operation == "edit":
-        # The record has another shape and no link, so only the saved place depends on the load.
+    if operation in ("edit", "retire", "delete"):
         with Session(shared.engine) as session:
             record = session.get(StylebookLocationCanonical, record_id)
             assert record is not None
-            assign_geojson_geometry(session, record, _OUTLINE)
+            if operation == "edit":
+                # The record has another shape and no link, so only the place depends on the load.
+                assign_geojson_geometry(session, record, _OUTLINE)
             run = open_run(
                 session,
                 stylebook_id=record.stylebook_id,
@@ -1706,6 +1713,36 @@ def test_a_record_of_the_state_before_a_cleanup_waits_for_a_load(
             assert action is not None
             [saved_place] = action.before_state_json["saved_places"]
             rows.append(saved_place)
+            return
+        if operation in ("retire", "delete"):
+            retire = operation == "retire"
+            body = {
+                "run_id": run_id,
+                "dry_run": False,
+                "items": [
+                    {
+                        "item_id": "a",
+                        "canonical_id": record_id,
+                        "mention_disposition": "requeue",
+                        **({"action": "retire"} if retire else {}),
+                    }
+                ],
+            }
+            apply_items = apply_retirement_items if retire else apply_deletion_items
+            request = RetirementRequestBody if retire else DeletionRequestBody
+            [removed] = apply_items(
+                session,
+                models,
+                stylebook_id=record.stylebook_id,
+                organization_id=shared.organization_id,
+                body=request.model_validate(body),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+                reindex=None,
+            ).items
+            assert removed.status == "applied", removed.message
+            action = session.get(StylebookCleanupAction, removed.action_id)
+            assert action is not None
+            rows.append(action.before_state_json["canonical"]["canonical"])
             return
         other = StylebookLocationCanonical(
             stylebook_id=record.stylebook_id, label="Other", slug=uuid4().hex

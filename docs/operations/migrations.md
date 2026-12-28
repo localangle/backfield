@@ -77,7 +77,9 @@ To run older code again, look at how far the rollout came:
   API and the worker, run these statements, and then start the older version.
 
 Run the statements before any downgrade of the schema, because the downgrade drops the link of the
-cache rows. The corrected map cells stay. They match the outline that the statements put back.
+cache rows. The corrected map cells stay, and they match the outline that the statements put back.
+A row that the report listed with another shape keeps its old copy, so its cell can differ from the
+shape that the older code reads.
 
 ```sql
 UPDATE substrate_location p

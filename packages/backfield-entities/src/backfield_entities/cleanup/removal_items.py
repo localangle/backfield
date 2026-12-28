@@ -56,6 +56,7 @@ from backfield_entities.cleanup.removal_ops import (
     retire_canonical,
 )
 from backfield_entities.cleanup.runs import require_run
+from backfield_entities.entities.location.linked_locks import lock_for_removal
 
 RETIREMENT = "retirement"
 DELETION = "deletion"
@@ -340,6 +341,9 @@ def _apply_retirement(
     if refusal is not None:
         raise refusal
 
+    if models.singular == "location":
+        # Before the first read, so that a load of boundaries cannot change the record after it.
+        lock_for_removal(session, canonical)
     before_state = _before_state(
         session,
         models,
@@ -421,6 +425,9 @@ def _apply_deletion(
     refusal = ceiling_refusal(session, run_id=run_id, operation=DELETION, noun="deletions")
     if refusal is not None:
         raise refusal
+    if models.singular == "location":
+        # Before the first read, so that a load of boundaries cannot change the record after it.
+        lock_for_removal(session, canonical)
     linked = linked_records_for_canonical(
         session, models, organization_id=organization_id, canonical_id=item.canonical_id
     )
