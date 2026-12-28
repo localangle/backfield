@@ -1,0 +1,1270 @@
+"""A linked place has its shape in the boundary store, and every reader finds it there.
+
+The dangerous failure is silent: a reader that takes the empty ``geometry`` of a linked place for a
+place with no shape. So each reader has a test here with a place that holds the link and nothing
+else.
+
+The searches are compared with ``_Reference``: queries that read the shape from a copy on the row,
+which is how the searches worked when a linked place had one.
+
+These tests need ``BACKFIELD_DATABASE_URL_DIRECT`` pointing at PostgreSQL with PostGIS, migrated to
+head. Each test runs inside one outer transaction that is rolled back.
+"""
+
+# The shared ``world`` fixture is imported, and each test takes it as an argument.
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from api.processed_item.entities.location.review_enrichment import (
+    enrich_merged_locations_for_review,
+)
+from backfield_cli.boundaries import format_copies_report
+from backfield_db import (
+    BackfieldBoundary,
+    BackfieldBoundaryLayer,
+    BackfieldProject,
+    BackfieldUser,
+    Stylebook,
+    StylebookLocationCanonical,
+    SubstrateLocation,
+    SubstrateLocationCache,
+    SubstrateLocationMention,
+)
+from backfield_entities.canonical.plan_types import CanonicalPersistDecision, CanonicalPersistPlan
+from backfield_entities.catalog.full_bundle import location_canonical_to_export_dict
+from backfield_entities.cleanup.edit_items import (
+    EditApplyItem,
+    EditApplyResult,
+    EditRequestBody,
+    _saved_places_to_update,
+    _set_geometry,
+    apply_edit_items,
+)
+from backfield_entities.cleanup.entity_models import cleanup_entity_models
+from backfield_entities.cleanup.ledger import ActionCaller
+from backfield_entities.cleanup.runs import open_run
+from backfield_entities.entities.location.geometry_apply import (
+    GEOMETRY_EDITORIAL_OVERRIDE_KEY,
+    apply_canonical_geometry_to_substrates,
+    substrate_has_editorial_geometry_override,
+)
+from backfield_entities.entities.location.merge import _merge_geography
+from backfield_entities.entities.location.persist import (
+    apply_canonical_persist_plan,
+    materialize_new_canonical_and_link,
+)
+from backfield_entities.entities.location.policy import (
+    _substrate_preflight_strict_gates,
+    rank_scored_canonical_recall_matches,
+)
+from backfield_entities.geo.boundary_load import (
+    BoundaryFeature,
+    LayerLoadResult,
+    LayerSpec,
+    LicenseSpec,
+    load_boundary_layer,
+)
+from backfield_entities.geo.geometry_bind import assign_geojson_geometry
+from backfield_entities.geo.h3_index import apply_h3_fields
+from backfield_entities.geo.linked_places import remove_outline_copies
+from backfield_entities.geo.place_shape import place_shape
+from backfield_entities.public.article_geo_cell_detail import (
+    PublicArticleGeoCellDetailParams,
+    search_public_articles_in_cell,
+)
+from backfield_entities.public.article_geo_cells import (
+    PublicArticleGeoCellsParams,
+    _postgres_candidate_rows,
+    aggregate_article_geo_cells_in_boundary,
+)
+from backfield_entities.public.article_geo_cells_batch import (
+    PublicArticleGeoCellsBatchParams,
+    search_public_articles_in_cells,
+)
+from backfield_entities.public.article_geo_search import (
+    MILES_TO_METERS,
+    ArticleBoundaryParams,
+    PublicArticleGeoSearchMode,
+    PublicArticleGeoSearchParams,
+    _postgres_matching_pairs,
+    match_articles_in_boundary,
+)
+from backfield_entities.public.article_hub import location_mentions_out_by_ids
+from backfield_entities.public.location_geo_search import (
+    PublicLocationGeoSearchMode,
+    PublicLocationGeoSearchParams,
+    _postgres_geo_ids,
+    match_locations_in_boundary,
+)
+from backfield_entities.public.locations import (
+    PublicLocationSearchParams,
+    _location_to_public_out,
+)
+from backfield_entities.quality.finders.location_geography_issues import (
+    list_location_geography_issues,
+)
+from fastapi.testclient import TestClient
+from sqlalchemy import func, text
+from sqlmodel import Session, select
+from stylebook_api.deps import get_auth, get_session
+from stylebook_api.main import app
+from worker.substrate.content.geography_guard import (
+    DestructiveGeographyReplaceBlocked,
+    assert_geography_retained,
+    count_article_geometry,
+    count_article_shapeless_by_decision,
+)
+from worker.substrate.entities.location.mentions import demote_container_mentions_for_article
+
+from tests.project_helpers import dispose_test_engines  # noqa: F401 (autouse fixture)
+from tests.worker.test_boundary_link_postgres import (
+    _BOX,
+    _OUTLINE,
+    _US,
+    _abstained,
+    _entry_for,
+    _organization,
+    _World,
+    requires_postgres,
+    world,  # noqa: F401 (fixture)
+)
+
+pytestmark = requires_postgres
+
+_TABLES = ("substrate_location", "stylebook_location_canonical", "substrate_location_cache")
+
+
+def _point(lng: float, lat: float) -> dict[str, Any]:
+    return {"type": "Point", "coordinates": [lng, lat]}
+
+
+def _city(world: _World, name: str = "Baltimore") -> SubstrateLocation:
+    return world.save(*world.geocode("city", f"{name}, TL", city=name))
+
+
+def _record_of(world: _World, place: SubstrateLocation) -> StylebookLocationCanonical:
+    materialize_new_canonical_and_link(
+        world.session, stylebook_id=world.stylebook_id, location=place
+    )
+    record = world.session.get(StylebookLocationCanonical, place.stylebook_location_canonical_id)
+    assert record is not None
+    world.session.refresh(record)
+    return record
+
+
+def _place(
+    world: _World,
+    name: str,
+    shape: dict[str, Any],
+    location_type: str = "place",
+) -> SubstrateLocation:
+    row = SubstrateLocation(
+        project_id=world.project_id,
+        name=name,
+        normalized_name=name.lower(),
+        location_type=location_type,
+        status="resolved",
+    )
+    assign_geojson_geometry(world.session, row, shape)
+    world.session.add(row)
+    world.session.flush()
+    return row
+
+
+def _put_copies_back(session: Session) -> None:
+    """Give every linked row the copy of the outline that it used to have."""
+    for table, json_type in zip(_TABLES, ("json", "jsonb", "json"), strict=True):
+        session.execute(
+            text(
+                f"UPDATE {table} p SET geometry = b.geometry, "
+                f"geometry_json = ST_AsGeoJSON(b.geometry, 15)::{json_type} "
+                "FROM backfield_boundary b WHERE b.id = p.boundary_id"
+            )
+        )
+    session.expire_all()
+
+
+def _own_shapes(session: Session, table: str) -> int:
+    """Linked rows that hold a shape of their own."""
+    return int(
+        session.execute(
+            text(
+                f"SELECT count(*) FROM {table} WHERE boundary_id IS NOT NULL AND "
+                "(geometry IS NOT NULL OR COALESCE(geometry_json::text, 'null') <> 'null')"
+            )
+        ).scalar_one()
+    )
+
+
+# --- the searches ------------------------------------------------------------
+
+_CENTERS = {"in the city": (-76.45, 39.05), "in the town": (-76.45, 39.55), "far": (-75.0, 38.0)}
+_RADII = (1.0, 6.0, 12.0, 60.0, 400.0)
+_BOXES = {
+    "around the city": (-76.6, 38.9, -76.3, 39.2),
+    "in the state": (-76.9, 39.1, -76.1, 39.9),
+    "all": (-78.0, 38.0, -75.0, 41.0),
+    "nothing": (-70.0, 30.0, -69.0, 31.0),
+}
+
+
+class _Reference:
+    """The searches as they were: each one reads the shape from the row itself."""
+
+    _AREA = "ST_MakeEnvelope(:west, :south, :east, :north, 4326)"
+    _UNIT = (
+        "LEFT JOIN backfield_boundary bd ON bd.id = p.boundary_id "
+        "LEFT JOIN backfield_unit_type ut ON ut.key = bd.unit_type"
+    )
+
+    def __init__(self, world: _World) -> None:
+        self.session = world.session
+        self.ids = {"project_id": world.project_id, "stylebook_id": world.stylebook_id}
+
+    def _rows(self, sql: str, **values: object) -> list[tuple[Any, ...]]:
+        used = {k: v for k, v in {**self.ids, **values}.items() if f":{k}" in sql}
+        return [tuple(row) for row in self.session.execute(text(sql), used).all()]
+
+    @staticmethod
+    def _circle() -> tuple[str, str]:
+        center = "ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography"
+        return center, f"ST_Buffer({center}, :meters, 32)::geometry"
+
+    def articles_by_radius(self, lng: float, lat: float, meters: float) -> list[tuple[Any, ...]]:
+        center, circle = self._circle()
+        return self._rows(
+            f"""
+            SELECT lm.id, lm.article_id FROM substrate_location_mention lm
+            JOIN substrate_location p ON p.id = lm.location_id {self._UNIT}
+            WHERE p.project_id = :project_id
+              AND ST_DWithin(p.geometry::geography, {center}, :meters)
+              AND (ST_CoveredBy(p.geometry, {circle})
+                   OR (ut.is_administrative IS NOT TRUE
+                       AND lm.extent IS DISTINCT FROM 'within_place'))
+            """,
+            lng=lng,
+            lat=lat,
+            meters=meters,
+        )
+
+    def records_by_radius(self, lng: float, lat: float, meters: float) -> list[str]:
+        center, circle = self._circle()
+        rows = self._rows(
+            f"""
+            SELECT p.id FROM stylebook_location_canonical p {self._UNIT}
+            WHERE p.stylebook_id = :stylebook_id AND p.status = 'active'
+              AND ST_DWithin(p.geometry::geography, {center}, :meters)
+              AND (ut.is_administrative IS NOT TRUE OR ST_CoveredBy(p.geometry, {circle}))
+            ORDER BY ST_Distance(p.geometry::geography, {center}), lower(p.label), p.id
+            """,
+            lng=lng,
+            lat=lat,
+            meters=meters,
+        )
+        return [row[0] for row in rows]
+
+    def by_box(self, box: dict[str, float], columns: str, extra: str = "") -> list[tuple[Any, ...]]:
+        return self._rows(
+            f"""
+            SELECT {columns} FROM substrate_location_mention lm
+            JOIN substrate_location p ON p.id = lm.location_id
+            WHERE p.project_id = :project_id
+              AND ST_DWithin(p.geometry::geography, {self._AREA}::geography, 0)
+              AND (lm.extent IS DISTINCT FROM 'within_place'
+                   OR ST_CoveredBy(p.geometry, {self._AREA})) {extra}
+            """,
+            **box,
+        )
+
+    def records_by_box(self, box: dict[str, float]) -> list[str]:
+        rows = self._rows(
+            f"""
+            SELECT p.id FROM stylebook_location_canonical p
+            WHERE p.stylebook_id = :stylebook_id AND p.status = 'active'
+              AND ST_DWithin(p.geometry::geography, {self._AREA}::geography, 0)
+            ORDER BY lower(p.label), p.id
+            """,
+            **box,
+        )
+        return [row[0] for row in rows]
+
+    def all(self) -> dict[str, list[Any]]:
+        found: dict[str, list[Any]] = {}
+        for name, (lng, lat) in _CENTERS.items():
+            for miles in _RADII:
+                meters = miles * MILES_TO_METERS
+                key = f"{miles} miles {name}"
+                found[f"articles {key}"] = sorted(self.articles_by_radius(lng, lat, meters))
+                found[f"records {key}"] = self.records_by_radius(lng, lat, meters)
+        for name, corners in _BOXES.items():
+            box = dict(zip(("west", "south", "east", "north"), corners, strict=True))
+            found[f"articles {name}"] = sorted(self.by_box(box, "lm.id, lm.article_id"))
+            found[f"records {name}"] = self.records_by_box(box)
+            found[f"cells {name}"] = sorted(
+                self.by_box(box, "lm.article_id, p.h3_cell, p.h3_resolution", "AND p.h3_cell <> ''")
+            )
+        return found
+
+
+def _searches(world: _World) -> dict[str, list[Any]]:
+    """The real searches, under the same keys as ``_Reference.all``."""
+    ids = {"project_id": world.project_id}
+    found: dict[str, list[Any]] = {}
+    for name, (lng, lat) in _CENTERS.items():
+        for miles in _RADII:
+            point = {"center_lng": lng, "center_lat": lat, "radius_miles": miles}
+            key = f"{miles} miles {name}"
+            found[f"articles {key}"] = sorted(
+                _postgres_matching_pairs(
+                    world.session,
+                    **ids,
+                    params=PublicArticleGeoSearchParams(PublicArticleGeoSearchMode.point, **point),
+                )
+            )
+            found[f"records {key}"] = _postgres_geo_ids(
+                world.session,
+                stylebook_id=world.stylebook_id,
+                params=PublicLocationGeoSearchParams(PublicLocationGeoSearchMode.point, **point),
+            )
+    for name, corners in _BOXES.items():
+        box = dict(zip(("min_lng", "min_lat", "max_lng", "max_lat"), corners, strict=True))
+        found[f"articles {name}"] = sorted(
+            _postgres_matching_pairs(
+                world.session,
+                **ids,
+                params=PublicArticleGeoSearchParams(PublicArticleGeoSearchMode.bbox, **box),
+            )
+        )
+        found[f"records {name}"] = _postgres_geo_ids(
+            world.session,
+            stylebook_id=world.stylebook_id,
+            params=PublicLocationGeoSearchParams(PublicLocationGeoSearchMode.bbox, **box),
+        )
+        found[f"cells {name}"] = sorted(
+            _postgres_candidate_rows(
+                world.session, **ids, params=PublicArticleGeoCellsParams(**box)
+            )
+        )
+    return found
+
+
+def _boundary_searches(world: _World, boundary_ids: list[int]) -> list[Any]:
+    session, project_id = world.session, world.project_id
+    whole = PublicArticleGeoCellsParams(0, 0, 0, 0)
+    return [
+        (
+            match_articles_in_boundary(
+                session, project_id=project_id, params=ArticleBoundaryParams(boundary_id=b)
+            ),
+            match_locations_in_boundary(
+                session,
+                stylebook_id=world.stylebook_id,
+                project_id=project_id,
+                boundary_id=b,
+                params=PublicLocationSearchParams(),
+            ),
+            aggregate_article_geo_cells_in_boundary(
+                session, project_id=project_id, boundary_id=b, params=whole
+            ),
+        )
+        for b in boundary_ids
+    ]
+
+
+def _populate(world: _World) -> dict[str, int]:
+    """Linked and unlinked places of every kind, with mentions of every extent, and records."""
+    ids = world.state_map()
+    places = [
+        _city(world),
+        _city(world, "Mount Airy"),
+        _city(world, "Bel Air"),
+        world.save(*world.geocode("city", "Woodlawn, TL", city="Woodlawn", county="St. Mary's")),
+        world.save(*world.geocode("state", "Testland")),
+        world.save(*world.geocode("county", "Baltimore County, TL", county="Baltimore County")),
+        _place(world, "Pier", _point(-76.45, 39.05)),
+        _place(world, "Farm", _point(-76.7, 39.7)),
+        _place(world, "Old box", _BOX, "county"),
+        _place(world, "Drawn", _OUTLINE, "region_city"),
+        _place(
+            world,
+            "Street",
+            {"type": "LineString", "coordinates": [[-76.46, 39.02], [-76.42, 39.03]]},
+            "street_road",
+        ),
+    ]
+    for place in places:
+        for extent in (None, "coextensive", "within_place"):
+            article_id = world.article(place)
+            mention = world.session.exec(
+                select(SubstrateLocationMention).where(
+                    SubstrateLocationMention.article_id == article_id
+                )
+            ).one()
+            mention.extent = extent
+        _record_of(world, place)
+    world.session.flush()
+    return ids
+
+
+def test_each_search_gives_the_same_result_with_the_copy_and_without_it(world: _World) -> None:
+    ids = _populate(world)
+    linked = [ids["state"], ids["place:Baltimore city"], ids["county:Baltimore County"]]
+    assert all(_own_shapes(world.session, table) == 0 for table in _TABLES)
+    without_copies = _searches(world)
+    boundary_without_copies = _boundary_searches(world, linked)
+
+    _put_copies_back(world.session)
+    assert _own_shapes(world.session, "substrate_location") == 6
+    reference = _Reference(world).all()
+    assert without_copies == reference
+    assert _searches(world) == reference
+    assert _boundary_searches(world, linked) == boundary_without_copies
+
+    # The comparison means something only when linked places are in the results.
+    city = _city(world)
+    city_mentions = set(
+        world.session.exec(
+            select(SubstrateLocationMention.id).where(
+                SubstrateLocationMention.location_id == city.id
+            )
+        ).all()
+    )
+    for key in ("articles 12.0 miles in the city", "articles around the city"):
+        assert city_mentions <= {mention_id for mention_id, _ in reference[key]}
+    assert not city_mentions & {m for m, _ in reference["articles 1.0 miles in the city"]}
+    assert str(city.stylebook_location_canonical_id) in reference["records 12.0 miles in the city"]
+    assert all(articles and records for articles, records, _ in boundary_without_copies)
+    assert reference["articles nothing"] == reference["cells nothing"] == []
+
+
+def test_each_filter_applies_to_the_places_that_share_an_outline(world: _World) -> None:
+    ids = world.state_map()
+    city = _city(world)
+    entry = _entry_for(city, None)
+    entry["geocode"]["result"] = {"id": "area", "boundary_id": ids["place:Baltimore city"]}
+    area = world.save("areas.other", {**entry, "location": "Area", "type": "region_city"})
+    pier = _place(world, "Pier", _point(-76.45, 39.05))
+    assert area.id != city.id and area.boundary_id == city.boundary_id
+    point = {"center_lng": -76.45, "center_lat": 39.05, "radius_miles": 20.0}
+
+    for place in (city, area, pier):
+        article_id = world.article(place)
+        params = PublicArticleGeoSearchParams(
+            PublicArticleGeoSearchMode.point, **point, location_types=(str(place.location_type),)
+        )
+        pairs = _postgres_matching_pairs(world.session, project_id=world.project_id, params=params)
+        assert [article for _, article in pairs] == [article_id]
+
+    record, _ = _record_of(world, city), _record_of(world, area)
+    other = Stylebook(
+        organization_id=world.organization_id, name="Other", slug=uuid4().hex, is_default=False
+    )
+    world.session.add(other)
+    world.session.flush()
+    for values in ({"stylebook_id": other.id}, {"status": "inactive"}):
+        world.session.add(
+            StylebookLocationCanonical(
+                **{"stylebook_id": world.stylebook_id, "label": "Baltimore", **values},
+                slug=uuid4().hex,
+                location_type="city",
+                boundary_id=city.boundary_id,
+            )
+        )
+    world.session.flush()
+    for mode, where in (
+        (PublicLocationGeoSearchMode.point, point),
+        (
+            PublicLocationGeoSearchMode.bbox,
+            {"min_lng": -77.0, "min_lat": 39.0, "max_lng": -76.0, "max_lat": 40.0},
+        ),
+    ):
+        found = _postgres_geo_ids(
+            world.session,
+            stylebook_id=world.stylebook_id,
+            params=PublicLocationGeoSearchParams(mode, **where, location_type="city"),
+        )
+        assert found == [str(record.id)]
+
+
+# --- a layer that is loaded again --------------------------------------------
+
+
+class _Layer:
+    """One town in a layer that the real loader writes, so that it can be loaded again."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+        tag = uuid4().hex[:8]
+        self.spec = LayerSpec(
+            key=f"reload-{tag}",
+            name="Reload",
+            source=f"reload-{tag}",
+            vintage_year=2026,
+            license=LicenseSpec(key=f"reload-{tag}", name="Test", url=None),
+        )
+
+    def load(self, *towns: tuple[str, dict[str, Any]]) -> LayerLoadResult:
+        # A neighbor keeps the layer from being empty.
+        features = [("Neighbor", _square(-70.0, 40.0)), *towns]
+        result = load_boundary_layer(
+            self.world.session,
+            self.spec,
+            [
+                BoundaryFeature(external_id=name, name=name, unit_type="cdp", geometry=shape)
+                for name, shape in features
+            ],
+        )
+        self.world.session.expire_all()
+        return result
+
+    def link(self, place: SubstrateLocation) -> int:
+        """Save ``place`` again with a link to the town, as the agent does. Returns the id."""
+        boundary_id = self.world.session.exec(
+            select(BackfieldBoundary.id)
+            .join(BackfieldBoundaryLayer, BackfieldBoundaryLayer.id == BackfieldBoundary.layer_id)
+            .where(BackfieldBoundaryLayer.key == self.spec.key, BackfieldBoundary.name == "Town")
+        ).one()
+        entry = _entry_for(place, None)
+        entry["geocode"]["result"]["boundary_id"] = boundary_id
+        self.world.save("areas.cities", entry)
+        return int(boundary_id)  # type: ignore[arg-type]
+
+
+def _square(west: float, south: float, size: float = 0.1) -> dict[str, Any]:
+    east, north = west + size, south + size
+    return {
+        "type": "Polygon",
+        "coordinates": [
+            [[west, south], [east, south], [east, north], [west, north], [west, south]]
+        ],
+    }
+
+
+def _town(world: _World, layer: _Layer) -> tuple[SubstrateLocation, StylebookLocationCanonical]:
+    layer.load(("Town", _square(-76.5, 39.0)))
+    place = world.save(
+        "areas.cities",
+        {
+            "id": "town",
+            "location": "Town",
+            "type": "city",
+            "geocode": {"geocode_type": "boundary_store", "result": {"id": f"town-{uuid4().hex}"}},
+        },
+    )
+    layer.link(place)
+    return place, _record_of(world, place)
+
+
+def test_every_search_uses_the_new_shape_after_a_reload(world: _World) -> None:
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    article_id = world.article(place)
+    saved_at = place.updated_at
+
+    def found(lng: float, lat: float) -> tuple[bool, bool, bool, bool, bool]:
+        box = dict(
+            zip(
+                ("min_lng", "min_lat", "max_lng", "max_lat"),
+                (lng - 0.2, lat - 0.2, lng + 0.2, lat + 0.2),
+                strict=True,
+            )
+        )
+        point = {"center_lng": lng, "center_lat": lat, "radius_miles": 5.0}
+        ids = {"project_id": world.project_id}
+        record_ids = {"stylebook_id": world.stylebook_id}
+        articles, records = PublicArticleGeoSearchParams, PublicLocationGeoSearchParams
+        by_point, by_box = PublicArticleGeoSearchMode.point, PublicArticleGeoSearchMode.bbox
+        session = world.session
+        cell = apply_h3_fields(geometry_json=_square(lng, lat))
+        rows = _postgres_candidate_rows(session, **ids, params=PublicArticleGeoCellsParams(**box))
+        return (
+            bool(_postgres_matching_pairs(session, **ids, params=articles(by_point, **point))),
+            bool(_postgres_matching_pairs(session, **ids, params=articles(by_box, **box))),
+            rows == [(article_id, *cell)],
+            _postgres_geo_ids(
+                session,
+                **record_ids,
+                params=records(PublicLocationGeoSearchMode.point, **point),
+            )
+            == [str(record.id)],
+            _postgres_geo_ids(
+                session, **record_ids, params=records(PublicLocationGeoSearchMode.bbox, **box)
+            )
+            == [str(record.id)],
+        )
+
+    old, new = (-76.5, 39.0), (-79.0, 39.5)
+    assert (found(*old), found(*new)) == ((True,) * 5, (False,) * 5)
+    result = layer.load(("Town", _square(*new)))
+    # The saved place, its record, and its cache row.
+    assert (result.updated, result.map_cells_moved) == (1, 3)
+    assert (found(*old), found(*new)) == ((False,) * 5, (True,) * 5)
+    assert place.updated_at == saved_at
+    assert place_shape(world.session, place) == place_shape(world.session, record)
+    # The same file once more changes no row.
+    assert layer.load(("Town", _square(*new))).map_cells_moved == 0
+
+
+def test_a_removed_boundary_leaves_its_places_with_no_shape(world: _World) -> None:
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    article_id = world.article(place)
+    cell, resolution = place.h3_cell, place.h3_resolution
+
+    def stories_in_the_cell() -> list[int]:
+        items = search_public_articles_in_cell(
+            world.session,
+            project_id=world.project_id,
+            params=PublicArticleGeoCellDetailParams(h3_cell=str(cell)),
+        )
+        return [item.article.id for item in items.items]
+
+    assert resolution is not None and stories_in_the_cell() == [article_id]
+    assert _issues(world) == {}
+    result = layer.load()
+    assert (result.deleted, result.places_without_shape) == (1, 3)
+    cached = world.session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    for row in (place, record, cached):
+        assert row.boundary_id is None
+        assert (row.geometry, row.geometry_json, row.geometry_type) == (None, None, None)
+        assert (row.geometry_kind, row.h3_cell, row.h3_resolution) == (None, None, None)
+    # The record stays, and the check for missing geography lists it.
+    assert record.status == "active"
+    assert _issues(world) == {str(record.id): "missing_geometry"}
+    assert stories_in_the_cell() == []
+    # The place is linked again when a later story names it and the boundary is back.
+    layer.load(("Town", _square(-76.5, 39.0)))
+    boundary_id = layer.link(place)
+    assert world.has_the_outline_of(place, boundary_id)
+
+
+def test_an_editors_choice_of_a_linked_outline_ends_with_the_outline(world: _World) -> None:
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    apply_canonical_geometry_to_substrates(
+        world.session,
+        canon=record,
+        substrate_ids=[int(place.id)],  # type: ignore[arg-type]
+        visible_project_ids=[world.project_id],
+    )
+    world.session.flush()
+    assert substrate_has_editorial_geometry_override(place)
+    details = dict(place.source_details_json or {})
+
+    # While the outline exists, the editor's choice stays.
+    layer.load(("Town", _square(-76.4, 39.0)))
+    assert substrate_has_editorial_geometry_override(place)
+    layer.load()
+    assert place.boundary_id is None
+    details.pop(GEOMETRY_EDITORIAL_OVERRIDE_KEY)
+    assert place.source_details_json == details
+
+    layer.load(("Town", _square(-76.5, 39.0)))
+    assert world.has_the_outline_of(place, layer.link(place))
+
+
+def test_a_cell_left_by_a_deleted_boundary_is_not_counted(world: _World) -> None:
+    """A boundary can also be deleted by hand, and then nothing clears the map cell."""
+    world.state_map()
+    place = _city(world)
+    world.article(place)
+    cell = place.h3_cell
+
+    def in_a_batch() -> int:
+        return search_public_articles_in_cells(
+            world.session,
+            project_id=world.project_id,
+            params=PublicArticleGeoCellsBatchParams(
+                cells=(str(cell),), resolution=int(place.h3_resolution or 0)
+            ),
+        ).total
+
+    assert in_a_batch() == 1
+    world.session.execute(
+        text("DELETE FROM backfield_boundary WHERE id = :id"), {"id": place.boundary_id}
+    )
+    world.session.expire_all()
+    assert (place.boundary_id, place.h3_cell) == (None, cell)
+    detail = search_public_articles_in_cell(
+        world.session,
+        project_id=world.project_id,
+        params=PublicArticleGeoCellDetailParams(h3_cell=str(cell)),
+    )
+    assert detail.items == []
+    assert in_a_batch() == 0
+
+
+# --- the Stylebook -----------------------------------------------------------
+
+
+def _issues(world: _World) -> dict[str, str]:
+    rows, total = list_location_geography_issues(
+        world.session,
+        stylebook_id=world.stylebook_id,
+        organization_id=world.organization_id,
+        limit=50,
+        offset=0,
+    )
+    assert total == len(rows)
+    return {row.id: row.issue for row in rows}
+
+
+def test_a_linked_city_makes_a_record_without_a_review(world: _World) -> None:
+    ids = world.state_map()
+
+    def create(place: SubstrateLocation) -> StylebookLocationCanonical | None:
+        apply_canonical_persist_plan(
+            world.session,
+            stylebook_id=world.stylebook_id,
+            location=place,
+            plan=CanonicalPersistPlan(decision=CanonicalPersistDecision.MATERIALIZE_NEW),
+            places_bucket="areas.cities",
+            auto_apply_canonicalization=True,
+        )
+        record_id = place.stylebook_location_canonical_id
+        return world.session.get(StylebookLocationCanonical, record_id) if record_id else None
+
+    city = _city(world)
+    assert city.status == "resolved"
+    record = create(city)
+    assert record is not None
+    world.session.refresh(record)
+    assert record.boundary_id == ids["place:Baltimore city"]
+    assert (record.geometry, record.geometry_json) == (None, None)
+    assert (record.geometry_type, record.geometry_kind) == ("MultiPolygon", "boundary")
+    assert (record.h3_cell, record.h3_resolution) == (city.h3_cell, city.h3_resolution)
+    # A place with no shape still waits for an editor.
+    assert create(world.save(*world.geocode("region_state", "Eastern Shore, TL"))) is None
+
+
+def test_the_geography_check_reads_the_outline(world: _World) -> None:
+    world.state_map()
+    record = _record_of(world, _city(world))
+    near = _place(world, "Near", _point(-76.45, 39.05), "city")
+    far = _place(world, "Far", _point(-100.0, 39.0), "city")
+    for place in (near, far):
+        place.stylebook_location_canonical_id = str(record.id)
+        place.canonical_link_status = "linked"
+    world.session.flush()
+    assert _issues(world) == {str(record.id): "distant_linked_places"}
+    far.stylebook_location_canonical_id = None
+    far.canonical_link_status = "pending"
+    world.session.flush()
+    assert _issues(world) == {}
+    # The other way: the saved place is the linked one, and the record is a point.
+    remote = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id, label="Remote", slug=uuid4().hex
+    )
+    assign_geojson_geometry(world.session, remote, _point(-100.0, 39.0))
+    world.session.add(remote)
+    world.session.flush()
+    town = _city(world, "Bel Air")
+    town.stylebook_location_canonical_id = str(remote.id)
+    town.canonical_link_status = "linked"
+    world.session.flush()
+    assert _issues(world) == {str(remote.id): "distant_linked_places"}
+
+
+def test_a_venue_far_from_its_linked_city_waits_for_review(world: _World) -> None:
+    world.state_map()
+    state = {"name": "Testland", "abbr": "MD"}
+    comps = {"city": "Baltimore", "state": state, "country": _US}
+    entry = world.geocode("city", "Baltimore, TL", city="Baltimore")[1]
+    world.save("areas.cities", {**entry, "location": "Baltimore, MD, US"})
+
+    def code(lng: float) -> str | None:
+        venue = _place(world, f"Venue {lng}", _point(lng, 39.05))
+        plan = _substrate_preflight_strict_gates(
+            world.session, location=venue, entry={"components": comps}
+        )
+        return None if plan is None else plan.resolution_reasons[0]["code"]
+
+    assert code(-76.45) is None
+    assert code(-90.0) == "geocode_distance_anomaly"
+
+
+def test_a_linked_place_is_checked_for_its_size(world: _World) -> None:
+    ids = world.state_map()
+    entry = {
+        "id": "x",
+        "location": "Canton",
+        "type": "neighborhood",
+        "geocode": {
+            "geocode_type": "boundary_store",
+            "result": {"id": "canton", "boundary_id": ids["state"]},
+        },
+    }
+    plan = _substrate_preflight_strict_gates(
+        world.session, location=world.save("areas.neighborhoods", entry), entry={}
+    )
+    assert plan is not None
+    assert plan.resolution_reasons[0]["code"] == "geocode_bbox_scale_mismatch"
+
+
+def test_an_address_outside_a_linked_neighborhood_does_not_match_it(world: _World) -> None:
+    world.state_map()
+    record = _record_of(world, _city(world))
+    record.location_type = "neighborhood"
+    record.label = "12 Main St, Baltimore, TL"
+    world.session.flush()
+
+    def score(lng: float) -> float:
+        address = _place(world, f"12 Main St, Baltimore, TL {lng}", _point(lng, 39.05), "address")
+        address.name = "12 Main St, Baltimore, TL"
+        ranked = rank_scored_canonical_recall_matches(
+            world.session, location=address, recall=[(str(record.id), 0.9)], entry={}
+        )
+        return ranked[0][2]
+
+    from backfield_entities.entities.location import policy
+
+    seen: list[bool] = []
+    original = policy._address_neighborhood_geometry_demotes_recall
+
+    def spy(*args: Any) -> bool:
+        seen.append(original(*args))
+        return seen[-1]
+
+    policy._address_neighborhood_geometry_demotes_recall = spy
+    try:
+        score(-76.45)
+        score(-76.8)
+    finally:
+        policy._address_neighborhood_geometry_demotes_recall = original
+    assert seen == [False, True]
+
+
+def test_a_cleanup_edit_sees_the_outline_of_a_linked_record(world: _World) -> None:
+    world.state_map()
+    place = _city(world)
+    record = _record_of(world, place)
+    outline = place_shape(world.session, record)
+    organization = {"organization_id": world.organization_id}
+    # The saved place has the same link, so there is nothing to copy.
+    assert _saved_places_to_update(world.session, record, **organization) == []
+    assert not _set_geometry(world.session, record, outline)
+    assert record.boundary_id == place.boundary_id
+
+    other = _city(world, "Bel Air")
+    other.stylebook_location_canonical_id = str(record.id)
+    world.session.flush()
+    updates = _saved_places_to_update(world.session, record, **organization)
+    assert [row.id for row in updates] == [other.id]
+
+    run = open_run(
+        world.session,
+        stylebook_id=world.stylebook_id,
+        label=None,
+        client_run_ref=None,
+        credential_id=None,
+        credential_label=None,
+    )
+    world.session.commit()  # An edit that changes nothing rolls back to here.
+
+    def edit(**item: Any) -> EditApplyResult:
+        body = EditRequestBody(
+            run_id=str(run.id),
+            dry_run=False,
+            items=[EditApplyItem(item_id=uuid4().hex, canonical_id=str(record.id), **item)],
+        )
+        [result] = apply_edit_items(
+            world.session,
+            cleanup_entity_models("locations"),
+            stylebook_id=world.stylebook_id,
+            organization_id=world.organization_id,
+            body=body,
+            caller=ActionCaller(credential_id=None, credential_label=None),
+        ).items
+        return result
+
+    assert edit(changes={"geometry": outline}).status == "noop"
+    copied = edit(changes={}, apply_geometry_to_saved_places=True)
+    assert copied.status == "applied", copied.message
+    assert record.boundary_id is not None
+    assert world.has_the_outline_of(other, record.boundary_id)
+    # The answer has the outline from before the edit, and the row has no shape after it.
+    cleared = edit(changes={"geometry": None})
+    assert cleared.status == "applied" and cleared.summary is not None
+    assert (cleared.summary.before, cleared.summary.after) == (
+        {"geometry": outline},
+        {"geometry": None},
+    )
+    assert (record.boundary_id, place_shape(world.session, record)) == (None, None)
+
+
+def test_a_merge_of_linked_records_keeps_or_moves_the_outline(world: _World) -> None:
+    world.state_map()
+    session = world.session
+    city, town = _record_of(world, _city(world)), _record_of(world, _city(world, "Bel Air"))
+    city_id, town_id = city.boundary_id, town.boundary_id
+    # A linked survivor is not empty, so it keeps its outline and reports the other one.
+    unused = _merge_geography(session, source=town, target=city, geometry_winner="target")
+    assert (city.boundary_id, unused) == (city_id, place_shape(session, town))
+    _merge_geography(session, source=town, target=city, geometry_winner="source")
+    assert city.boundary_id == town_id
+    # A survivor with no shape takes the link.
+    empty = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id, label="Empty", slug=uuid4().hex
+    )
+    session.add(empty)
+    assert _merge_geography(session, source=town, target=empty, geometry_winner="target") is None
+    assert (empty.boundary_id, empty.geometry_json) == (town_id, None)
+
+
+def test_a_bundle_has_the_outline(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from backfield_entities.catalog import full_bundle
+
+    world.state_map()
+    record = _record_of(world, _city(world))
+    rows: list[dict[str, Any]] = []
+    original = full_bundle._write_jsonl_shards
+
+    def spy(work: Any, name: str, items: Iterator[dict[str, Any]], **kwargs: Any) -> Any:
+        items = list(items)
+        if name == "canonicals/locations":
+            rows.extend(items)
+        return original(work, name, iter(items), **kwargs)
+
+    monkeypatch.setattr(full_bundle, "_write_jsonl_shards", spy)
+    full_bundle.export_stylebook_bundle(
+        world.session,
+        organization_id=world.organization_id,
+        stylebook_id=world.stylebook_id,
+        zip_path=tmp_path / "bundle.zip",
+    )
+    outline = place_shape(world.session, record)
+    assert outline is not None
+    assert rows == [location_canonical_to_export_dict(record, geometry_json=outline)]
+    assert rows[0]["geometry_json"] == outline
+
+
+# --- the editors -------------------------------------------------------------
+
+
+@pytest.fixture
+def client(world: _World) -> Iterator[TestClient]:
+    user = BackfieldUser(email=f"{uuid4().hex}@example.com", password_hash="x")
+    world.session.add(user)
+    world.session.flush()
+    app.dependency_overrides[get_session] = lambda: world.session
+    app.dependency_overrides[get_auth] = lambda: {
+        "type": "session",
+        "user": user,
+        "token_data": {},
+        "organization_id": world.organization_id,
+        "org_role": "org_admin",
+        "is_admin": True,
+    }
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.pop(get_auth, None)
+
+
+def test_the_editor_maps_get_the_outline(world: _World, client: TestClient) -> None:
+    world.state_map()
+    place = _city(world)
+    record = _record_of(world, place)
+    article_id = world.article(place)
+    outline = place_shape(world.session, place)
+    project = world.session.get(BackfieldProject, world.project_id)
+    stylebook = world.session.get(Stylebook, world.stylebook_id)
+    assert outline is not None and project is not None and stylebook is not None
+    records = f"/v1/stylebooks/{stylebook.slug}/canonical-locations"
+    places, in_project = "/v1/locations", f"?project_slug={project.slug}"
+
+    def get(url: str) -> dict[str, Any]:
+        response = client.get(url)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert get(f"{records}/{record.id}")["geometry_json"] == outline
+    assert [r["geometry_json"] for r in get(records)["canonicals"]] == [outline]
+    assert get(f"{places}/{place.id}{in_project}")["geometry_json"] == outline
+    assert [r["geometry_json"] for r in get(f"{places}{in_project}")["locations"]] == [outline]
+    for url in (f"{records}/{record.id}/mentions", f"{places}/{place.id}/mentions{in_project}"):
+        [mention] = get(url)["mentions"]
+        assert (mention["geometry_json"], mention["has_geometry"]) == (outline, True)
+
+    # The review of a story, for a place that the model found and for one that a person added.
+    found = {"anchor": "a", "location": {"location": place.name, "type": "city"}}
+    for merged in ([found], []):
+        [row] = enrich_merged_locations_for_review(
+            world.session,
+            project_id=world.project_id,
+            run_id="run",
+            article_id=article_id,
+            merged_locations=merged,
+        )
+        assert row["persisted_location_id"] == place.id
+        assert row["location"]["geocode"]["result"]["geometry"] == outline
+        link = row["stylebook_link"]
+        assert (link["geometry"], link["has_geometry"]) == (outline, True)
+        assert link["geometry_differs"] is False
+
+
+@pytest.mark.parametrize("redrawn", [False, True])
+def test_only_a_redrawn_outline_is_stored_on_the_row(
+    world: _World,
+    client: TestClient,
+    redrawn: bool,
+) -> None:
+    world.state_map()
+    place = _city(world)
+    record = _record_of(world, place)
+    boundary_id = place.boundary_id
+    project = world.session.get(BackfieldProject, world.project_id)
+    stylebook = world.session.get(Stylebook, world.stylebook_id)
+    assert project is not None and stylebook is not None
+    body = {"geometry_json": _OUTLINE if redrawn else place_shape(world.session, place)}
+    for url in (
+        f"/v1/locations/{place.id}/geometry?project_slug={project.slug}",
+        f"/v1/stylebooks/{stylebook.slug}/canonical-locations/{record.id}/geometry",
+    ):
+        response = client.patch(url, json=body)
+        assert response.status_code == 200, response.text
+    for row in (place, record):
+        world.session.refresh(row)
+        assert row.geometry_json == (_OUTLINE if redrawn else None)
+        assert row.boundary_id == (None if redrawn else boundary_id)
+
+
+# --- the worker --------------------------------------------------------------
+
+
+def test_a_linked_place_is_not_a_lost_shape(world: _World) -> None:
+    world.state_map()
+    city, town = _city(world), _city(world, "Bel Air")
+    article_id = world.article(city, town)
+    assert count_article_geometry(world.session, article_id=article_id) == 2
+    assert_geography_retained(world.session, article_id=article_id, before=2)
+
+    # A later story gives no boundary for the town. It keeps its link, so it has a shape, and it is
+    # not counted a second time as a place with no shape.
+    again = world.save("areas.cities", _abstained(town, "abstained_ambiguous_boundary"))
+    assert again.boundary_id is not None
+    assert count_article_geometry(world.session, article_id=article_id) == 2
+    assert count_article_shapeless_by_decision(world.session, article_id=article_id) == 0
+
+    world.session.execute(
+        text("UPDATE substrate_location SET boundary_id = NULL WHERE id IN (:a, :b)"),
+        {"a": city.id, "b": town.id},
+    )
+    world.session.execute(
+        text("UPDATE substrate_location SET source_details_json = NULL WHERE id = :b"),
+        {"b": town.id},
+    )
+    with pytest.raises(DestructiveGeographyReplaceBlocked):
+        assert_geography_retained(world.session, article_id=article_id, before=2)
+
+
+def test_a_linked_state_is_a_container_of_its_linked_city(world: _World) -> None:
+    world.state_map()
+    state, city = world.save(*world.geocode("state", "Testland")), _city(world)
+    pier = _place(world, "Drawn", _square(-76.8, 39.8), "region_city")
+
+    def extents(*places: SubstrateLocation) -> dict[int, str | None]:
+        article_id = world.article(*places)
+        mentions = world.session.exec(
+            select(SubstrateLocationMention).where(
+                SubstrateLocationMention.article_id == article_id
+            )
+        ).all()
+        for mention in mentions:
+            mention.extent = "coextensive"
+        world.session.flush()
+        demote_container_mentions_for_article(world.session, article_id=article_id)
+        return {mention.location_id: mention.extent for mention in mentions}
+
+    assert extents(state, city) == {state.id: "within_place", city.id: "coextensive"}
+    # A linked container and an unlinked focus.
+    assert extents(state, pier) == {state.id: "within_place", pier.id: "coextensive"}
+    assert extents(city, pier) == {city.id: "coextensive", pier.id: "coextensive"}
+
+
+def test_an_entry_with_the_same_outline_and_no_boundary_keeps_the_link(world: _World) -> None:
+    world.state_map()
+    place = _city(world)
+    boundary_id = place.boundary_id
+    assert boundary_id is not None
+    outline = place_shape(world.session, place)
+    again = world.save("areas.cities", _entry_for(place, outline))
+    assert again.id == place.id
+    assert world.has_the_outline_of(again, boundary_id)
+
+
+def test_a_cached_link_replaces_an_old_box_and_gives_way_to_a_new_one(world: _World) -> None:
+    ids = world.state_map()
+
+    def cached() -> SubstrateLocationCache:
+        row = world.session.exec(
+            select(SubstrateLocationCache).where(
+                SubstrateLocationCache.project_id == world.project_id
+            )
+        ).one()
+        world.session.refresh(row)
+        return row
+
+    _, entry = world.geocode("city", "Baltimore, TL", city="Baltimore")
+    box = {**entry, "geocode": {"geocode_type": "pelias", "result": {"id": "b", "geometry": _BOX}}}
+    world.save("areas.cities", box)
+    assert (cached().geometry_json, cached().boundary_id) == (_BOX, None)
+    world.save("areas.cities", entry)
+    assert (cached().geometry, cached().geometry_json) == (None, None)
+    assert (cached().boundary_id, cached().geometry_kind) == (
+        ids["place:Baltimore city"],
+        "boundary",
+    )
+    world.save("areas.cities", box)
+    assert (cached().geometry_json, cached().boundary_id) == (_BOX, None)
+
+
+def test_a_match_on_a_linked_record_saves_the_link_for_any_type(world: _World) -> None:
+    """An editor can give a linked record a type that the agent does not look up."""
+    world.state_map()
+    record = _record_of(world, _city(world))
+    record.location_type = "place"
+    world.session.flush()
+    bucket, entry = world.geocode("place", str(record.label), use_cache=True)
+    assert entry["geocode"]["result"]["boundary_id"] == record.boundary_id
+    # The location cache keeps the entry, so the outline must not be in it.
+    assert "geometry" not in entry["geocode"]["result"]
+    saved = world.save(bucket, entry)
+    assert saved.location_type == "place"
+    assert record.boundary_id is not None
+    assert world.has_the_outline_of(saved, record.boundary_id)
+
+
+def test_the_public_output_has_no_outline_when_a_row_still_has_a_copy(world: _World) -> None:
+    world.state_map()
+    place = _city(world)
+    record = _record_of(world, place)
+    article_id = world.article(place)
+    mention_id = world.session.exec(
+        select(SubstrateLocationMention.id).where(SubstrateLocationMention.article_id == article_id)
+    ).one()
+    for _ in range(2):
+        [mention] = location_mentions_out_by_ids(world.session, [int(mention_id or 0)]).values()
+        for out in (mention, _location_to_public_out(record)):
+            assert (out.geometry_json, out.geometry_type) == (None, "MultiPolygon")
+        _put_copies_back(world.session)
+    assert record.geometry_json is not None
+
+
+# --- the copies that older versions wrote ------------------------------------
+
+
+def _legacy(world: _World) -> dict[str, Any]:
+    """A linked place, its record, and its cache row, all with a copy, and no link on the cache."""
+    world.state_map()
+    place = _city(world)
+    record = _record_of(world, place)
+    _put_copies_back(world.session)
+    world.session.execute(
+        text("UPDATE substrate_location_cache SET boundary_id = NULL WHERE project_id = :id"),
+        {"id": world.project_id},
+    )
+    world.session.expire_all()
+    cached = world.session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    assert place.geometry_json == record.geometry_json == cached.geometry_json is not None
+    return {"substrate_location": place, "stylebook_location_canonical": record} | {
+        "substrate_location_cache": cached
+    }
+
+
+def _run(world: _World, *, apply: bool = True) -> dict[str, tuple[int, list[str]]]:
+    world.session.flush()
+    report = remove_outline_copies(world.session, apply=apply, batch_size=1)
+    world.session.expire_all()
+    return {table: (count.removed, count.different) for table, count in report.items()}
+
+
+def _mine(rows: dict[str, Any], report: dict[str, tuple[int, list[str]]]) -> dict[str, bool]:
+    """Whether each of the test's own rows is reported as different."""
+    return {table: str(row.id) in report[table][1] for table, row in rows.items()}
+
+
+def test_the_copies_are_removed_once_and_the_shape_stays(world: _World) -> None:
+    rows = _legacy(world)
+    place = rows["substrate_location"]
+    outline, boundary_id = place.geometry_json, place.boundary_id
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    for row in rows.values():
+        row.updated_at = old
+    preview = _run(world, apply=False)
+    assert place.geometry_json == outline
+    assert _run(world) == preview
+    assert all(count >= 1 for count, _ in preview.values())
+    for row in rows.values():
+        assert (row.geometry, row.geometry_json) == (None, None)
+        assert row.boundary_id == boundary_id
+        assert (row.geometry_type, row.geometry_kind) == ("MultiPolygon", "boundary")
+        assert row.h3_cell is not None and row.updated_at == old
+        assert place_shape(world.session, row) == outline
+    assert all(count == 0 for count, _ in _run(world).values())
+
+
+@pytest.mark.parametrize("column", ["geometry", "geometry_json", "both"])
+def test_a_shape_that_is_not_the_outline_is_not_removed(world: _World, column: str) -> None:
+    rows = _legacy(world)
+    for row in rows.values():
+        if column in ("geometry", "both"):
+            row.geometry = func.ST_GeomFromText("POINT(-76.6 39.3)", 4326)
+        if column in ("geometry_json", "both"):
+            row.geometry_json = _OUTLINE
+    report = _run(world)
+    assert _mine(rows, report) == dict.fromkeys(rows, True)
+    for row in rows.values():
+        assert row.geometry is not None and row.geometry_json is not None
+    assert rows["substrate_location_cache"].boundary_id is None
+
+
+def test_a_place_with_no_boundary_is_not_touched(world: _World) -> None:
+    """The boundary is gone, or another organization owns it, or an editor drew the shape."""
+    rows = _legacy(world)
+    place, record = rows["substrate_location"], rows["stylebook_location_canonical"]
+    cached = rows["substrate_location_cache"]
+    assign_geojson_geometry(world.session, record, _OUTLINE)  # an editor redraws the record
+    outline = cached.geometry_json
+    layer = world.session.get(
+        BackfieldBoundaryLayer,
+        world.session.get(BackfieldBoundary, place.boundary_id).layer_id,  # type: ignore[union-attr]
+    )
+    assert layer is not None
+    layer.organization_id = _organization(world.session)
+    _run(world)
+    assert record.geometry_json == _OUTLINE
+    assert (cached.geometry_json, cached.boundary_id) == (outline, None)
+
+    world.session.execute(
+        text(
+            "UPDATE substrate_location SET geometry = b.geometry, "
+            "geometry_json = ST_AsGeoJSON(b.geometry, 15)::json "
+            "FROM backfield_boundary b WHERE b.id = substrate_location.boundary_id"
+        )
+    )
+    world.session.execute(
+        text("DELETE FROM backfield_boundary WHERE id = :id"), {"id": place.boundary_id}
+    )
+    _run(world)
+    assert (place.geometry_json, place.boundary_id) == (outline, None)
+    assert (cached.geometry_json, cached.boundary_id) == (outline, None)
+
+
+def test_the_report_names_the_rows_that_stay() -> None:
+    table = {"copies": 2, "bytes": 1_500_000, "different_ids": ["7", "9"]}
+    report = format_copies_report({"applied": False, "tables": {"substrate_location": table}})
+    assert "substrate_location: 2 to remove (1.5 MB)" in report
+    assert "7, 9" in report and "--apply" in report

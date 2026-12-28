@@ -1,4 +1,4 @@
-"""Boundary store commands: load Census TIGER/Line states, counties, and places.
+"""Boundary store commands: load Census TIGER/Line layers, and remove old copies of outlines.
 
 ``backfield boundaries load-tiger`` reads the TIGER/Line zip files from a directory, loads the
 rows of one state into the boundary store, records the overlaps, and prints a review list. It
@@ -6,6 +6,9 @@ does not download the files; it prints their URLs when one is missing.
 
 All layers load in one transaction, so a failed load writes nothing. A second run of the same
 files writes nothing either. ``--dry-run`` rolls the transaction back after the review.
+
+``backfield boundaries remove-copies`` empties the shape of each place that is linked to a stored
+boundary, when that shape is a copy of the stored outline. It changes nothing without ``--apply``.
 """
 
 from __future__ import annotations
@@ -52,6 +55,14 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     )
     load.add_argument("--json", action="store_true", help="Print the result as JSON")
     load.set_defaults(handler=_run_load_tiger)
+
+    copies = commands.add_parser(
+        "remove-copies",
+        help="Remove the copies of stored outlines from linked places (a preview by default)",
+    )
+    copies.add_argument("--apply", action="store_true", help="Remove the copies")
+    copies.add_argument("--json", action="store_true", help="Print the result as JSON")
+    copies.set_defaults(handler=_run_remove_copies)
 
 
 def read_tiger_records(path: Path, state_fips: str) -> Iterator[tuple[dict[str, Any], dict]]:
@@ -111,6 +122,58 @@ def _run_load_tiger(args: argparse.Namespace) -> int:
     else:
         print(format_report(result))
     return 0
+
+
+def _run_remove_copies(args: argparse.Namespace) -> int:
+    result = remove_copies(apply=args.apply)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_copies_report(result))
+    return 0
+
+
+def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
+    """Remove the copies, or count them. ``engine`` exists for tests."""
+    from backfield_db.session import create_direct_engine
+    from backfield_entities.geo.linked_places import remove_outline_copies
+    from sqlmodel import Session
+
+    owned_engine = engine is None
+    engine = engine or create_direct_engine()
+    try:
+        with Session(engine) as session:
+            tables = remove_outline_copies(session, apply=apply)
+    finally:
+        if owned_engine:
+            engine.dispose()
+    return {
+        "applied": apply,
+        "tables": {
+            table: {
+                "copies": count.removed,
+                "bytes": count.bytes_removed,
+                "different_ids": count.different,
+            }
+            for table, count in tables.items()
+        },
+    }
+
+
+def format_copies_report(result: dict[str, Any]) -> str:
+    """The cleanup result as text for the operator."""
+    verb = "removed" if result["applied"] else "to remove"
+    lines = ["Copies of stored outlines on linked places", ""]
+    for table, count in result["tables"].items():
+        lines.append(f"  {table}: {count['copies']} {verb} ({count['bytes'] / 1e6:.1f} MB)")
+        if count["different_ids"]:
+            lines.append(
+                f"    not changed, the shape is not the stored outline: "
+                f"{', '.join(count['different_ids'])}"
+            )
+    if not result["applied"]:
+        lines += ["", "Nothing was changed. Run the command again with --apply."]
+    return "\n".join(lines)
 
 
 def load_tiger(
@@ -212,6 +275,8 @@ def load_tiger(
                 "updated": load.updated,
                 "deleted": load.deleted,
                 "unchanged": load.unchanged,
+                "map_cells_moved": load.map_cells_moved,
+                "places_without_shape": load.places_without_shape,
                 "overlaps_recorded": load.overlaps is not None,
                 "same_source_pairs": (
                     load.overlaps.same_source.pairs_recorded if load.overlaps else None
@@ -260,6 +325,13 @@ def format_report(result: dict[str, Any]) -> str:
             f"  {kind:<7} {load['layer_key']}: {load['inserted']} inserted, {load['updated']} "
             f"updated, {load['deleted']} removed, {load['unchanged']} unchanged; {overlaps}"
         )
+        if load["map_cells_moved"]:
+            lines.append(f"    map cell stored again for {load['map_cells_moved']} linked places")
+        if load["places_without_shape"]:
+            lines.append(
+                f"    {load['places_without_shape']} linked places have no shape now, because "
+                "their boundary was removed"
+            )
     review = result["review"]
     lines += ["", f"Places inside one county: {review['places_inside_one_county']}"]
     lines.append(f"Places split across counties: {len(review['places_split'])}")

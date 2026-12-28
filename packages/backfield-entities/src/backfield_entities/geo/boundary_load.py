@@ -27,6 +27,7 @@ from backfield_entities.geo.boundary_overlap import (
     assign_parents,
     record_layer_overlaps,
 )
+from backfield_entities.geo.linked_places import clear_places_of_removed, refresh_map_cells
 from sqlalchemy import text
 from sqlmodel import Session, select
 
@@ -101,6 +102,10 @@ class LayerLoadResult:
     unchanged: int
     overlaps: LayerOverlapReport | None = None
     parents_reassigned: int = 0
+    #: Rows of linked places, records, and cache rows whose map cell moved with the outline.
+    map_cells_moved: int = 0
+    #: Rows of the same tables that lost their shape, because their boundary was removed.
+    places_without_shape: int = 0
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -297,13 +302,15 @@ _NEIGHBORS_OF_REMOVED_SQL = text(
     """
 )
 
-_DELETE_SQL = text(
+_REMOVED_SQL = text(
     """
-    DELETE FROM backfield_boundary b
+    SELECT b.id FROM backfield_boundary b
     WHERE b.layer_id = :layer_id
       AND NOT EXISTS (SELECT 1 FROM _boundary_load_stage s WHERE s.external_id = b.external_id)
     """
 )
+
+_DELETE_SQL = text("DELETE FROM backfield_boundary WHERE id = ANY(:ids)")
 
 _COUNT_SQL = text("SELECT count(*) FROM backfield_boundary WHERE layer_id = :layer_id")
 
@@ -314,8 +321,11 @@ def load_boundary_layer(
     """Make the stored layer match ``features``, then record its overlaps if anything changed.
 
     The layer then holds exactly these shapes: a stored shape that is not in ``features`` is
-    removed. Raises ``BoundaryLoadError`` (or ``InvalidBoundaryShapeError``) before any write
-    to the store when the input cannot be loaded. The overlap step can raise the errors of
+    removed. A place that is linked to a changed shape has the new shape at once, and its map
+    cell is stored again. A place that is linked to a removed shape has no shape any more.
+
+    Raises ``BoundaryLoadError`` (or ``InvalidBoundaryShapeError``) before any write to the store
+    when the input cannot be loaded. The overlap step can raise the errors of
     ``record_layer_overlaps``; roll the transaction back then.
     """
     _check_features(spec.key, features)
@@ -352,8 +362,12 @@ def load_boundary_layer(
     neighbors_of_removed = [
         int(row.id) for row in session.execute(_NEIGHBORS_OF_REMOVED_SQL, params)
     ]
-    deleted = int(session.execute(_DELETE_SQL, params).rowcount or 0)
+    removed_ids = list(session.execute(_REMOVED_SQL, params).scalars())
+    # The places read their shape through the link. Their stored map cell has to follow it.
+    places_without_shape = clear_places_of_removed(session, removed_ids) if removed_ids else 0
+    deleted = int(session.execute(_DELETE_SQL, {"ids": removed_ids}).rowcount or 0)
     updated = int(session.execute(_UPDATE_SQL, params).rowcount or 0)
+    map_cells_moved = refresh_map_cells(session, changed_ids)
     inserted = int(session.execute(_INSERT_SQL, params).rowcount or 0)
     assert updated == len(changed_ids)
     unchanged = stored_before - deleted - updated
@@ -368,6 +382,8 @@ def load_boundary_layer(
         updated=updated,
         deleted=deleted,
         unchanged=unchanged,
+        map_cells_moved=map_cells_moved,
+        places_without_shape=places_without_shape,
     )
     if inserted or updated or deleted:
         result.overlaps = record_layer_overlaps(session, layer.id)
