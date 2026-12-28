@@ -6,7 +6,7 @@ neighbors, so a box is not stored for an area. This step runs after the cache lo
 any geocoder call, in both graphs:
 
 - A stored boundary exists: the place is linked to it. The entry carries the link and not the
-  shape. The worker copies the shape when it writes the place.
+  shape. The worker saves the link, and the shape stays in the boundary store.
 - No stored boundary exists: the agent abstains. The place keeps its name, type, and Stylebook
   identity, and has no geometry.
 
@@ -79,7 +79,7 @@ def _canonical_id(result: Any) -> str | None:
 def _is_editor_shape(result: Any) -> bool:
     """A Stylebook shape that a link must not replace.
 
-    A record that already names a stored boundary holds a copy of that boundary, not an
+    A record that already names a stored boundary has the outline of that boundary, not an
     editor's shape.
     """
     confidence = _confidence(result)
@@ -155,7 +155,7 @@ async def link_area_boundary_node(state: AgentState) -> AgentState:
     disposition, link = await _look_up(state, location_type)
     if link is None and cached is not None:
         known = _confidence(cached).get("boundary_id")
-        if known is not None:
+        if known is not None and _canonical_id(cached) is not None:
             # The name alone was not enough, and the Stylebook record already has the answer.
             disposition = LINKED_BOUNDARY
             link = {"boundary_id": int(known), "label": cached.result.processed_str}

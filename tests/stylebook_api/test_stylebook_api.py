@@ -2777,7 +2777,8 @@ def test_only_a_changed_shape_loses_its_link_to_a_stored_boundary(
     with Session(engine) as s:
         for row in (s.get(StylebookLocationCanonical, cid), s.get(SubstrateLocation, place_id)):
             assert row is not None
-            assert row.geometry_json == saved
+            # A linked row holds the link only. The shape stays in the boundary store.
+            assert row.geometry_json == (saved if link is None else None)
             assert row.boundary_id == link
 
 

@@ -241,8 +241,9 @@ def assign_geojson_geometry_exact_kind(
     is written as NULL. It is never derived from the shape. A non-None ``kind`` must fit the
     shape, or this raises :class:`GeometryBindError` before any field is written.
 
-    ``boundary_id`` is the stored boundary that this shape is a copy of, or None. It has no
-    default, so each caller decides it.
+    ``boundary_id`` is the stored boundary whose outline this shape is, or None. It has no
+    default, so each caller decides it. A linked row gets the link, the type, the kind, and the
+    map cell. It does not get the shape, which stays in the boundary store (``geo/place_shape.py``).
     """
     if geometry_json is None and kind is not None:
         # A kind with no geometry would be dropped by the clearing branch. Refuse it instead.
@@ -253,7 +254,7 @@ def assign_geojson_geometry_exact_kind(
 
 
 def _set_boundary_link(row: HasLocationGeometry, boundary_id: int | None) -> None:
-    """Set the link on a location or a canonical. A cache row has a shape but no link."""
+    """Set the link. Some callers clear the shape of an object that has no link field."""
     if boundary_id is not None or hasattr(row, "boundary_id"):
         setattr(row, "boundary_id", boundary_id)  # noqa: B010 (not part of the protocol)
 
@@ -294,10 +295,10 @@ def _assign_geometry(
             )
         kind = explicit
 
-    row.geometry_json = copied
+    row.geometry_json = copied if boundary_id is None else None
     gt = normalize_geojson_type(copied.get("type")) or copied.get("type")
     row.geometry_type = str(gt) if gt else None
-    row.geometry = bind
+    row.geometry = bind if boundary_id is None else None
     row.geometry_kind = kind
     _set_boundary_link(row, boundary_id)
     cell, resolution = apply_h3_fields(geometry_json=copied)

@@ -34,10 +34,12 @@ from backfield_entities.geo.geometry_kind import (
     same_geometry_shape,
 )
 from backfield_entities.geo.h3_index import derive_h3_index
+from backfield_entities.geo.place_shape import place_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import (
     substrate_location_cache_query_fingerprint,
 )
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, col, select
 
 from worker.substrate.common import _normalize_name, _sha256_hex, _utcnow
@@ -120,6 +122,7 @@ def _upsert_location_cache(
     geocode_type: str | None,
     geocode_layer: str | None = None,
     geometry_kind: str | None = None,
+    boundary_id: int | None = None,
     geocode_result: dict[str, Any] | None,
     geometry_json: dict[str, Any] | None,
     geometry_value: object | None,
@@ -201,6 +204,7 @@ def _upsert_location_cache(
         geocode_type=geocode_type,
         geocode_layer=geocode_layer,
         geometry_kind=geometry_kind,
+        boundary_id=boundary_id,
         formatted_address=formatted_address,
         geometry=geometry_value,
         geometry_type=geometry_type_str,
@@ -260,16 +264,21 @@ def _merge_location_cache_row(
     row.geocode_type = candidate.geocode_type or row.geocode_type
     row.geocode_layer = candidate.geocode_layer or row.geocode_layer
     row.formatted_address = candidate.formatted_address or row.formatted_address
-    row.geometry = candidate.geometry or row.geometry
     row.geometry_type = candidate.geometry_type or row.geometry_type
-    previous_geometry_json = row.geometry_json
-    row.geometry_json = candidate.geometry_json or row.geometry_json
-    # The kind follows the geometry. An identical shape keeps its stored kind, NULL included:
-    # only the backfill labels a legacy row. A bbox or other member does not change the shape.
-    if candidate.geometry_json and not same_geometry_shape(
-        candidate.geometry_json, previous_geometry_json
-    ):
+    if candidate.boundary_id is not None:
+        # The shape is in the boundary store, so an older shape on the row goes away.
+        row.boundary_id = candidate.boundary_id
         row.geometry_kind = candidate.geometry_kind
+        row.geometry = None
+        row.geometry_json = None
+    elif candidate.geometry_json:
+        # The kind follows the geometry. An identical shape keeps its stored kind, NULL included:
+        # only the backfill labels a legacy row. A bbox or other member does not change the shape.
+        if not same_geometry_shape(candidate.geometry_json, row.geometry_json):
+            row.geometry_kind = candidate.geometry_kind
+        row.boundary_id = None
+        row.geometry = candidate.geometry or row.geometry
+        row.geometry_json = candidate.geometry_json
     row.h3_cell = candidate.h3_cell or row.h3_cell
     row.h3_resolution = (
         candidate.h3_resolution if candidate.h3_resolution is not None else row.h3_resolution
@@ -758,6 +767,12 @@ def _fetch_substrate_location_after_unique_violation(
     ).first()
 
 
+def _current_shape(loc: SubstrateLocation) -> dict[str, Any] | None:
+    """The shape that the place has now, before a merge."""
+    session = object_session(loc)
+    return loc.geometry_json if session is None else place_shape(session, loc)
+
+
 def _apply_substrate_location_merge(
     loc: SubstrateLocation,
     *,
@@ -783,6 +798,11 @@ def _apply_substrate_location_merge(
     clear_geocode_identity: bool = False,
     drop_unlinked_shape: bool = False,
 ) -> None:
+    """Update an existing place from a new entry.
+
+    ``boundary_id`` links the place, and the caller then gives no geometry: the shape is in the
+    boundary store.
+    """
     now = _utcnow()
     if location_type_str == "street_road" and substrate_has_editorial_geometry_override(loc):
         # A street that was saved with no shape has the same identity as one in review. So an
@@ -820,23 +840,26 @@ def _apply_substrate_location_merge(
         loc.geocode_layer = geocode_layer or loc.geocode_layer
         loc.formatted_address = formatted_address or loc.formatted_address
         if not keep_editorial_geometry:
-            previous_geometry_json = loc.geometry_json
-            loc.geometry = geometry_value or loc.geometry
             loc.geometry_type = geometry_type_str or loc.geometry_type
-            loc.geometry_json = geometry_json or loc.geometry_json
-            # The kind follows the geometry. An identical shape keeps its stored kind, NULL
-            # included: only the backfill labels a legacy row. A changed shape takes the
-            # incoming kind, and a point's kind is None.
-            if geometry_json and not same_geometry_shape(geometry_json, previous_geometry_json):
-                loc.geometry_kind = geometry_kind
+            if boundary_id is not None:
                 loc.boundary_id = boundary_id
-            elif boundary_id is not None:
-                # The same outline, now known to be a stored boundary.
                 loc.geometry_kind = geometry_kind
-                loc.boundary_id = boundary_id
-            elif drop_unlinked_shape and geometry_json is None and loc.boundary_id is None:
+                loc.geometry = None
+                loc.geometry_json = None
+            elif geometry_json:
+                # The kind follows the geometry. An identical shape keeps its stored kind, NULL
+                # included: only the backfill labels a legacy row. A changed shape takes the
+                # incoming kind, and a point's kind is None. The entry also names no boundary, so
+                # a link goes, unless the entry has the very outline that the place is linked to.
+                if not same_geometry_shape(geometry_json, _current_shape(loc)):
+                    loc.geometry_kind = geometry_kind
+                    loc.boundary_id = None
+                if loc.boundary_id is None:
+                    loc.geometry = geometry_value or loc.geometry
+                    loc.geometry_json = geometry_json
+            elif drop_unlinked_shape and loc.boundary_id is None:
                 # The place was found again by its Stylebook identity, and it still has an old
-                # box or the outline of a deleted boundary. A linked place keeps its link,
+                # box, or the type of a deleted outline. A linked place keeps its link,
                 # because another mention may have named it more exactly.
                 loc.geometry = None
                 loc.geometry_type = None
@@ -844,7 +867,8 @@ def _apply_substrate_location_merge(
                 loc.geometry_kind = None
                 loc.h3_cell = None
                 loc.h3_resolution = None
-    if geometry_json is not None and not clear_geocode_identity and not keep_editorial_geometry:
+    has_new_shape = geometry_json is not None or boundary_id is not None
+    if has_new_shape and not clear_geocode_identity and not keep_editorial_geometry:
         loc.h3_cell = h3_cell
         loc.h3_resolution = h3_resolution
     # Latest ingest wins when the payload carries an audit dict (Advanced path).
@@ -981,30 +1005,29 @@ def _upsert_location(
     normalized = fields.normalized
     location_type_str = fields.location_type_str
     geometry_json = fields.geometry_json
+    geometry_type_str = fields.geometry_type_str
+    h3_cell = fields.h3_cell
+    h3_resolution = fields.h3_resolution
     boundary_id = fields.boundary_id
-    boundary_geometry: dict[str, Any] | None = None
     drop_unlinked_shape = entry.get(DISPOSITION_KEY) in (
         ABSTAINED_NO_BOUNDARY,
         ABSTAINED_AMBIGUOUS_BOUNDARY,
     )
     if boundary_id is not None:
-        boundary_geometry = visible_boundary_geometry(
+        # The place gets the link and not the outline, also when the entry has a copy of it. The
+        # outline is only read here for its type and map cell.
+        outline = visible_boundary_geometry(
             session, project_id=project_id, boundary_id=boundary_id
         )
-        if boundary_geometry is None:
+        geometry_json = None
+        geometry_type_str = str(outline["type"]) if outline is not None else None
+        h3_cell, h3_resolution = _h3_parts_from_geometry(outline)
+        if outline is None:
             # The boundary was removed after the agent found it. The place stays, with no shape.
             logger.warning("Boundary %s for place %r is gone", boundary_id, fields.display_name)
             boundary_id = None
             drop_unlinked_shape = True
-        else:
-            geometry_json = boundary_geometry
     geometry_value = geometry_bind_value(session, geometry_json) if geometry_json else None
-    geometry_type_str = fields.geometry_type_str
-    h3_cell = fields.h3_cell
-    h3_resolution = fields.h3_resolution
-    if boundary_geometry is not None:
-        geometry_type_str = str(boundary_geometry["type"])
-        h3_cell, h3_resolution = _h3_parts_from_geometry(boundary_geometry)
     formatted_address = fields.formatted_address
     geocode_type = fields.geocode_type
     geocode_layer = fields.geocode_layer
@@ -1028,7 +1051,7 @@ def _upsert_location(
         status = "needs_review"
     elif geocoded is False:
         status = "failed"
-    elif geocode_result and geometry_json:
+    elif geocode_result and (geometry_json or boundary_id is not None):
         status = "resolved"
 
     loc = _select_existing_substrate_location(
@@ -1149,6 +1172,7 @@ def _upsert_location(
                 geocode_type=geocode_type,
                 geocode_layer=geocode_layer,
                 geometry_kind=geometry_kind,
+                boundary_id=boundary_id,
                 geocode_result=geocode_result if isinstance(geocode_result, dict) else None,
                 geometry_json=geometry_json,
                 geometry_value=geometry_value,
@@ -1205,6 +1229,7 @@ def _upsert_location(
             geocode_type=geocode_type,
             geocode_layer=geocode_layer,
             geometry_kind=geometry_kind,
+            boundary_id=boundary_id,
             geocode_result=geocode_result if isinstance(geocode_result, dict) else None,
             geometry_json=geometry_json,
             geometry_value=geometry_value,

@@ -47,6 +47,7 @@ from backfield_entities.entities.location.geometry_apply import (
     suggest_substrate_for_geometry_apply,
 )
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
+from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 
 OPERATION = "edit"
 ACTIVITY_SOURCE = "cleanup_api"
@@ -202,7 +203,7 @@ def _geometry_columns(canonical: Any) -> dict[str, JsonValue]:
 
 def _set_geometry(session: Session, canonical: Any, geometry: dict[str, JsonValue] | None) -> bool:
     """Store (or clear) the geography. Returns True when it differs from what was stored."""
-    if canonical.geometry_json == geometry:
+    if place_shape(session, canonical) == geometry:
         return False
     assign_geojson_geometry(session, canonical, geometry)
     return True
@@ -223,7 +224,8 @@ def _saved_places_to_update(
 ) -> list[SubstrateLocation]:
     """Linked saved places that should follow the record's geography and do not yet."""
     project_ids = _organization_project_ids(session, organization_id)
-    if not project_ids or not isinstance(canonical.geometry_json, dict):
+    shape = place_shape(session, canonical)
+    if not project_ids or shape is None:
         return []
     linked = session.exec(
         select(SubstrateLocation).where(
@@ -233,8 +235,8 @@ def _saved_places_to_update(
     ).all()
     return [
         place
-        for place in linked
-        if place.geometry_json != canonical.geometry_json
+        for place, saved_shape in zip(linked, place_shapes(session, linked), strict=True)
+        if saved_shape != shape
         and suggest_substrate_for_geometry_apply(
             substrate_location_type=place.location_type,
             canonical_location_type=canonical.location_type,
@@ -274,6 +276,10 @@ def _apply_item(
         raise refusal
 
     geometry_before = _geometry_columns(canonical) if models.singular == "location" else None
+    # The caller sees the outline itself, also when the record only has a link to it.
+    shape_before = (
+        place_shape(session, canonical) if "geometry" in parsed.model_fields_set else None
+    )
     outcome = apply_field_edits(
         session,
         models,
@@ -287,7 +293,7 @@ def _apply_item(
     saved_places: list[SubstrateLocation] = []
     saved_places_before: list[RowJson] = []
     if item.apply_geometry_to_saved_places:
-        if not isinstance(canonical.geometry_json, dict):
+        if not row_has_shape(canonical):
             raise ItemRefused(
                 REASON_INVALID_ITEM, "This record has no geography to copy onto saved places."
             )
@@ -301,7 +307,7 @@ def _apply_item(
                 visible_project_ids=_organization_project_ids(session, organization_id),
             )
     if geometry_changed:
-        outcome.before["geometry"] = (geometry_before or {}).get("geometry_json")
+        outcome.before["geometry"] = shape_before
         outcome.after["geometry"] = canonical.geometry_json
         touch_canonical(canonical)
     if not outcome.after and not saved_places:

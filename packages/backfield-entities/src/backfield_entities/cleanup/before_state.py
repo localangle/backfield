@@ -2,7 +2,8 @@
 
 Captured from the database before the operation runs, so undo (and a person with SQL) can rebuild
 what was there. Rows are stored by column name; the binary geometry column is skipped because it
-is rebuilt from ``geometry_json``.
+is rebuilt from ``geometry_json``. A record that is linked to a stored boundary has its
+``boundary_id`` here and no shape: the outline is in the boundary store.
 """
 
 from __future__ import annotations

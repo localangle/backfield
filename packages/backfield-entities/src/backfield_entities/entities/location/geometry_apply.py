@@ -18,6 +18,7 @@ from backfield_entities.canonical.link_matrix import types_are_comparable
 from backfield_entities.entities.location.types import is_address_like_location_type
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 
 GEOMETRY_EDITORIAL_OVERRIDE_KEY = "geometry_editorial_override"
@@ -83,7 +84,11 @@ def apply_canonical_geometry_to_substrates(
     substrate_ids: list[int],
     visible_project_ids: list[int],
 ) -> GeometryApplyResult:
-    """Copy catalog geometry onto selected linked saved places and purge matching cache rows."""
+    """Give selected linked saved places the catalog geography and purge matching cache rows.
+
+    When the record is linked to a stored boundary, the saved place gets the link. Otherwise it
+    gets a copy of the record's own shape.
+    """
     requested = list(dict.fromkeys(int(sid) for sid in substrate_ids))
     visible = {int(pid) for pid in visible_project_ids}
     canonical_id = str(canon.id)
@@ -91,6 +96,7 @@ def apply_canonical_geometry_to_substrates(
 
     skipped: list[GeometryApplySkip] = []
     updated: list[SubstrateLocation] = []
+    gj = place_shape(session, canon)
 
     for sid in requested:
         loc = session.get(SubstrateLocation, sid)
@@ -103,12 +109,11 @@ def apply_canonical_geometry_to_substrates(
         if str(loc.stylebook_location_canonical_id or "") != canonical_id:
             skipped.append(GeometryApplySkip(id=sid, reason=SKIP_NOT_LINKED))
             continue
-        gj = dict(canon.geometry_json) if isinstance(canon.geometry_json, dict) else None
         # Provenance policy: an identical shape keeps the place's own kind. A changed shape
         # takes the canonical's kind, which may be None. The kind is never derived from the
         # shape here. The link to a stored boundary always comes from the canonical, because
         # the editor chose the canonical's geography.
-        if same_geometry_shape(gj, loc.geometry_json):
+        if same_geometry_shape(gj, place_shape(session, loc)):
             kind = loc.geometry_kind
         else:
             kind = canon.geometry_kind

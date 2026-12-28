@@ -25,6 +25,7 @@ from backfield_entities.entities.location.linked_locks import lock_places_linked
 from backfield_entities.entities.location.persist import seed_aliases_for_canonical_label
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, row_has_shape
 
 
 @dataclass(frozen=True)
@@ -88,12 +89,12 @@ def _apply_source_geography(
     target: StylebookLocationCanonical,
     overwrite_fields: bool,
 ) -> None:
-    source_geometry = dict(source.geometry_json or {})
+    source_geometry = place_shape(session, source) or {}
     # Provenance policy (as in geometry_apply): an identical shape keeps the survivor's kind, and
     # a changed shape takes the source's kind. The kind is never derived from the shape here.
     # The link to a stored boundary goes with the shape in the same way.
     shape_owner = (
-        target if same_geometry_shape(source_geometry, target.geometry_json) else source
+        target if same_geometry_shape(source_geometry, place_shape(session, target)) else source
     )
     assign_geojson_geometry_exact_kind(
         session,
@@ -119,16 +120,16 @@ def _merge_geography(
     geometry_winner: GeometryWinner,
 ) -> dict[str, Any] | None:
     """Keep or replace the survivor's geography; return the source geometry left unused."""
-    if not isinstance(source.geometry_json, dict):
+    source_geometry = place_shape(session, source)
+    if source_geometry is None:
         return None
-    source_geometry = dict(source.geometry_json)
-    if target.geometry_json is None:
+    if not row_has_shape(target):
         _apply_source_geography(session, source=source, target=target, overwrite_fields=False)
         return None
     if geometry_winner == "source":
         _apply_source_geography(session, source=source, target=target, overwrite_fields=True)
         return None
-    return source_geometry if source_geometry != target.geometry_json else None
+    return source_geometry if source_geometry != place_shape(session, target) else None
 
 
 def _alias_state(

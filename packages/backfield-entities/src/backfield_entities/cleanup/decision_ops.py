@@ -48,6 +48,7 @@ from backfield_entities.entities.person.persist import (
 )
 from backfield_entities.geo.geometry_bind import GeometryBindError, assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
+from backfield_entities.geo.place_shape import place_shape
 
 LINKED_EXISTING_REASON = "linked_manual_accept_existing"
 LINKED_NEW_REASON = "linked_manual_accept_create_new"
@@ -262,10 +263,12 @@ def _create_location(
     if bind_body_geometry:
         gj: dict[str, Any] | None = dict(geometry_json or {})
         canon_geometry: object | None = None
+        shape = gj
     else:
-        raw_gj = loc.geometry_json
-        gj = dict(raw_gj) if isinstance(raw_gj, dict) else None
-        canon_geometry = loc.geometry
+        shape = place_shape(session, loc)
+        # A linked place gives the record its link and not a copy of the outline.
+        gj = dict(shape) if shape is not None and loc.boundary_id is None else None
+        canon_geometry = loc.geometry if loc.boundary_id is None else None
     if kind is not None:
         lt_candidate = (kind or "").strip().lower() or None
         if lt_candidate is not None and lt_candidate not in PLACE_EXTRACT_LOCATION_TYPES:
@@ -285,7 +288,7 @@ def _create_location(
     comps = place_extract_components_from_entry(loc, None)
     jur = stylebook_jurisdiction_fields_from_components(comps)
     dfields = stylebook_district_fields_from_components(comps)
-    h3_cell, h3_resolution = apply_h3_fields(geometry_json=gj)
+    h3_cell, h3_resolution = apply_h3_fields(geometry_json=shape)
     canon = StylebookLocationCanonical(
         stylebook_id=stylebook_id,
         label=label,
