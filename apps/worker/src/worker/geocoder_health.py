@@ -257,6 +257,7 @@ def collect_run_geometry_coverage(session: Any, run_id: str) -> dict[str, int]:
     """
     from backfield_db import AgateProcessedItem, SubstrateLocation, SubstrateLocationMention
     from backfield_entities.geo.area_disposition import shapeless_by_decision
+    from backfield_entities.geo.place_shape import has_shape
     from sqlalchemy import func
     from sqlmodel import select
 
@@ -295,7 +296,7 @@ def collect_run_geometry_coverage(session: Any, run_id: str) -> dict[str, int]:
             .where(
                 SubstrateLocationMention.article_id.in_(article_ids),
                 SubstrateLocationMention.deleted == False,  # noqa: E712
-                SubstrateLocation.geometry.is_not(None),
+                has_shape(SubstrateLocation),
             )
         )
         or 0

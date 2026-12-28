@@ -8,7 +8,8 @@ purpose looks the same as a place whose geocoder failed.
 from __future__ import annotations
 
 from backfield_db import SubstrateLocation
-from sqlalchemy import ColumnElement, and_
+from backfield_entities.geo.place_shape import has_shape
+from sqlalchemy import ColumnElement, and_, not_
 from sqlmodel import col
 
 DISPOSITION_KEY = "geocode_disposition"
@@ -39,9 +40,13 @@ SHAPELESS_BY_DECISION: frozenset[str] = (
 
 
 def shapeless_by_decision() -> ColumnElement[bool]:
-    """A filter on ``substrate_location``: no geometry, and the agent chose that."""
+    """A filter on ``substrate_location``: no shape, and the agent chose that.
+
+    A linked place has a shape. It keeps its link when a later story gives no boundary for the
+    same place, and then its recorded decision is that later one.
+    """
     disposition = col(SubstrateLocation.source_details_json)[DISPOSITION_KEY].as_string()
     return and_(
-        col(SubstrateLocation.geometry).is_(None),
+        not_(has_shape(SubstrateLocation)),
         disposition.in_(sorted(SHAPELESS_BY_DECISION)),
     )

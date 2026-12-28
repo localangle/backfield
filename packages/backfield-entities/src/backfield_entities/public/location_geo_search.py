@@ -19,11 +19,7 @@ from backfield_entities.geo.boundary_match import (
     boundary_match_join,
     require_search_boundary,
 )
-from backfield_entities.geo.radius_match import (
-    MATCHES_BY_DISTANCE_SQL,
-    SEARCH_CIRCLE_SQL,
-    administrative_unit_join,
-)
+from backfield_entities.geo.radius_match import SEARCH_CIRCLE_SQL, near_place_ctes
 from backfield_entities.public.article_geo_search import (
     MILES_TO_METERS,
     _haversine_miles,
@@ -186,18 +182,7 @@ def _postgres_geo_ids(
         )
         """
         )
-        unit_join = administrative_unit_join("slc")
-        unit_filter = (
-            f"AND ({MATCHES_BY_DISTANCE_SQL} OR ST_CoveredBy(slc.geometry, sa.area))"
-        )
-        order_sql = """
-        ORDER BY ST_Distance(
-            slc.geometry::geography,
-            ST_SetSRID(ST_MakePoint(:center_lng, :center_lat), 4326)::geography
-        ),
-        lower(slc.label),
-        slc.id
-        """
+        order_sql = "ORDER BY np.meters, lower(slc.label), slc.id"
     else:
         assert params.min_lng is not None
         assert params.min_lat is not None
@@ -212,17 +197,16 @@ def _postgres_geo_ids(
             }
         )
         distance_sql = "0"
-        unit_join = ""
-        unit_filter = ""
         area_cte = """
         WITH search_area AS (
             SELECT ST_SetSRID(
                 ST_MakeEnvelope(:min_lng, :min_lat, :max_lng, :max_lat, 4326),
                 4326
-            )::geography AS geom
+            )::geography AS geom,
+            ST_MakeEnvelope(:min_lng, :min_lat, :max_lng, :max_lat, 4326) AS area
         )
         """
-        order_sql = "\nORDER BY lower(slc.label), slc.id"
+        order_sql = "ORDER BY lower(slc.label), slc.id"
 
     location_type_filter = ""
     if (params.location_type or "").strip():
@@ -239,25 +223,27 @@ def _postgres_geo_ids(
         )
         """
 
+    is_point = params.mode is PublicLocationGeoSearchMode.point
     stmt = text(
         area_cte
+        + ","
+        + near_place_ctes(
+            "stylebook_location_canonical",
+            "slc",
+            where=(
+                "slc.stylebook_id = :stylebook_id AND slc.status = 'active' "
+                f"{location_type_filter} {q_filter}"
+            ),
+            distance_sql=distance_sql,
+            units_must_fit=is_point,
+            measure=is_point,
+        )
         + """
         SELECT slc.id
-        FROM stylebook_location_canonical slc
+        FROM near_place np
+        INNER JOIN stylebook_location_canonical slc ON slc.id = np.id
+        WHERE np.by_distance OR np.is_contained
         """
-        + unit_join
-        + """
-        CROSS JOIN search_area sa
-        WHERE slc.stylebook_id = :stylebook_id
-          AND slc.status = 'active'
-          AND slc.geometry IS NOT NULL
-          AND ST_DWithin(slc.geometry::geography, sa.geom, """
-        + distance_sql
-        + """)
-        """
-        + unit_filter
-        + location_type_filter
-        + q_filter
         + order_sql
     )
     rows = session.exec(stmt.bindparams(**bind)).all()

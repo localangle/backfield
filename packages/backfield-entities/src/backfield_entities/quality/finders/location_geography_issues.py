@@ -49,6 +49,8 @@ def _missing_geometry_where(session: Session, stylebook_id: int):
     filters: list = [
         StylebookLocationCanonical.stylebook_id == stylebook_id,
         _missing_geometry_json_filter(),
+        # A linked record has its shape in the boundary store.
+        col(StylebookLocationCanonical.boundary_id).is_(None),
     ]
     bind = session.get_bind()
     if bind is not None and bind.dialect.name == "postgresql":
@@ -298,6 +300,27 @@ _DISTANT_UNION = """
         """
 
 
+# The shape of the record ``c`` and of the saved place ``s``. A linked one has it in the boundary
+# store.
+_PLACE_SHAPES_JOIN = """
+        LEFT JOIN backfield_boundary AS cb ON cb.id = c.boundary_id
+        LEFT JOIN backfield_boundary AS sb ON sb.id = s.boundary_id
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(cb.geometry, c.geometry) AS canonical,
+                   COALESCE(sb.geometry, s.geometry) AS saved
+        ) AS shape
+"""
+
+_DISTANT_FILTER = """shape.canonical IS NOT NULL
+          AND shape.saved IS NOT NULL
+          AND NOT ST_Covers(shape.canonical, shape.saved)
+          AND ST_DistanceSphere(
+                ST_Centroid(shape.saved),
+                ST_Centroid(shape.canonical)
+              ) > :min_distance_m
+"""
+
+
 def _count_distant_linked_postgres(
     session: Session,
     *,
@@ -317,16 +340,11 @@ def _count_distant_linked_postgres(
         FROM stylebook_location_canonical AS c
         INNER JOIN substrate_location AS s
             ON s.stylebook_location_canonical_id = c.id
+        {_PLACE_SHAPES_JOIN}
         WHERE c.stylebook_id = :stylebook_id
           AND {project_filter}
           AND s.canonical_link_status = :linked_status
-          AND c.geometry IS NOT NULL
-          AND s.geometry IS NOT NULL
-          AND NOT ST_Covers(c.geometry, s.geometry)
-          AND ST_DistanceSphere(
-                ST_Centroid(s.geometry),
-                ST_Centroid(c.geometry)
-              ) > :min_distance_m
+          AND {_DISTANT_FILTER}
           {exclude_filter}
         """
     )
@@ -385,16 +403,11 @@ def _list_location_geography_issues_postgres(
             FROM stylebook_location_canonical AS c
             INNER JOIN substrate_location AS s
                 ON s.stylebook_location_canonical_id = c.id
+            {_PLACE_SHAPES_JOIN}
             WHERE c.stylebook_id = :stylebook_id
               AND {project_filter}
               AND s.canonical_link_status = :linked_status
-              AND c.geometry IS NOT NULL
-              AND s.geometry IS NOT NULL
-              AND NOT ST_Covers(c.geometry, s.geometry)
-              AND ST_DistanceSphere(
-                    ST_Centroid(s.geometry),
-                    ST_Centroid(c.geometry)
-                  ) > :min_distance_m
+              AND {_DISTANT_FILTER}
               {distant_exclude_filter}
             GROUP BY c.id, c.slug, c.label, c.location_type, c.status
         )
@@ -420,6 +433,7 @@ def _list_location_geography_issues_postgres(
                  OR geometry_json::text = 'null'
               )
               AND geometry IS NULL
+              AND boundary_id IS NULL
               {exclude_filter}
         ),
         {distant_cte_sql}

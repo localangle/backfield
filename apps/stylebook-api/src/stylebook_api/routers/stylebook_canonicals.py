@@ -32,6 +32,7 @@ from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry_exact_kind,
 )
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -85,14 +86,16 @@ class CanonicalLocationResponse(BaseModel):
         *,
         linked_substrate_count: int,
         mention_count: int,
+        geometry_json: dict[str, Any] | None,
     ) -> CanonicalLocationResponse:
+        """``geometry_json`` is the outline of a linked record, or the record's own shape."""
         return cls(
             id=str(row.id),
             slug=str(row.slug),
             label=str(row.label),
             location_type=str(row.location_type) if row.location_type else None,
             formatted_address=row.formatted_address,
-            geometry_json=row.geometry_json,
+            geometry_json=geometry_json,
             geometry_type=row.geometry_type,
             status=str(row.status),
             linked_substrate_count=int(linked_substrate_count),
@@ -370,8 +373,9 @@ def list_canonical_locations(
             r,
             linked_substrate_count=lc.get(str(r.id), 0),
             mention_count=mc.get(str(r.id), 0),
+            geometry_json=shape,
         )
-        for r in rows
+        for r, shape in zip(rows, place_shapes(session, rows), strict=True)
     ]
     page = offset // limit + 1 if limit else 1
     return PaginatedCanonicalLocationResponse(
@@ -439,6 +443,7 @@ def get_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
     )
 
 
@@ -501,6 +506,7 @@ def create_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
     )
 
 
@@ -575,6 +581,7 @@ def patch_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
     )
 
 
@@ -602,7 +609,7 @@ def patch_canonical_location_geometry(
         # unchanged. A changed shape takes the caller's label, or the shape's own kind.
         # An unchanged shape keeps its stored kind, NULL included. A derived kind would label a
         # legacy row, and only the backfill labels those.
-        unchanged = same_geometry_shape(body.geometry_json, canon.geometry_json)
+        unchanged = same_geometry_shape(body.geometry_json, place_shape(session, canon))
         if unchanged:
             assign_geojson_geometry_exact_kind(
                 session,
@@ -917,8 +924,9 @@ def list_canonical_location_mentions(
     mention_ids = [int(m.id) for m, _, _ in triples if m.id is not None]  # type: ignore[union-attr]
     texts = first_occurrence_mention_text_by_mention_id(session, mention_ids)
 
+    shapes = place_shapes(session, [loc for _, _, loc in triples])
     mentions_out: list[LinkedMention] = []
-    for mention, article, loc in triples:
+    for (mention, article, loc), shape in zip(triples, shapes, strict=True):
         mid = int(mention.id)  # type: ignore[arg-type]
         aid = int(article.id)  # type: ignore[arg-type]
         created = mention.created_at
@@ -938,8 +946,8 @@ def list_canonical_location_mentions(
                 location_type=loc.location_type,
                 formatted_address=loc.formatted_address,
                 geometry_type=loc.geometry_type,
-                geometry_json=loc.geometry_json,
-                has_geometry=bool(loc.geometry_json),
+                geometry_json=shape,
+                has_geometry=bool(shape),
                 cache_id=None,
                 created_at=created.isoformat() if created else None,
                 link_location_cache_id=None,

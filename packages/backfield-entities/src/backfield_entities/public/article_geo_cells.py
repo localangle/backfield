@@ -22,6 +22,7 @@ from backfield_entities.geo.boundary_match import (
     require_search_boundary,
 )
 from backfield_entities.geo.h3_index import EARTH_RADIUS_KM, POINT_H3_RESOLUTION
+from backfield_entities.geo.radius_match import near_place_ctes
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoMentionFilters,
     filter_allowed_article_ids,
@@ -257,23 +258,27 @@ def _postgres_candidate_rows(
                 ST_MakeEnvelope(:min_lng, :min_lat, :max_lng, :max_lat, 4326),
                 4326
             ) AS area
+        ),
+        """
+        + near_place_ctes(
+            "substrate_location",
+            "sl",
+            where="sl.project_id = :project_id",
+            distance_sql="0",
+            units_must_fit=False,
         )
+        + """
         SELECT lm.article_id, sl.h3_cell, sl.h3_resolution
         FROM substrate_location_mention lm
         INNER JOIN substrate_article a ON a.id = lm.article_id
-        INNER JOIN substrate_location sl ON sl.id = lm.location_id
-        CROSS JOIN search_area sa
+        INNER JOIN near_place np ON np.id = lm.location_id
+        INNER JOIN substrate_location sl ON sl.id = np.id
         WHERE a.project_id = :project_id
           AND a.deleted = false
           AND lm.deleted = false
-          AND sl.geometry IS NOT NULL
           AND sl.h3_cell IS NOT NULL
           AND sl.h3_resolution IS NOT NULL
-          AND ST_DWithin(sl.geometry::geography, sa.geom, 0)
-          AND (
-                lm.extent IS DISTINCT FROM :extent_within_place
-                OR ST_CoveredBy(sl.geometry, sa.area)
-              )
+          AND (lm.extent IS DISTINCT FROM :extent_within_place OR np.is_contained)
         """
         + mention_filter
     )

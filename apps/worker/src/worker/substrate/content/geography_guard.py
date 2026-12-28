@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 from backfield_db import SubstrateLocation, SubstrateLocationMention
 from backfield_entities.geo.area_disposition import shapeless_by_decision
+from backfield_entities.geo.place_shape import has_shape
 from sqlalchemy import func
 from sqlmodel import Session, select
 
@@ -96,7 +97,7 @@ def count_article_mentions(session: Session, *, article_id: int) -> int:
 
 
 def count_article_geometry(session: Session, *, article_id: int) -> int:
-    """Live mentions of this article whose location actually carries geometry.
+    """Live mentions of this article whose location has a shape, its own or a linked outline.
 
     Mentions are counted, not locations: an article that loses one of two
     mentions of the same place has lost half its geography even though the
@@ -115,7 +116,7 @@ def count_article_geometry(session: Session, *, article_id: int) -> int:
             .where(
                 SubstrateLocationMention.article_id == int(article_id),
                 SubstrateLocationMention.deleted == False,  # noqa: E712
-                SubstrateLocation.geometry.is_not(None),
+                has_shape(SubstrateLocation),
             )
         )
         or 0

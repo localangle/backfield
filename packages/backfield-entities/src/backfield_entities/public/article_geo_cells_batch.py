@@ -158,6 +158,7 @@ def _postgres_matching_triples(
         WHERE a.project_id = :project_id
           AND a.deleted = false
           AND lm.deleted = false
+          AND (sl.boundary_id IS NOT NULL OR sl.geometry IS NOT NULL)
           AND sl.h3_cell IS NOT NULL
           AND sl.h3_resolution IS NOT NULL
           AND sl.h3_resolution >= :r

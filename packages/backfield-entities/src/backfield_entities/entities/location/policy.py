@@ -61,6 +61,7 @@ from backfield_entities.entities.location.types import (
     ADDRESS_PLACE_KIND_UNKNOWN,
     is_address_like_location_type,
 )
+from backfield_entities.geo.place_shape import place_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 from backfield_entities.ingest.geocode_cache.resolve import (
     try_resolve_substrate_location_cache_geometry,
@@ -583,9 +584,11 @@ def _substrate_preflight_strict_gates(
                 },
             ),
         )
-    gj = location.geometry_json
-    sub_centroid = geojson_bbox_centroid(gj) if isinstance(gj, dict) else None
     lt = (location.location_type or "").strip().lower()
+    # The checks below are only for these types, so the outline of a state is not read here.
+    checked = lt in ("place", "address", "neighborhood", "region_city")
+    gj = place_shape(session, location) if checked else None
+    sub_centroid = geojson_bbox_centroid(gj)
     max_km: float | None = None
     if lt in ("place", "address"):
         max_km = 150.0
@@ -766,7 +769,12 @@ def rank_scored_canonical_recall_matches(
             canonical_id=canon_id,
             label=str(canon.label),
             normalized_aliases=alias_tup,
-            geometry_json=canon.geometry_json,
+            # Only an address reads the outline of a candidate, to compare it with a neighborhood.
+            geometry_json=(
+                place_shape(session, canon)
+                if (location.location_type or "").strip().lower() == "address"
+                else canon.geometry_json
+            ),
             retrieval_string_hint=hint,
         )
         raw_sc = float(
