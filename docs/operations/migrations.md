@@ -55,9 +55,9 @@ each batch, and is safe to repeat or to stop. It needs only the database and
 `BACKFIELD_DATABASE_URL_DIRECT`, and no running service.
 
 A saved place or a record changes only when its shape is exactly the stored outline. The report
-lists the ids of the rows with another shape, and they stay as they are. Such a shape is a copy from before a layer was
-loaded again, or one that a person wrote with SQL. No search or map reads it. The next story that
-links the place empties it.
+lists the ids of the rows with another shape, and they stay as they are. Such a shape is a copy from
+before a layer was loaded again, or one that a person wrote with SQL. No search or map reads it. The
+next story that links the place empties it.
 
 A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
 and the project can see it. Its shape goes, also when it is older than the stored outline, because
@@ -75,27 +75,33 @@ To run older code again, look at how far the rollout came:
 
 - **After step 2 or 3** nothing has changed but the schema, and the older code ignores the new
   column. Start the older version.
-- **From step 4 on**, also when the command stopped halfway, put the copies back first. Stop every
-  API and the worker, run the command below with the new version, and then start the older version.
+- **From step 4 on**, also when the command stopped halfway, put the copies back first:
 
-```bash
-backfield boundaries restore-copies
-backfield boundaries restore-copies --apply
-```
+1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 5 is
+   done.
+2. Run `backfield boundaries restore-copies` of the new version and read the counts.
+3. Run `backfield boundaries restore-copies --apply`.
+4. Downgrade the schema only if you want to. The older version works with the new schema. A
+   downgrade before step 3 loses the links of the cache rows.
+5. Start the older version of every service.
 
-The command needs only the database, and it is safe to repeat or to stop. Run it before any
-downgrade of the schema, because the downgrade drops the link of the cache rows. It does three
-things:
+A load during these steps can set the map cell of a changed outline on a row that the command has
+already done. The older version would then find the place by its old shape and count it in the new
+cell.
+
+The command needs only the database, and it is safe to repeat or to stop. It does three things:
 
 - It writes a copy of the outline on each linked row that has no shape. A row that already has a
   shape keeps it.
 - It computes the map cell again for each linked row that kept another shape. The older version
   searches by that shape, and `remove-copies` had set the cell of the outline.
 - It removes the link of the cache rows, also when the schema stays. The older worker does not know
-  that link: it would store the shape of another boundary next to it. The next `remove-copies` links
-  the rows again from the geocoder's answer.
+  that link: it would store the shape of another boundary next to it. The link goes into the
+  geocoder's answer that the row keeps, and the next `remove-copies` reads it there.
 
-It does not bring back the cache rows that `remove-copies` deleted.
+It does not bring back the cache rows that `remove-copies` deleted, or the shape of a place whose
+boundary a load removed. To move to the new version again, start with step 1 of the rollout. The
+migration step does nothing when the schema was not downgraded.
 
 ## Connection knowledge-graph cutover
 

@@ -28,14 +28,13 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Collection
 from dataclasses import dataclass
 
 from backfield_db import SubstrateLocation, SubstrateLocationMention
 from backfield_entities.geo.area_disposition import shapeless_by_decision
 from backfield_entities.geo.place_shape import has_shape
-from sqlalchemy import and_, func, not_, or_
-from sqlmodel import Session, col, select
+from sqlalchemy import func
+from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
 
@@ -128,14 +127,13 @@ def count_article_geometry(session: Session, *, article_id: int) -> int:
     )
 
 
-def count_article_shapeless_by_decision(
-    session: Session, *, article_id: int, saved_with_shape: frozenset[int] = frozenset()
-) -> int:
+def count_article_shapeless_by_decision(session: Session, *, article_id: int) -> int:
     """Live mentions of areas that have no geometry because no stored boundary exists.
 
     The geocode agent stores no box for an area. When an older article is processed again, its
-    boxes go away on purpose, and that is not a failed geocoder. The places in
-    ``saved_with_shape`` that have no shape now are counted too.
+    boxes go away on purpose, and that is not a failed geocoder. A shape that a load of boundaries
+    removed counts here too. That can happen before the replace is checked, because the persist
+    commits before it waits for a model.
     """
     if article_id <= 0:
         return 0
@@ -150,44 +148,19 @@ def count_article_shapeless_by_decision(
             .where(
                 SubstrateLocationMention.article_id == int(article_id),
                 SubstrateLocationMention.deleted == False,  # noqa: E712
-                or_(
-                    shapeless_by_decision(),
-                    and_(
-                        col(SubstrateLocation.id).in_(saved_with_shape),
-                        not_(has_shape(SubstrateLocation)),
-                    ),
-                ),
+                shapeless_by_decision(),
             )
         )
         or 0
     )
 
 
-def locations_with_shape(session: Session, location_ids: Collection[int]) -> frozenset[int]:
-    """The places among these that have a shape now, their own or a linked outline."""
-    if not location_ids:
-        return frozenset()
-    rows = session.exec(
-        select(SubstrateLocation.id).where(
-            col(SubstrateLocation.id).in_(location_ids), has_shape(SubstrateLocation)
-        )
-    )
-    return frozenset(int(row) for row in rows if row is not None)
-
-
 def assert_geography_retained(
-    session: Session,
-    *,
-    article_id: int,
-    before: int,
-    saved_with_shape: frozenset[int] = frozenset(),
+    session: Session, *, article_id: int, before: int
 ) -> GeographyRetention:
     """Re-count after the persist and raise if too much geometry went missing.
 
-    ``before`` must have been taken before the destructive delete ran. ``saved_with_shape`` are the
-    places that this persist saved with a shape. One of them can have none now, because the persist
-    committed while it waited for a model, and a load of boundaries then removed the outline. The
-    geocoder did not fail, so it is not a loss.
+    ``before`` must have been taken before the destructive delete ran.
     """
     ratio = retain_ratio()
     after = count_article_geometry(session, article_id=article_id)
@@ -200,9 +173,7 @@ def assert_geography_retained(
         return retention
     if after >= before * ratio:
         return retention
-    decided = count_article_shapeless_by_decision(
-        session, article_id=article_id, saved_with_shape=saved_with_shape
-    )
+    decided = count_article_shapeless_by_decision(session, article_id=article_id)
     if after + decided >= before * ratio:
         return retention
     if count_article_mentions(session, article_id=article_id) == 0:
@@ -246,7 +217,6 @@ __all__ = [
     "count_article_geometry",
     "count_article_mentions",
     "count_article_shapeless_by_decision",
-    "locations_with_shape",
     "loss_is_forced",
     "retain_ratio",
 ]

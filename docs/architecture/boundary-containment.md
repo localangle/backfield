@@ -102,7 +102,7 @@ The geocode agent decides the shape of an area before it asks any geocoder. An a
 - **No boundary exists:** the agent abstains. The place keeps its name, type, and Stylebook identity, and has no geometry. It is not sent to review. If the place was saved earlier with a box, the box is removed, unless an editor chose it. A place that is already linked keeps its link. A bounding box from a geocoder or a language model is not stored, because it also covers the neighbors of the place.
 - **The lookup fails:** the place goes to review with the error. A failure is never recorded as "no boundary".
 
-`geocode_disposition` on the place entry, and in `source_details_json` of the location, records the decision: `linked_boundary`, `abstained_no_boundary`, `abstained_ambiguous_boundary`, or `abstained_no_boundary_lookup` (the run had no database). The check that a run got enough geometry, and the check that a new run does not erase an article's geography, do not count an abstention as a geocoder failure.
+`geocode_disposition` on the place entry, and in `source_details_json` of the location, records the decision: `linked_boundary`, `abstained_no_boundary`, `abstained_ambiguous_boundary`, or `abstained_no_boundary_lookup` (the run had no database). A load that removes the outline of a linked place writes `outline_removed`. The check that a run got enough geometry, and the check that a new run does not erase an article's geography, do not count an abstention or a removed outline as a geocoder failure.
 
 Two shapes are kept without a link. A shape that an editor drew in the Stylebook stays as it is. A natural place that is small enough for a point keeps its point.
 

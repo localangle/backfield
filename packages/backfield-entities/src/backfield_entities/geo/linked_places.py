@@ -23,6 +23,7 @@ from typing import Any
 
 from backfield_db import StylebookLocationCanonical, SubstrateLocation, SubstrateLocationCache
 from backfield_entities.entities.location.geometry_apply import GEOMETRY_EDITORIAL_OVERRIDE_KEY
+from backfield_entities.geo.area_disposition import DISPOSITION_KEY, OUTLINE_REMOVED
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.h3_index import apply_h3_fields
@@ -40,12 +41,15 @@ PLACE_TABLES: tuple[str, ...] = (
 _HAS_OWN_SHAPE = "(p.geometry IS NOT NULL OR COALESCE(p.geometry_json::text, 'null') <> 'null')"
 
 
-_UNMARK_EDITOR_CHOICE = f"""
-    , source_details_json = CASE json_typeof(source_details_json)
-        WHEN 'object'
-            THEN (source_details_json::jsonb - '{GEOMETRY_EDITORIAL_OVERRIDE_KEY}')::json
-        ELSE source_details_json
-    END
+#: For a saved place whose outline goes away: end the protection of an editor's choice, and record
+#: why the place has no shape, so that no check takes it for a failed geocoder.
+_RECORD_REMOVAL = f"""
+    , source_details_json = (
+        CASE json_typeof(source_details_json)
+            WHEN 'object' THEN source_details_json::jsonb - '{GEOMETRY_EDITORIAL_OVERRIDE_KEY}'
+            ELSE '{{}}'::jsonb
+        END || jsonb_build_object('{DISPOSITION_KEY}', '{OUTLINE_REMOVED}')
+    )::json
 """
 
 
@@ -115,17 +119,17 @@ def clear_places_of_removed(session: Session, boundary_ids: Sequence[int]) -> in
 
     An editor can give a saved place the outline of its record, and the place is then marked so
     that a later story does not change its shape. The mark goes with the shape. Otherwise it would
-    keep the place without a shape for good.
+    keep the place without a shape for good. The place also records that its outline was removed.
     """
     cleared = 0
     for table in PLACE_TABLES:
-        unmark = _UNMARK_EDITOR_CHOICE if table == SubstrateLocation.__tablename__ else ""
+        record = _RECORD_REMOVAL if table == SubstrateLocation.__tablename__ else ""
         result = session.execute(
             text(
                 f"""
                 UPDATE {table} p
                 SET geometry = NULL, geometry_json = NULL, geometry_type = NULL,
-                    geometry_kind = NULL, h3_cell = NULL, h3_resolution = NULL {unmark}
+                    geometry_kind = NULL, h3_cell = NULL, h3_resolution = NULL {record}
                 WHERE p.boundary_id = ANY(:ids)
                 """
             ),
@@ -155,6 +159,30 @@ _CACHE_ANSWER = """
         ) named
     ) answer ON true
     INNER JOIN backfield_project project ON project.id = p.project_id
+"""
+#: The two places where the answer can hold an outline. The worker leaves both out for a link.
+_ANSWER_WITHOUT_SHAPE = """
+    , response_payload_json = CASE json_typeof(response_payload_json)
+        WHEN 'object' THEN (
+            response_payload_json::jsonb
+                #- '{geocode_result,geometry}' #- '{places_entry,geocode,result,geometry}'
+        )::json
+        ELSE response_payload_json
+    END
+"""
+#: The answer with the link of the row in the field that ``_CACHE_ANSWER`` reads.
+_ANSWER_WITH_LINK = """
+    (
+        CASE json_typeof(response_payload_json)
+            WHEN 'object' THEN response_payload_json::jsonb ELSE '{}'::jsonb
+        END || jsonb_build_object(
+            'geocode_result',
+            CASE json_typeof(response_payload_json -> 'geocode_result')
+                WHEN 'object' THEN (response_payload_json -> 'geocode_result')::jsonb
+                ELSE '{}'::jsonb
+            END || jsonb_build_object('boundary_id', boundary_id)
+        )
+    )::json
 """
 _CACHE_BOUNDARY = f"""
     {_CACHE_ANSWER}
@@ -212,12 +240,21 @@ def drop_cache_rows_without_boundary(session: Session, *, apply: bool) -> int:
 
 
 def _next_copies(
-    session: Session, table: str, *, after_id: Any, limit: int, lock: bool
+    session: Session, table: str, *, after_id: Any, limit: int, lock: bool, compare: bool
 ) -> Sequence[Any]:
-    """Linked rows that have a shape of their own, by id."""
+    """Linked rows that have a shape of their own, by id.
+
+    ``compare`` adds ``same_geometry``. It is false when nothing reads it, because the comparison
+    reads both outlines in full.
+    """
     is_cache = table == SubstrateLocationCache.__tablename__
     after = "AND p.id > :after_id" if after_id is not None else ""
     locking = "FOR NO KEY UPDATE OF p" if lock else ""
+    same_geometry = (
+        "(p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry))"
+        if compare
+        else "NULL::boolean"
+    )
     params = {"limit": limit} | ({"after_id": after_id} if after_id is not None else {})
     return session.execute(
         text(
@@ -227,8 +264,7 @@ def _next_copies(
                    CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
                        THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END AS shape_json,
                    p.h3_cell, p.h3_resolution,
-                   p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry)
-                       AS same_geometry,
+                   {same_geometry} AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
                        + COALESCE(pg_column_size(p.geometry_json), 0) AS bytes
             FROM {table} p
@@ -254,7 +290,8 @@ def remove_outline_copies(
     the two apart. No search reads it, because the link decides.
 
     A cache row is always changed, and gets its link. No person edits the cache, so its shape can
-    only be an outline of the boundary that it names, and an older one is wrong.
+    only be an outline of the boundary that it names, and an older one is wrong. The geocoder's
+    answer that the row keeps loses its outline too.
 
     It is safe to repeat. With ``apply`` it commits after each batch, so it can also be stopped.
     ``updated_at`` does not change, because the place has the same shape as before.
@@ -267,7 +304,14 @@ def remove_outline_copies(
         while True:
             if apply:
                 hold_boundary_shapes(session)
-            rows = _next_copies(session, table, after_id=after_id, limit=batch_size, lock=apply)
+            rows = _next_copies(
+                session,
+                table,
+                after_id=after_id,
+                limit=batch_size,
+                lock=apply,
+                compare=not is_cache,
+            )
             if not rows:
                 break
             outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
@@ -290,6 +334,7 @@ def remove_outline_copies(
                             f"""
                             UPDATE {table}
                             SET geometry = NULL, geometry_json = NULL, boundary_id = :boundary_id
+                                {_ANSWER_WITHOUT_SHAPE if is_cache else ""}
                             WHERE id = :id
                             """
                         ),
@@ -355,7 +400,9 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
     find the place by the shape and count it somewhere else, so the cell is computed from the shape.
 
     The cache rows lose their link. The older worker does not know it, and would store the shape of
-    another boundary next to it.
+    another boundary next to it. The link goes into the geocoder's answer that the row keeps, so
+    that ``remove_outline_copies`` finds it again. A later answer without a boundary can have
+    replaced the one that made the link.
 
     It is safe to repeat. With ``apply`` it commits after each step.
     """
@@ -366,7 +413,14 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
         while True:
             if apply:
                 hold_boundary_shapes(session)
-            rows = _next_copies(session, table, after_id=after_id, limit=batch_size, lock=apply)
+            rows = _next_copies(
+                session,
+                table,
+                after_id=after_id,
+                limit=batch_size,
+                lock=apply,
+                compare=False,
+            )
             for row in rows:
                 shape = json.loads(row.geometry_json or row.shape_json)
                 cell, resolution = apply_h3_fields(geometry_json=shape)
@@ -406,7 +460,10 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
     if apply:
         hold_boundary_shapes(session)
         unlinked = session.execute(
-            text(f"UPDATE {cache} SET boundary_id = NULL WHERE boundary_id IS NOT NULL")
+            text(
+                f"UPDATE {cache} SET response_payload_json = {_ANSWER_WITH_LINK}, "
+                "boundary_id = NULL WHERE boundary_id IS NOT NULL"
+            )
         )
         result.cache_links = int(unlinked.rowcount or 0)
         session.commit()

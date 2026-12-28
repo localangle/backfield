@@ -1,8 +1,11 @@
-"""What the geocode agent decided about the shape of an area or a street.
+"""Why an area or a street has a shape or none.
 
 The agent writes one of these values on a place entry as ``geocode_disposition``, and the worker
 keeps it in ``substrate_location.source_details_json``. Without it, a place that has no shape on
 purpose looks the same as a place whose geocoder failed.
+
+A load of boundaries writes one value itself, on each place whose outline it removes. The next story
+that names the place writes its own decision over it.
 """
 
 from __future__ import annotations
@@ -22,6 +25,9 @@ ABSTAINED_NO_LOOKUP = "abstained_no_boundary_lookup"
 #: A country is known by its ISO code. No boundary layer has countries yet.
 COUNTRY_IDENTITY = "accepted_authoritative_identity"
 
+#: A load removed the boundary that the place was linked to. The geocoder had found it.
+OUTLINE_REMOVED = "outline_removed"
+
 #: The street service answered, and it has no line for the street.
 ABSTAINED_NO_LINE = "abstained_no_line"
 #: Several different streets have the name, and nothing says which one the story means.
@@ -34,13 +40,15 @@ STREET_ABSTENTIONS: frozenset[str] = frozenset(
 )
 
 SHAPELESS_BY_DECISION: frozenset[str] = (
-    frozenset({ABSTAINED_NO_BOUNDARY, ABSTAINED_AMBIGUOUS_BOUNDARY, COUNTRY_IDENTITY})
+    frozenset(
+        {ABSTAINED_NO_BOUNDARY, ABSTAINED_AMBIGUOUS_BOUNDARY, COUNTRY_IDENTITY, OUTLINE_REMOVED}
+    )
     | STREET_ABSTENTIONS
 )
 
 
 def shapeless_by_decision() -> ColumnElement[bool]:
-    """A filter on ``substrate_location``: no shape, and the agent chose that.
+    """A filter on ``substrate_location``: no shape, by a decision and not by a failed geocoder.
 
     A linked place has a shape. It keeps its link when a later story gives no boundary for the
     same place, and then its recorded decision is that later one.

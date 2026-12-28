@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +38,7 @@ from api.processed_item.entities.location.review_enrichment import (
 from backfield_cli.boundaries import format_copies_report
 from backfield_db import (
     AgateGraph,
+    AgateProcessedItem,
     AgateRun,
     BackfieldBoundary,
     BackfieldBoundaryLayer,
@@ -45,6 +47,7 @@ from backfield_db import (
     Stylebook,
     StylebookCleanupAction,
     StylebookLocationCanonical,
+    SubstrateArticle,
     SubstrateLocation,
     SubstrateLocationCache,
     SubstrateLocationMention,
@@ -169,6 +172,7 @@ from stylebook_api.routers.stylebook_canonicals import (
 from stylebook_api.routers.stylebook_cleanup_actions import (
     delete_empty_cleanup_canonical_location,
 )
+from worker.geocoder_health import collect_run_geometry_coverage, coverage_failure_reason
 from worker.substrate.canonical.adjudication import LocationAdjudicationPrepared
 from worker.substrate.content.geography_guard import (
     DestructiveGeographyReplaceBlocked,
@@ -787,7 +791,10 @@ def test_an_editors_choice_of_a_linked_outline_ends_with_the_outline(world: _Wor
     layer.load()
     assert place.boundary_id is None
     details.pop(GEOMETRY_EDITORIAL_OVERRIDE_KEY)
-    assert place.source_details_json == details
+    assert place.source_details_json == {
+        **details,
+        "geocode_disposition": "outline_removed",
+    }
 
     layer.load(("Town", _square(-76.5, 39.0)))
     assert world.has_the_outline_of(place, layer.link(place))
@@ -1039,6 +1046,8 @@ def shared() -> Iterator[_Shared]:
                 "DELETE FROM substrate_location_mention WHERE article_id IN "
                 "(SELECT id FROM substrate_article WHERE project_id = :id)",
                 "DELETE FROM substrate_article WHERE project_id = :id",
+                "DELETE FROM agate_processed_item WHERE run_id IN (SELECT r.id FROM agate_run r "
+                "JOIN agate_graph g ON g.id = r.graph_id WHERE g.project_id = :id)",
                 "DELETE FROM agate_run WHERE graph_id IN "
                 "(SELECT id FROM agate_graph WHERE project_id = :id)",
                 "DELETE FROM agate_graph WHERE project_id = :id",
@@ -1192,6 +1201,44 @@ def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
             )
         ).all()
         assert (place.boundary_id, place_shape(session, place)) == (None, None)
+
+
+def test_a_run_does_not_fail_when_a_load_removes_its_outlines(shared: _Shared) -> None:
+    """The load comes after the persist and before the check at the end of the run."""
+
+    def coverage(session: Session) -> dict[str, int]:
+        found = collect_run_geometry_coverage(session, shared.run_id)
+        return {name: count * 30 for name, count in found.items()}  # enough for the check
+
+    with Session(shared.engine) as session:
+        shared.persist(session)
+        article_id = session.exec(
+            select(SubstrateArticle.id).where(SubstrateArticle.project_id == shared.project_id)
+        ).one()
+        session.add(
+            AgateProcessedItem(
+                run_id=shared.run_id,
+                source_file="story",
+                status="succeeded",
+                substrate_article_id=article_id,
+            )
+        )
+        session.commit()
+        assert coverage(session)["with_geometry"] == 30
+        shared.load(session, None)
+        session.commit()
+        after = coverage(session)
+        assert (after["with_geometry"], after["shapeless_by_decision"]) == (0, 30)
+        assert coverage_failure_reason(after) is None
+
+        # The next run of the story finds nothing, and that is a failure again.
+        failed = {key: value for key, value in shared.entry.items() if key != "geocode"}
+        shared.persist(session, entry={**failed, "id": shared.entry["geocode"]["result"]["id"]})
+        place = session.exec(
+            select(SubstrateLocation).where(SubstrateLocation.project_id == shared.project_id)
+        ).all()[-1]
+        assert place.source_details_json["geocode_disposition"] is None
+        session.rollback()
 
 
 def _apply_to_place(session: Session, record_id: str, place_id: int, project_id: int) -> None:
@@ -2630,6 +2677,97 @@ def test_the_way_back_gives_an_older_version_one_geography(world: _World) -> Non
     cached.response_payload_json = {"geocode_result": {"boundary_id": second_id}}
     _run(world)
     assert (cached.boundary_id, cached.geometry_json) == (second_id, None)
+
+
+@pytest.mark.parametrize("answer", ["no boundary", "null result", "null", "none"])
+def test_a_cache_link_survives_the_way_back_and_forward(world: _World, answer: str) -> None:
+    """A later answer had no boundary and no shape, so the row kept its link and lost the name."""
+    world.state_map()
+    session = world.session
+    place = _city(world)
+    cached = session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+    boundary_id, outline = cached.boundary_id, place_shape(session, place)
+    assert boundary_id is not None
+    later: dict[str, Any] = {"places_entry": {"id": "x"}, "geocode_result": {"id": "x"}}
+    if answer == "null result":
+        later["geocode_result"] = None
+    cached.response_payload_json = None if answer in ("null", "none") else later
+    session.flush()
+    if answer == "none":
+        session.execute(
+            text("UPDATE substrate_location_cache SET response_payload_json = NULL WHERE id = :id"),
+            {"id": cached.id},
+        )
+    restore_outline_copies(session, apply=True)
+    session.expire_all()
+    assert (cached.boundary_id, cached.geometry_json) == (None, outline)
+    payload = cached.response_payload_json
+    assert payload is not None and payload["geocode_result"]["boundary_id"] == boundary_id
+    if answer == "no boundary":
+        assert payload == {**later, "geocode_result": {"id": "x", "boundary_id": boundary_id}}
+    _run(world)
+    assert (cached.boundary_id, cached.geometry_json) == (boundary_id, None)
+
+
+def test_the_answer_of_a_cached_link_has_no_outline(world: _World) -> None:
+    world.state_map()
+    session = world.session
+    bucket, entry = world.geocode("city", "Baltimore, TL", city="Baltimore")
+    entry["geocode"]["result"]["geometry"] = _OUTLINE
+    given = deepcopy(entry)
+    world.save(bucket, entry)
+    assert entry == given  # the output of the run keeps what the agent wrote
+    cached = session.exec(
+        select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
+    ).one()
+
+    def answers() -> list[dict[str, Any]]:
+        payload = cached.response_payload_json
+        assert payload is not None
+        return [payload["geocode_result"], payload["places_entry"]["geocode"]["result"]]
+
+    clean = {k: v for k, v in given["geocode"]["result"].items() if k != "geometry"}
+    assert answers() == [clean, clean]
+
+    # A row from before this change, with the outline in the answer and on the row.
+    cached.response_payload_json = {
+        "places_entry": given,
+        "geocode_result": given["geocode"]["result"],
+    }
+    session.flush()
+    _put_copies_back(world)
+    _run(world)
+    assert cached.geometry_json is None
+    assert answers() == [clean, clean]
+
+    # An answer that names no boundary keeps its shape.
+    point = {**entry, "geocode": {"geocode_type": "pelias", "result": {"id": "p"}}}
+    point["geocode"]["result"]["geometry"] = _point(-76.45, 39.05)
+    world.save(bucket, point)
+    session.refresh(cached)
+    assert answers()[0]["geometry"] == _point(-76.45, 39.05)
+
+
+def test_only_the_removal_of_place_copies_compares_the_binary_shapes(world: _World) -> None:
+    _legacy(world)
+    world.session.flush()
+    compared: list[str] = []
+
+    def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if "ST_AsEWKB" in statement:
+            compared.append(statement.split("FROM ")[1].split()[0])
+
+    connection = world.session.connection()
+    event.listen(connection, "before_cursor_execute", note)
+    remove_outline_copies(world.session, apply=False)
+    places = set(compared)
+    compared.clear()
+    restore_outline_copies(world.session, apply=False)
+    event.remove(connection, "before_cursor_execute", note)
+    assert places == {"substrate_location", "stylebook_location_canonical"}
+    assert compared == []
 
 
 @pytest.mark.parametrize("gone", ["deleted", "not visible"])

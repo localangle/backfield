@@ -228,7 +228,6 @@ def persist_from_consolidated(
     domain_summaries: list[DomainReconciliationSummary] = []
     retired_mentions = 0
     disposed_substrates = 0
-    saved_with_shape: frozenset[int] = frozenset()
 
     for key in active_keys:
         handler = get_persist_handler(key)
@@ -250,7 +249,6 @@ def persist_from_consolidated(
         domain_summaries.append(summary)
         retired_mentions += handler_result.retired_mentions
         disposed_substrates += handler_result.disposed_substrates
-        saved_with_shape |= handler_result.saved_with_shape
 
     if geometry_before_replace is not None:
         # Post-condition, inside the persist transaction: the fresh write has
@@ -260,7 +258,6 @@ def persist_from_consolidated(
             session,
             article_id=int(article.id),
             before=int(geometry_before_replace),
-            saved_with_shape=saved_with_shape,
         )
 
     summaries_tuple = tuple(domain_summaries)
