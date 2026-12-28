@@ -17,14 +17,12 @@ from sqlalchemy import delete, inspect
 from sqlmodel import Session, col, select
 
 from backfield_entities.canonical.link_matrix import types_are_comparable
+from backfield_entities.entities.location.linked_locks import lock_places_of_record
 from backfield_entities.entities.location.types import is_address_like_location_type
-from backfield_entities.geo.boundary_lock import (
-    RowGoneError,
-    hold_boundary_shapes,
-    lock_shapes,
-)
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 
@@ -142,6 +140,7 @@ def apply_canonical_geometry_to_substrates(
     if shown is not None and not same_geometry_shape(shown, gj):
         raise ShapeChangedError
 
+    cell = apply_h3_fields(geometry_json=gj)  # once: it is slow for a large outline
     for loc, saved_shape in zip(places, place_shapes(session, places), strict=True):
         # Provenance policy: an identical shape with the same link keeps the place's own kind. Any
         # other shape or link takes the canonical's kind, which may be None. The kind is never
@@ -152,7 +151,7 @@ def apply_canonical_geometry_to_substrates(
         else:
             kind = canon.geometry_kind
         assign_geojson_geometry_exact_kind(
-            session, loc, gj, kind=kind, boundary_id=canon.boundary_id
+            session, loc, gj, kind=kind, boundary_id=canon.boundary_id, cell=cell
         )
         mark_geometry_editorial_override(loc)
         loc.updated_at = now
@@ -176,35 +175,23 @@ def apply_canonical_geometry_to_substrates(
 def _lock_places_of_record(
     session: Session, places: list[SubstrateLocation], *, canonical_id: str
 ) -> tuple[list[SubstrateLocation], list[GeometryApplySkip]]:
-    """Lock the places that are linked to the record. Returns them, and the skipped ones.
+    """Lock and read again the places that are linked to the record. Returns them, and the others.
 
-    Another request can delete a place, or link it to another record, until the lock is there. A
-    place of another record must not stay locked while this transaction waits for its own record:
-    a merge of that other record can hold ours and wait for the place. So the savepoint gives such
-    a lock back, and the rest is locked again.
+    Another request can delete a place, or link it to another record, until the lock is there.
     """
-    hold_boundary_shapes(session)
-    skipped: list[GeometryApplySkip] = []
-    while True:
-        savepoint = session.begin_nested()
-        reason = SKIP_NOT_LINKED
-        try:
-            lock_shapes(session, places=places)
-            drop = {
-                int(loc.id)
-                for loc in places
-                if loc.id is not None
-                and str(loc.stylebook_location_canonical_id or "") != canonical_id
-            }
-        except RowGoneError as exc:
-            reason = SKIP_NOT_FOUND
-            drop = {int(sid) for sid in exc.ids}
-        if not drop:
-            savepoint.commit()
-            return places, skipped
-        places = [loc for loc in places if inspect(loc).identity[0] not in drop]
-        savepoint.rollback()
-        skipped.extend(GeometryApplySkip(id=sid, reason=reason) for sid in sorted(drop))
+    ids = [int(loc.id) for loc in places if loc.id is not None]
+    locked = lock_places_of_record(session, canonical_id, ids)
+    left = [place_id for place_id in ids if place_id not in locked]
+    exist = set(
+        session.exec(select(SubstrateLocation.id).where(col(SubstrateLocation.id).in_(left))).all()
+    )
+    skipped = [
+        GeometryApplySkip(
+            id=place_id, reason=SKIP_NOT_LINKED if place_id in exist else SKIP_NOT_FOUND
+        )
+        for place_id in left
+    ]
+    return [loc for loc in places if inspect(loc).identity[0] in locked], skipped
 
 
 def adopt_saved_place_geometry(
@@ -228,7 +215,7 @@ def adopt_saved_place_geometry(
     """
     lock_shapes(session, places=[place])
     if str(place.stylebook_location_canonical_id or "") != str(canon.id):
-        # Before the lock on the record: see ``_lock_places_of_record``.
+        # Before the lock on the record: see ``lock_places_of_record``.
         raise LookupError("saved place not linked to this record")
     lock_shapes(session, records=[canon])
     shape = place_shape(session, place)

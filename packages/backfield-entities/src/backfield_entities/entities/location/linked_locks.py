@@ -36,6 +36,42 @@ def lock_places_linked_to_canonicals(session: Session, canonical_ids: Iterable[s
     return [int(row) for row in rows if row is not None]
 
 
+def lock_places_of_record(
+    session: Session, canonical_id: str, place_ids: Iterable[int]
+) -> set[int]:
+    """Lock and read again those of the places that are linked to the record. Returns their ids.
+
+    For a transaction that then locks the record too. While it waits for a place or for the
+    record, it must not hold a place of another record: a merge of that record can want it, and
+    hold the one that this transaction waits for. So the query asks for the link, and a place that
+    another record has already is never waited for.
+
+    The link can also change while the query waits. PostgreSQL then returns no row, but it keeps
+    the lock. So each place has a savepoint of its own, which gives that lock back before the next
+    wait. One query for all places would keep it.
+    """
+    hold_boundary_shapes(session)
+    session.flush()  # reading the rows again would drop a change that is not saved yet
+    locked: set[int] = set()
+    for place_id in sorted(set(place_ids)):
+        savepoint = session.begin_nested()
+        found = session.exec(
+            select(SubstrateLocation)
+            .where(
+                SubstrateLocation.id == place_id,
+                SubstrateLocation.stylebook_location_canonical_id == str(canonical_id),
+            )
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        ).first()
+        if found is None:
+            savepoint.rollback()
+        else:
+            savepoint.commit()
+            locked.add(place_id)
+    return locked
+
+
 def _read_again(session: Session, record: StylebookLocationCanonical) -> None:
     session.flush()  # a change that is not saved yet would be lost
     record_id = str(record.id)

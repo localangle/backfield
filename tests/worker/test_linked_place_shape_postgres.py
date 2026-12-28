@@ -92,6 +92,7 @@ from backfield_entities.entities.linking.substrate_actions import (
     link_substrate_to_canonical_atomic,
     unlink_substrate_from_canonical,
 )
+from backfield_entities.entities.location import geometry_apply
 from backfield_entities.entities.location.geometry_apply import (
     GEOMETRY_EDITORIAL_OVERRIDE_KEY,
     NoGeographyToApplyError,
@@ -112,7 +113,7 @@ from backfield_entities.entities.location.policy import (
     _substrate_preflight_strict_gates,
     rank_scored_canonical_recall_matches,
 )
-from backfield_entities.geo import linked_places
+from backfield_entities.geo import geometry_bind, linked_places
 from backfield_entities.geo.area_disposition import shapeless_by_decision
 from backfield_entities.geo.boundary_load import (
     BoundaryFeature,
@@ -1953,6 +1954,165 @@ def test_a_place_of_another_record_is_refused_before_the_record_is_locked(
     if edit == "apply":
         assert results[0].updated_ids == ()
         assert [(skip.id, skip.reason) for skip in results[0].skipped] == [(place_id, "not_linked")]
+
+
+@pytest.mark.parametrize(
+    ("edit", "moved"),
+    [
+        ("apply", "before the query"),
+        ("apply", "while the query waits"),
+        ("cleanup edit", "while the query waits"),
+    ],
+)
+def test_apply_never_waits_with_a_place_of_another_record(
+    shared: _Shared, edit: str, moved: str
+) -> None:
+    """A merge of the other record can hold the second place and want the first one."""
+    first_id, record_id = shared.linked_record()
+    with Session(shared.engine) as session:
+        first = session.get(SubstrateLocation, first_id)
+        record = session.get(StylebookLocationCanonical, record_id)
+        assert first is not None and record is not None
+        second = SubstrateLocation(
+            project_id=shared.project_id,
+            name="Second",
+            normalized_name="second",
+            location_type="city",
+            status="resolved",
+            stylebook_location_canonical_id=record_id,
+            canonical_link_status="linked",
+        )
+        session.add(second)
+        other = create_standalone_canonical(
+            session, stylebook_id=int(record.stylebook_id), label="Other"
+        )
+        session.flush()
+        second_id, other_id = int(second.id), str(other.id)  # type: ignore[arg-type]
+        stylebook_id = int(record.stylebook_id)
+        run = open_run(
+            session,
+            stylebook_id=stylebook_id,
+            label=None,
+            client_run_ref=None,
+            credential_id=None,
+            credential_label=None,
+        )
+        run_id = str(run.id)
+        session.commit()
+    assert first_id < second_id
+    move = text("UPDATE substrate_location SET stylebook_location_canonical_id = :o WHERE id = :id")
+    hold = text("SELECT id FROM substrate_location WHERE id = :id FOR NO KEY UPDATE")
+    take = text("SELECT id FROM substrate_location WHERE id = :id FOR UPDATE NOWAIT")
+    read, go, results = Event(), Event(), []
+
+    def work(session: Session) -> None:
+        record = session.get(StylebookLocationCanonical, record_id)
+        rows = [session.get(SubstrateLocation, row_id) for row_id in (first_id, second_id)]
+        assert record is not None and None not in rows
+        read.set()
+        assert go.wait(10)
+        if edit == "cleanup edit":
+            item = EditApplyItem(
+                item_id="a",
+                canonical_id=record_id,
+                changes={},
+                apply_geometry_to_saved_places=True,
+            )
+            [edited] = apply_edit_items(
+                session,
+                cleanup_entity_models("locations"),
+                stylebook_id=stylebook_id,
+                organization_id=shared.organization_id,
+                body=EditRequestBody(run_id=run_id, dry_run=False, items=[item]),
+                caller=ActionCaller(credential_id=None, credential_label=None),
+            ).items
+            results.append(edited.status)
+            return
+        results.append(
+            apply_canonical_geometry_to_substrates(
+                session,
+                canon=record,
+                substrate_ids=[second_id, first_id],
+                visible_project_ids=[shared.project_id],
+            )
+        )
+
+    with Session(shared.engine) as mover, Session(shared.engine) as merge:
+        thread, pid, errors = shared.start(work)
+        assert read.wait(10)
+        mover.execute(move, {"o": other_id, "id": first_id})
+        if moved == "before the query":
+            mover.execute(move, {"o": other_id, "id": second_id})
+            mover.commit()
+            merge.execute(hold, {"id": second_id})
+            go.set()
+            thread.join(10)
+            assert not thread.is_alive()  # it does not wait for a place of the other record
+        else:
+            merge.execute(hold, {"id": second_id})
+            go.set()
+            assert shared.wait_until_blocked(thread, pid)
+            mover.commit()
+            merge_pid = merge.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            for _ in range(200):
+                with shared.engine.connect() as connection:
+                    blockers = connection.execute(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": pid}
+                    ).scalar_one()
+                if blockers == [merge_pid]:
+                    break
+                sleep(0.05)
+            assert blockers == [merge_pid]
+            merge.execute(take, {"id": first_id}).one()  # the first place is free again
+        merge.commit()
+    thread.join(30)
+    assert errors == []
+    [result] = results
+    if edit == "cleanup edit":
+        assert result == "applied"
+        return
+    skipped = [(skip.id, skip.reason) for skip in result.skipped]
+    if moved == "before the query":
+        assert (result.updated_ids, skipped) == (
+            (),
+            [(second_id, "not_linked"), (first_id, "not_linked")],
+        )
+    else:
+        assert (result.updated_ids, skipped) == ((second_id,), [(first_id, "not_linked")])
+
+
+def test_apply_reads_a_large_outline_once(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = world.session
+    place, record = _town(world, _Layer(world))
+    others = [_place(world, f"Other {number}", _point(-76.4, 39.1)) for number in range(3)]
+    for row in others:
+        row.stylebook_location_canonical_id = str(record.id)
+    session.flush()
+    calls: list[str] = []
+    for module, name in (
+        (geometry_bind, "geometry_bind_value"),
+        (geometry_bind, "apply_h3_fields"),
+        (geometry_apply, "apply_h3_fields"),
+    ):
+        real = getattr(module, name)
+
+        def note(*args: Any, _real: Any = real, _name: str = name, **values: Any) -> Any:
+            calls.append(_name)
+            return _real(*args, **values)
+
+        monkeypatch.setattr(module, name, note)
+    result = apply_canonical_geometry_to_substrates(
+        session,
+        canon=record,
+        substrate_ids=[int(row.id) for row in others],  # type: ignore[arg-type]
+        visible_project_ids=[world.project_id],
+    )
+    assert len(result.updated_ids) == 3
+    assert calls == ["apply_h3_fields"]
+    for row in others:
+        assert (row.boundary_id, row.geometry, row.geometry_json) == (place.boundary_id, None, None)
+        assert (row.h3_cell, row.h3_resolution) == (place.h3_cell, place.h3_resolution)
+        assert (row.geometry_type, row.geometry_kind) == ("MultiPolygon", "boundary")
 
 
 _MANY = ("unlink", "link", "delete place", "retire", "delete project", "delete empty record")

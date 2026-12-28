@@ -234,6 +234,7 @@ def assign_geojson_geometry_exact_kind(
     *,
     kind: str | None,
     boundary_id: int | None,
+    cell: tuple[str | None, int | None] | None = None,
 ) -> None:
     """Write GeoJSON and PostGIS like :func:`assign_geojson_geometry`, but write ``kind`` as given.
 
@@ -244,12 +245,21 @@ def assign_geojson_geometry_exact_kind(
     ``boundary_id`` is the stored boundary whose outline this shape is, or None. It has no
     default, so each caller decides it. A linked row gets the link, the type, the kind, and the
     map cell. It does not get the shape, which stays in the boundary store (``geo/place_shape.py``).
+
+    ``cell`` is the map cell of the shape and its resolution, from ``apply_h3_fields``. A caller
+    that gives one shape to many rows computes it once.
     """
     if geometry_json is None and kind is not None:
         # A kind with no geometry would be dropped by the clearing branch. Refuse it instead.
         raise GeometryBindError("a geometry kind needs a geometry")
     _assign_geometry(
-        session, row, geometry_json, geometry_kind=kind, derive_kind=False, boundary_id=boundary_id
+        session,
+        row,
+        geometry_json,
+        geometry_kind=kind,
+        derive_kind=False,
+        boundary_id=boundary_id,
+        cell=cell,
     )
 
 
@@ -267,6 +277,7 @@ def _assign_geometry(
     geometry_kind: str | None,
     derive_kind: bool,
     boundary_id: int | None = None,
+    cell: tuple[str | None, int | None] | None = None,
 ) -> None:
     if geometry_json is None:
         row.geometry_json = None
@@ -279,8 +290,9 @@ def _assign_geometry(
         return
 
     copied = dict(geometry_json)
-    bind = geometry_bind_value(session, copied)
-    if bind is None:
+    # The outline of a stored boundary comes from PostGIS, and the row does not get it.
+    bind = geometry_bind_value(session, copied) if boundary_id is None else None
+    if boundary_id is None and bind is None:
         raise GeometryBindError(
             f"Could not convert GeoJSON to PostGIS geometry (type={copied.get('type')!r})."
         )
@@ -298,9 +310,7 @@ def _assign_geometry(
     row.geometry_json = copied if boundary_id is None else None
     gt = normalize_geojson_type(copied.get("type")) or copied.get("type")
     row.geometry_type = str(gt) if gt else None
-    row.geometry = bind if boundary_id is None else None
+    row.geometry = bind
     row.geometry_kind = kind
     _set_boundary_link(row, boundary_id)
-    cell, resolution = apply_h3_fields(geometry_json=copied)
-    row.h3_cell = cell
-    row.h3_resolution = resolution
+    row.h3_cell, row.h3_resolution = cell or apply_h3_fields(geometry_json=copied)
