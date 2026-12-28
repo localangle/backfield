@@ -186,7 +186,7 @@ def format_restore_report(result: dict[str, Any]) -> str:
         for table, count in result["copies"].items()
     ]
     lines += [
-        f"  map cells of rows with another shape: {result['map_cells']} "
+        f"  map cells that do not match the shape: {result['map_cells']} "
         f"{'corrected' if done else 'to correct'}",
         f"  links of location cache rows: {result['cache_links']} "
         f"{'removed' if done else 'to remove'}",

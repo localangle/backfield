@@ -2679,6 +2679,25 @@ def test_the_way_back_gives_an_older_version_one_geography(world: _World) -> Non
     assert (cached.boundary_id, cached.geometry_json) == (second_id, None)
 
 
+def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> None:
+    """The copies were removed, and the cells of an older outline were not corrected yet."""
+    rows = _legacy(world)
+    session = world.session
+    right = apply_h3_fields(geometry_json=place_shape(session, rows["substrate_location"]))
+    old = apply_h3_fields(geometry_json=_NEW_TOWN)
+    assert old != right
+    for row in rows.values():
+        row.h3_cell, row.h3_resolution = old
+    _run(world)  # and not refresh_all_map_cells
+    assert all((row.h3_cell, row.geometry_json) == (old[0], None) for row in rows.values())
+    preview = restore_outline_copies(session, apply=False)
+    assert restore_outline_copies(session, apply=True) == preview
+    session.expire_all()
+    for row in rows.values():
+        assert row.geometry_json is not None
+        assert (row.h3_cell, row.h3_resolution) == right
+
+
 @pytest.mark.parametrize("answer", ["no boundary", "null result", "null", "none"])
 def test_a_cache_link_survives_the_way_back_and_forward(world: _World, answer: str) -> None:
     """A later answer had no boundary and no shape, so the row kept its link and lost the name."""

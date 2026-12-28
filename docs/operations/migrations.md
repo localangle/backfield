@@ -91,8 +91,8 @@ cell.
 
 The command needs only the database, and it is safe to repeat or to stop. It does three things:
 
-- It writes a copy of the outline on each linked row that has no shape. A row that already has a
-  shape keeps it.
+- It writes a copy of the outline, and the map cell of the outline, on each linked row that has no
+  shape. A row that already has a shape keeps it.
 - It computes the map cell again for each linked row that kept another shape. The older version
   searches by that shape, and `remove-copies` had set the cell of the outline.
 - It removes the link of the cache rows, also when the schema stays. The older worker does not know

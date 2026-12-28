@@ -386,7 +386,7 @@ class CopyRestore:
 
     #: Rows that get a copy of the outline, by table.
     filled: dict[str, int] = field(default_factory=dict)
-    #: Rows that kept another shape, and whose map cell must match that shape again.
+    #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
     #: Cache rows that lose their link.
     cache_links: int = 0
@@ -395,9 +395,10 @@ class CopyRestore:
 def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 50) -> CopyRestore:
     """Give each linked row what an older version reads: a shape on the row and its map cell.
 
-    A row with no shape gets a copy of the outline. A row that ``remove_outline_copies`` left alone
-    keeps its own shape. Its map cell is the one of the outline by now, and the older version would
-    find the place by the shape and count it somewhere else, so the cell is computed from the shape.
+    A row with no shape gets a copy of the outline and its map cell. A row that
+    ``remove_outline_copies`` left alone keeps its own shape. Its map cell is the one of the outline
+    by now, and the older version would find the place by the shape and count it somewhere else, so
+    the cell is computed from the shape.
 
     The cache rows lose their link. The older worker does not know it, and would store the shape of
     another boundary next to it. The link goes into the geocoder's answer that the row keeps, so
@@ -442,20 +443,39 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
             after_id = rows[-1].id
     for table, json_type in zip(PLACE_TABLES, ("json", "jsonb", "json"), strict=True):
         empty = f"p.boundary_id IS NOT NULL AND NOT {_HAS_OWN_SHAPE}"
-        if not apply:
-            count = session.execute(text(f"SELECT count(*) FROM {table} p WHERE {empty}"))
-            result.filled[table] = int(count.scalar_one())
-            continue
-        hold_boundary_shapes(session)
-        updated = session.execute(
-            text(
-                f"UPDATE {table} p SET geometry = b.geometry, "
-                f"geometry_json = ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})::{json_type} "
-                f"FROM backfield_boundary b WHERE b.id = p.boundary_id AND {empty}"
-            )
-        )
-        result.filled[table] = int(updated.rowcount or 0)
-        session.commit()
+        if apply:
+            hold_boundary_shapes(session)
+        boundary_ids = session.execute(
+            text(f"SELECT DISTINCT p.boundary_id FROM {table} p WHERE {empty} ORDER BY 1")
+        ).scalars()
+        filled = 0
+        for boundary_id in boundary_ids.all():
+            # The cell too. ``remove_outline_copies`` can have stopped before the cells were
+            # corrected, and then a row still has the cell of an older outline.
+            params = _cell_params(session, int(boundary_id))
+            count = session.execute(
+                text(
+                    f"SELECT count(*) AS places, count(*) FILTER (WHERE {_WRONG_CELL}) AS wrong "
+                    f"FROM {table} p WHERE p.boundary_id = :boundary_id AND {empty}"
+                ),
+                params,
+            ).one()
+            filled += int(count.places)
+            result.cells += int(count.wrong)
+            if apply:
+                session.execute(
+                    text(
+                        f"UPDATE {table} p SET geometry = b.geometry, "
+                        f"geometry_json = ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})::{json_type}, "
+                        "h3_cell = :cell, h3_resolution = :resolution "
+                        "FROM backfield_boundary b "
+                        f"WHERE b.id = :boundary_id AND b.id = p.boundary_id AND {empty}"
+                    ),
+                    params,
+                )
+        result.filled[table] = filled
+        if apply:
+            session.commit()
     cache = SubstrateLocationCache.__tablename__
     if apply:
         hold_boundary_shapes(session)
