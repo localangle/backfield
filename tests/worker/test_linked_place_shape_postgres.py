@@ -36,7 +36,7 @@ from api.processed_item.entities.location.review_enrichment import (
     _apply_persisted_geometry_to_place,
     enrich_merged_locations_for_review,
 )
-from backfield_cli.boundaries import format_copies_report
+from backfield_cli.boundaries import format_copies_report, format_restore_report
 from backfield_db import (
     AgateGraph,
     AgateProcessedItem,
@@ -1342,6 +1342,54 @@ def test_a_boundary_that_is_gone_before_the_save_is_not_a_failed_geocoder(
     assert (reason == "outline_removed") is removed
 
 
+@pytest.mark.parametrize("own", [_NEW_TOWN, None])
+def test_a_reader_that_met_a_load_shows_the_shape_of_after_the_load(
+    shared: _Shared, own: dict[str, Any] | None
+) -> None:
+    """The load commits after the reader got the rows and before it asks for the shapes."""
+    from backfield_entities.catalog.full_bundle import _iter_with_shapes
+
+    place_id, record_id = shared.linked_record()
+    with Session(shared.engine) as session:
+        for model, row_id in (
+            (SubstrateLocation, place_id),
+            (StylebookLocationCanonical, record_id),
+        ):
+            row = session.get(model, row_id)
+            assert row is not None and row.boundary_id is not None
+            row.geometry_json = own
+        session.commit()
+    with Session(shared.engine) as reader, Session(shared.engine) as loader:
+        place = reader.get(SubstrateLocation, place_id)
+        record = reader.get(StylebookLocationCanonical, record_id)
+        assert place is not None and record is not None
+        assert place.geometry_type == record.geometry_type == "MultiPolygon"
+        shared.load(loader, None)
+        loader.commit()
+        [(exported, shape)] = _iter_with_shapes(reader, iter([record]))
+        assert (place_shape(reader, place), shape) == (own, own)
+        # The other fields are of the same moment. A record whose type is not the type of its shape
+        # gets no links after an import.
+        for row in (place, exported):
+            assert (row.boundary_id, row.geometry_type) == (None, own and own["type"])
+
+
+def test_a_reader_goes_on_when_the_row_was_deleted_too(shared: _Shared) -> None:
+    place_id, _record_id = shared.linked_record()
+    with Session(shared.engine) as reader, Session(shared.engine) as other:
+        place = reader.get(SubstrateLocation, place_id)
+        assert place is not None and place.boundary_id is not None
+        shared.load(other, None)
+        other.execute(
+            text("DELETE FROM substrate_location_mention WHERE location_id = :id"),
+            {"id": place_id},
+        )
+        other.execute(text("DELETE FROM substrate_location WHERE id = :id"), {"id": place_id})
+        other.commit()
+        assert place_shape(reader, place) is None
+        assert place.name  # the reader can still answer
+
+
 def test_the_counts_of_a_run_and_of_the_guard_see_one_moment(shared: _Shared) -> None:
     with Session(shared.engine) as session:
         shared.persist(session)
@@ -2093,6 +2141,32 @@ def test_the_geography_check_reads_the_outline(world: _World) -> None:
     assert _issues(world) == {str(remote.id): "distant_linked_places"}
 
 
+def test_the_scores_of_a_linked_address_do_not_use_its_outline(world: _World) -> None:
+    """The scores and the gates read only points, and an outline is always a MultiPolygon."""
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    place.location_type, place.name, place.normalized_name = "address", "1 Town St", "1 town st"
+    neighborhood = StylebookLocationCanonical(
+        stylebook_id=world.stylebook_id,
+        label="Town",
+        slug=uuid4().hex,
+        location_type="neighborhood",
+    )
+    assign_geojson_geometry(world.session, neighborhood, _NEW_TOWN)
+    world.session.add(neighborhood)
+    world.session.flush()
+    recall = [(str(record.id), 0.9), (str(neighborhood.id), 0.9)]
+
+    def ranked() -> Any:
+        return rank_scored_canonical_recall_matches(world.session, location=place, recall=recall)
+
+    without = ranked()
+    assert len(without) == 2 and place.geometry_json is None
+    _put_copies_back(world)
+    assert place.geometry_json is not None
+    assert ranked() == without
+
+
 def test_a_venue_far_from_its_linked_city_waits_for_review(world: _World) -> None:
     world.state_map()
     state = {"name": "Testland", "abbr": "MD"}
@@ -2833,8 +2907,10 @@ def test_the_way_back_gives_an_older_version_one_geography(world: _World) -> Non
     assert cached.boundary_id is None
     cell = apply_h3_fields(geometry_json=_NEW_TOWN)
     assert cell != before
+    assert (preview.completed, preview.incomplete) == (3, {})
+    assert only_binary.geometry_json == _point(-76.6, 39.3)
     for row in (second, records[1]):
-        assert (row.geometry, row.geometry_json) == (None, _NEW_TOWN)
+        assert row.geometry_json == _NEW_TOWN and _postgis(session, row) == _NEW_TOWN
         assert (row.h3_cell, row.h3_resolution) == cell
     point = apply_h3_fields(geometry_json=_point(-76.6, 39.3))
     assert (only_binary.h3_cell, only_binary.h3_resolution) == point
@@ -2850,6 +2926,50 @@ def test_the_way_back_gives_an_older_version_one_geography(world: _World) -> Non
     cached.response_payload_json = {"geocode_result": {"boundary_id": second_id}}
     _run(world)
     assert (cached.boundary_id, cached.geometry_json) == (second_id, None)
+
+
+def _postgis(session: Session, row: Any) -> dict[str, Any] | None:
+    """The shape in the PostGIS column of a row."""
+    stored = session.execute(
+        text(f"SELECT ST_AsGeoJSON(geometry, 15) FROM {row.__tablename__} WHERE id = :id"),
+        {"id": row.id},
+    ).scalar_one()
+    return json.loads(stored) if stored else None
+
+
+@pytest.mark.parametrize("step", ["restore", "load"])
+@pytest.mark.parametrize("column", ["geometry_json", "geometry"])
+def test_a_shape_that_cannot_be_converted_stops_nothing(
+    world: _World, column: str, step: str
+) -> None:
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    thin = {"type": "Polygon", "coordinates": [[[-76.2, 39.0], [-76.1, 39.0], [-76.2, 39.0]]]}
+    for row in (place, record):
+        if column == "geometry_json":
+            row.geometry_json = thin
+        else:
+            row.geometry = func.ST_GeomFromText("GEOMETRYCOLLECTION(POINT(-76.6 39.3))", 4326)
+    session.flush()
+    ids = {
+        "substrate_location": [str(place.id)],
+        "stylebook_location_canonical": [str(record.id)],
+    }
+    if step == "load":
+        assert layer.load().places_with_other_shape == ids
+        assert place.boundary_id is record.boundary_id is None
+    else:
+        preview = restore_outline_copies(session, apply=False)
+        assert (preview.completed, preview.incomplete) == (0, ids)
+        assert restore_outline_copies(session, apply=True) == preview
+        # It stays in the report until a person corrects it.
+        assert restore_outline_copies(session, apply=False).incomplete == ids
+    session.expire_all()
+    for row in (place, record):
+        if column == "geometry_json":
+            assert (row.geometry_json, row.geometry) == (thin, None)
+        else:
+            assert row.geometry_json is None and row.geometry is not None
 
 
 def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> None:
@@ -3077,6 +3197,43 @@ def test_a_cache_row_whose_boundary_is_gone_is_deleted(world: _World, gone: str)
     assert drop_cache_rows_without_boundary(session, apply=False) == 0
 
 
+@pytest.mark.parametrize("column", ["geometry_json", "geometry"])
+@pytest.mark.parametrize(
+    ("wkt", "kept"),
+    [
+        ("POINT(-76.6 39.3)", True),
+        ("LINESTRING(-76.6 39.3, -76.5 39.3)", True),
+        ("POLYGON((-77 39, -76 39, -76 40, -77 40, -77 39))", True),
+        # It can be a copy, and one more lookup costs less than an old outline.
+        ("MULTIPOLYGON(((-77 39, -76 39, -76 40, -77 40, -77 39)))", False),
+    ],
+)
+def test_a_shape_that_is_no_outline_stays_in_the_cache_when_the_answer_names_a_lost_boundary(
+    world: _World, wkt: str, kept: bool, column: str
+) -> None:
+    """The boundary went away before the later answer was saved, so the earlier shape stayed."""
+    session, rows = world.session, _legacy(world)
+    cached = rows["substrate_location_cache"]
+    cached.response_payload_json = {"geocode_result": {"id": "x", "boundary_id": 2_000_000_000}}
+    cached.geometry = cached.geometry_json = None
+    session.flush()
+    value = "ST_GeomFromText(:wkt, 4326)"
+    if column == "geometry_json":
+        value = f"ST_AsGeoJSON({value})::json"
+    session.execute(
+        text(f"UPDATE substrate_location_cache SET {column} = {value} WHERE id = :id"),
+        {"wkt": wkt, "id": cached.id},
+    )
+    row_id = cached.id
+    expected = 0 if kept else 1
+    assert drop_cache_rows_without_boundary(session, apply=False) == expected
+    assert drop_cache_rows_without_boundary(session, apply=True) == expected
+    _run(world)
+    row = session.get(SubstrateLocationCache, row_id)
+    assert (row is not None) is kept
+    assert row is None or (row.boundary_id is None and getattr(row, column) is not None)
+
+
 def test_the_preview_reads_the_cache_once(world: _World) -> None:
     _legacy(world)
     _city(world, "Bel Air")
@@ -3199,3 +3356,18 @@ def test_the_report_names_the_rows_that_stay() -> None:
         and "3 to correct" in report
         and "5 to delete" in report
     )
+
+
+def test_the_report_of_the_way_back_names_the_rows_to_correct() -> None:
+    result = {
+        "applied": True,
+        "copies": {"substrate_location": 4},
+        "completed": 2,
+        "incomplete_ids": {"substrate_location": ["7", "9"]},
+        "map_cells": 0,
+        "cache_links": 0,
+    }
+    report = format_restore_report(result)
+    assert "rows with one shape column: 2 completed" in report
+    assert "substrate_location: the shape cannot be converted" in report
+    assert "Correct these rows: 7, 9" in report

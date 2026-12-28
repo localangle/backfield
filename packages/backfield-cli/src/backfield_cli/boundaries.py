@@ -172,6 +172,8 @@ def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
     return {
         "applied": apply,
         "copies": result.filled,
+        "completed": result.completed,
+        "incomplete_ids": result.incomplete,
         "map_cells": result.cells,
         "cache_links": result.cache_links,
     }
@@ -184,6 +186,15 @@ def format_restore_report(result: dict[str, Any]) -> str:
     lines += [
         f"  {table}: {count} {'written' if done else 'to write'}"
         for table, count in result["copies"].items()
+    ]
+    lines.append(
+        f"  rows with one shape column: {result['completed']} "
+        f"{'completed' if done else 'to complete'}"
+    )
+    lines += [
+        f"    {table}: the shape cannot be converted, and the older version does not find or show "
+        f"the place. Correct these rows: {', '.join(ids)}"
+        for table, ids in result["incomplete_ids"].items()
     ]
     lines += [
         f"  map cells that do not match the shape: {result['map_cells']} "

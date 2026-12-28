@@ -62,9 +62,11 @@ and keeps this shape, and the searches then read it. The report of the load list
 
 A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
 and the project can see it. Its shape goes, also when it is older than the stored outline, because
-no person edits the cache. When the boundary is gone, or the project cannot see it, the shape is an
-outline that no layer has any more. The command deletes such a row and reports the number. The next
-lookup of the same text asks the geocoder again.
+no person edits the cache. When the boundary is gone, or the project cannot see it, and the shape is
+a MultiPolygon, the command deletes the row and reports the number. Every stored outline is a
+MultiPolygon, so the shape is most likely an outline that no layer has any more. The next lookup of
+the same text asks the geocoder again. A row with a point, a line, or a box stays, because that
+shape is from an earlier answer.
 
 The migration builds an index on `backfield_boundary` and blocks loads of boundaries while it does.
 With the 561 boundaries of one state it takes less than 0.1 seconds.
@@ -90,10 +92,14 @@ A load during these steps can set the map cell of a changed outline on a row tha
 already done. The older version would then find the place by its old shape and count it in the new
 cell.
 
-The command needs only the database, and it is safe to repeat or to stop. It does three things:
+The command needs only the database, and it is safe to repeat or to stop. It does four things:
 
 - It writes a copy of the outline, and the map cell of the outline, on each linked row that has no
   shape. A row that already has a shape keeps it.
+- It fills the second shape column of a row that has only one, from that one. The older version
+  searches by `geometry` and shows `geometry_json`. The report lists each row whose shape cannot be
+  converted. Correct these rows before you start the older version, or accept that it does not find
+  or show them.
 - It computes the map cell again for each linked row that kept another shape. The older version
   searches by that shape, and `remove-copies` had set the cell of the outline.
 - It removes the link of the cache rows, also when the schema stays. The older worker does not know

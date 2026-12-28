@@ -34,6 +34,7 @@ from backfield_entities.geo.geometry_kind import resolve_stored_kind, same_geome
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import OUTLINE_DIGITS, boundary_outlines
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session
 
 PLACE_TABLES: tuple[str, ...] = (
@@ -41,6 +42,9 @@ PLACE_TABLES: tuple[str, ...] = (
     StylebookLocationCanonical.__tablename__,
     SubstrateLocationCache.__tablename__,
 )
+
+#: The type of ``geometry_json`` in each table.
+_JSON_TYPES = dict(zip(PLACE_TABLES, ("json", "jsonb", "json"), strict=True))
 
 #: The columns are JSON, and an empty one can hold SQL NULL or the JSON value ``null``.
 _HAS_OWN_SHAPE = "(p.geometry IS NOT NULL OR COALESCE(p.geometry_json::text, 'null') <> 'null')"
@@ -164,6 +168,43 @@ def _differs(row: Any, outline: dict[str, Any]) -> tuple[bool, bool]:
     return in_json, not row.same_geometry
 
 
+def _postgis_text(session: Session, shape: Any) -> str | None:
+    """The shape as WKT, or None when PostGIS cannot store it, such as a ring of two points."""
+    if not isinstance(shape, dict) or not geometry_is_geography_safe(shape):
+        return None
+    wkt = geojson_to_wkt(shape)
+    if wkt is None:
+        return None
+    try:
+        # In a savepoint, because the error would end the transaction. The index needs geography.
+        with session.begin_nested():
+            session.execute(text("SELECT ST_GeomFromText(:wkt, 4326)::geography"), {"wkt": wkt})
+    except DBAPIError:
+        return None
+    return wkt
+
+
+def _other_column(
+    session: Session, table: str, row: Any, *, from_json: bool
+) -> tuple[Any, str, str | None]:
+    """What the second shape column of a row must hold, taken from the first.
+
+    Returns the shape as GeoJSON, the ``SET`` text with ``:shape``, and the value for it. The
+    value is None when the shape cannot be converted.
+    """
+    if from_json:
+        shape = json.loads(row.geometry_json)
+        return shape, "geometry = ST_GeomFromText(:shape, 4326)", _postgis_text(session, shape)
+    written = session.execute(
+        text(f"SELECT ST_AsGeoJSON(geometry, {OUTLINE_DIGITS}) FROM {table} WHERE id = :id"),
+        {"id": row.id},
+    ).scalar_one()
+    shape = json.loads(written)
+    known = normalize_geojson_type(shape.get("type")) is not None
+    column = f"geometry_json = CAST(:shape AS {_JSON_TYPES[table]})"
+    return shape, column, written if known else None
+
+
 def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[str, list[str]]:
     """Unlink the rows whose own shape is not the outline. Returns their ids by table.
 
@@ -173,7 +214,7 @@ def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[st
     every other writer.
     """
     kept: dict[str, list[str]] = {}
-    for table, json_type in ((PLACE_TABLES[0], "json"), (PLACE_TABLES[1], "jsonb")):
+    for table in PLACE_TABLES[:2]:
         after_id: Any = None
         while rows := _next_copies(
             session, table, after_id=after_id, limit=50, compare=True, boundary_ids=boundary_ids
@@ -185,30 +226,20 @@ def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[st
                     continue
                 kept.setdefault(table, []).append(str(row.id))
                 values: dict[str, Any] = {"id": row.id}
-                columns = ""
-                if in_json:
+                column = ""
+                if in_json and in_postgis:
                     shape = json.loads(row.geometry_json)
-                    if not in_postgis:
-                        safe = isinstance(shape, dict) and geometry_is_geography_safe(shape)
-                        columns = "geometry = ST_GeomFromText(:wkt, 4326),"
-                        values["wkt"] = geojson_to_wkt(shape) if safe else None
                 else:
-                    written = session.execute(
-                        text(
-                            f"SELECT ST_AsGeoJSON(geometry, {OUTLINE_DIGITS}) FROM {table} "
-                            "WHERE id = :id"
-                        ),
-                        {"id": row.id},
-                    ).scalar_one()
-                    shape = json.loads(written)
-                    columns = f"geometry_json = CAST(:json AS {json_type}),"
-                    values["json"] = written
+                    shape, column, values["shape"] = _other_column(
+                        session, table, row, from_json=in_json
+                    )
+                    column += ","
                 cell, resolution = apply_h3_fields(geometry_json=shape)
                 kind = row.geometry_kind and resolve_stored_kind(None, shape, row.geometry_kind)
                 shape_type = shape.get("type") if isinstance(shape, dict) else None
                 session.execute(
                     text(
-                        f"UPDATE {table} SET {columns} boundary_id = NULL, geometry_type = :type, "
+                        f"UPDATE {table} SET {column} boundary_id = NULL, geometry_type = :type, "
                         "geometry_kind = :kind, h3_cell = :cell, h3_resolution = :resolution "
                         "WHERE id = :id"
                     ),
@@ -289,10 +320,14 @@ _LINKED_ROWS = (
 
 #: The cache rows with a shape whose answer names a boundary that is gone, or that the project
 #: cannot see. The shape is an outline that no layer has any more.
+#: Only a MultiPolygon can be a copy. The store has no other type, and the answer can be newer than
+#: the shape: an answer whose boundary was already gone left the shape of the lookup before it.
 _CACHE_WITHOUT_BOUNDARY = f"""
     SELECT p.id FROM {SubstrateLocationCache.__tablename__} p
     {_CACHE_ANSWER}
-    WHERE p.boundary_id IS NULL AND answer.boundary_id IS NOT NULL AND {_HAS_OWN_SHAPE}
+    WHERE p.boundary_id IS NULL AND answer.boundary_id IS NOT NULL
+      AND (p.geometry_json ->> 'type' = 'MultiPolygon'
+           OR GeometryType(p.geometry) = 'MULTIPOLYGON')
       AND NOT EXISTS (
           SELECT 1 FROM backfield_boundary b
           INNER JOIN backfield_boundary_layer layer ON layer.id = b.layer_id
@@ -306,8 +341,11 @@ _CACHE_WITHOUT_BOUNDARY = f"""
 def drop_cache_rows_without_boundary(session: Session, *, apply: bool) -> int:
     """Delete each cache row whose shape is the outline of a boundary that is gone.
 
-    The next lookup of the same text asks the geocoder again. Without ``apply`` it only counts.
-    With it, it commits.
+    The next lookup of the same text asks the geocoder again. A point, a line, or a box stays: it
+    is the shape of an earlier answer. A MultiPolygon can be one too, and nothing on the row tells.
+    It goes, because one more lookup costs less than an outline that no layer has any more.
+
+    Without ``apply`` it only counts. With it, it commits.
     """
     if not apply:
         count = session.execute(text(f"SELECT count(*) FROM ({_CACHE_WITHOUT_BOUNDARY}) gone"))
@@ -364,7 +402,7 @@ def _next_copies(
             SELECT p.id, b.id AS boundary_id,
                    {geometry_json} AS geometry_json,
                    {shape_json if shapes else "NULL::text"} AS shape_json,
-                   p.geometry_kind, p.h3_cell, p.h3_resolution,
+                   p.geometry IS NULL AS no_postgis, p.geometry_kind, p.h3_cell, p.h3_resolution,
                    {same_geometry} AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
                        + COALESCE(pg_column_size(p.geometry_json), 0) AS bytes
@@ -491,6 +529,11 @@ class CopyRestore:
 
     #: Rows that get a copy of the outline, by table.
     filled: dict[str, int] = field(default_factory=dict)
+    #: Rows that had one shape column, and get the other one from it.
+    completed: int = 0
+    #: Ids by table of the rows whose one shape column cannot be converted. An older version does
+    #: not find such a place, or does not show its shape.
+    incomplete: dict[str, list[str]] = field(default_factory=dict)
     #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
     #: Cache rows that lose their link.
@@ -504,6 +547,9 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
     ``remove_outline_copies`` left alone keeps its own shape. Its map cell is the one of the outline
     by now, and the older version would find the place by the shape and count it somewhere else, so
     the cell is computed from the shape.
+
+    The older version searches by one shape column and shows the other. When a row has only one, the
+    other is filled from it.
 
     The cache rows lose their link. The older worker does not know it, and would store the shape of
     another boundary next to it. The link goes into the geocoder's answer that the row keeps, so
@@ -527,6 +573,19 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                 lock=apply,
             )
             for row in rows:
+                if row.no_postgis or row.geometry_json is None:
+                    _shape, column, value = _other_column(
+                        session, table, row, from_json=row.no_postgis
+                    )
+                    if value is None:
+                        result.incomplete.setdefault(table, []).append(str(row.id))
+                    else:
+                        result.completed += 1
+                        if apply:
+                            session.execute(
+                                text(f"UPDATE {table} SET {column} WHERE id = :id"),
+                                {"shape": value, "id": row.id},
+                            )
                 shape = json.loads(row.geometry_json or row.shape_json)
                 cell, resolution = apply_h3_fields(geometry_json=shape)
                 if (cell, resolution) == (row.h3_cell, row.h3_resolution):
@@ -545,7 +604,7 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
             if not rows:
                 break
             after_id = rows[-1].id
-    for table, json_type in zip(PLACE_TABLES, ("json", "jsonb", "json"), strict=True):
+    for table, json_type in _JSON_TYPES.items():
         empty = f"p.boundary_id IS NOT NULL AND NOT {_HAS_OWN_SHAPE}"
         if apply:
             hold_boundary_shapes(session)
