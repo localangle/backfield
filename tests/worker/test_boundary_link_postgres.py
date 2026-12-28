@@ -20,6 +20,8 @@ from uuid import uuid4
 
 import pytest
 from agate_nodes.geocode_agent.agent import run_advanced_geocoding_agent
+from agate_nodes.place_extract.article_context import extract_article_context
+from agate_nodes.place_extract.components_build import build_components
 from backfield_db import (
     AgateGraph,
     AgateProcessedItem,
@@ -357,6 +359,38 @@ def test_the_type_separates_the_two_baltimores(world: _World) -> None:
         world.find("county", "Baltimore City, TL", county="Baltimore City")
         == ids["county:Baltimore city"]
     )
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    ("location", "linked"),
+    [
+        ("Baltimore City, MD", "24510"),
+        ("Baltimore City, Md.", "24510"),
+        ("Baltimore City", "24510"),
+        ("Baltimore County, MD", "24005"),
+    ],
+)
+def test_extracted_baltimore_counties_link_to_their_own_boundary(
+    world: _World, location: str, linked: str
+) -> None:
+    world.layer([("state", "Maryland", "24", (-77.0, 39.0, -76.0, 40.0))])
+    ids = world.layer(
+        [
+            ("county", "Baltimore County", "24005", _COUNTIES["Baltimore County"]),
+            ("county", "Baltimore city", "24510", _COUNTIES["Baltimore city"]),
+        ]
+    )
+    components = build_components(location, "county", extract_article_context(""))
+    answer = find_place_boundary(
+        world.session,
+        organization_id=world.organization_id,
+        location_type="county",
+        location_text=location,
+        components=components,
+    )
+    assert answer.link is not None
+    assert answer.link.boundary_id == ids[linked]
 
 
 @requires_postgres

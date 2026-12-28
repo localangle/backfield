@@ -107,9 +107,10 @@ _SHORT_SUBDIVISION_NAMES = {
     "ore.": ("US", "OR"),
     "man.": ("CA", "MB"),
 }
-# "Washington D.C." often has no comma, so the last part would be the whole name.
+# "Washington D.C." often has no comma, so the last part would be the whole name. It must be a
+# whole part of the location: "Marriott Marquis Washington DC" is the name of a hotel.
 _WASHINGTON_DC_RE = re.compile(
-    r"\b(Washington),?\s+D\.?\s?C\.?(?=\s*(?:,|$|\d{5}))",
+    r"((?:^|,)\s*Washington),?\s+D\.?\s?C\.?(?=\s*(?:,|$|\d{5}))",
     flags=re.IGNORECASE,
 )
 # "James City" and "Charles City" are counties in Virginia. Every other county-level unit whose

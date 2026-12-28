@@ -106,12 +106,30 @@ def test_place_in_washington_without_a_comma() -> None:
     assert components["postal_code"] == "20016"
 
 
-def test_a_name_that_starts_with_washington_dc_is_not_split() -> None:
-    components = build_components(
-        "Washington D.C. Temple, Kensington, MD", "place", extract_article_context("")
-    )
-    assert components["place"]["name"] == "Washington D.C. Temple"
-    assert (components["city"], components["state"]["abbr"]) == ("Kensington", "MD")
+@pytest.mark.parametrize(
+    ("location", "name", "city", "state"),
+    [
+        ("Washington D.C. Temple, Kensington, MD", "Washington D.C. Temple", "Kensington", "MD"),
+        (
+            "Marriott Marquis Washington DC, Washington, DC",
+            "Marriott Marquis Washington DC",
+            "Washington",
+            "DC",
+        ),
+        (
+            "Marriott Marquis Washington DC, Washington D.C.",
+            "Marriott Marquis Washington DC",
+            "Washington",
+            "DC",
+        ),
+    ],
+)
+def test_a_name_that_contains_washington_dc_is_not_split(
+    location: str, name: str, city: str, state: str
+) -> None:
+    components = build_components(location, "place", extract_article_context(""))
+    assert components["place"]["name"] == name
+    assert (components["city"], components["state"]["abbr"]) == (city, state)
 
 
 @pytest.mark.parametrize(
