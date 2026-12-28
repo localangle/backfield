@@ -161,7 +161,7 @@ A load that removes a boundary also empties the type, the kind, the map cell, an
 
 ### Removing the old copies
 
-Linked places used to hold a copy of the outline. [Database migrations](../operations/migrations.md#copies-of-stored-outlines) describes the command that removes the copies.
+Linked places used to hold a copy of the outline. [Database migrations](../operations/migrations.md#copies-of-stored-outlines) describes the command that removes the copies, and the one that puts them back for an older version.
 
 ## The map cell of a place
 

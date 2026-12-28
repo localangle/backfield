@@ -9,7 +9,11 @@ files writes nothing either. ``--dry-run`` rolls the transaction back after the 
 
 ``backfield boundaries remove-copies`` empties the shape of each place that is linked to a stored
 boundary, when that shape is a copy of the stored outline. It also corrects the map cells that are
-older than the outline. It changes nothing without ``--apply``.
+older than the outline, and deletes the location cache rows whose boundary is gone. It changes
+nothing without ``--apply``.
+
+``backfield boundaries restore-copies`` is the way back to a version from before the copies were
+removed. It changes nothing without ``--apply``.
 """
 
 from __future__ import annotations
@@ -64,6 +68,14 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     copies.add_argument("--apply", action="store_true", help="Remove the copies")
     copies.add_argument("--json", action="store_true", help="Print the result as JSON")
     copies.set_defaults(handler=_run_remove_copies)
+
+    restore = commands.add_parser(
+        "restore-copies",
+        help="Put the copies back before an older version starts (a preview by default)",
+    )
+    restore.add_argument("--apply", action="store_true", help="Put the copies back")
+    restore.add_argument("--json", action="store_true", help="Print the result as JSON")
+    restore.set_defaults(handler=_run_restore_copies)
 
 
 def read_tiger_records(path: Path, state_fips: str) -> Iterator[tuple[dict[str, Any], dict]]:
@@ -134,16 +146,73 @@ def _run_remove_copies(args: argparse.Namespace) -> int:
     return 0
 
 
-def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
-    """Remove the copies and correct old map cells, or count them. ``engine`` exists for tests."""
+def _run_restore_copies(args: argparse.Namespace) -> int:
+    result = restore_copies(apply=args.apply)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_restore_report(result))
+    return 0
+
+
+def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
+    """Put the copies back for an older version, or count them. ``engine`` exists for tests."""
     from backfield_db.session import create_direct_engine
-    from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
+    from backfield_entities.geo.linked_places import restore_outline_copies
     from sqlmodel import Session
 
     owned_engine = engine is None
     engine = engine or create_direct_engine()
     try:
         with Session(engine) as session:
+            result = restore_outline_copies(session, apply=apply)
+    finally:
+        if owned_engine:
+            engine.dispose()
+    return {
+        "applied": apply,
+        "copies": result.filled,
+        "map_cells": result.cells,
+        "cache_links": result.cache_links,
+    }
+
+
+def format_restore_report(result: dict[str, Any]) -> str:
+    """The way back as text for the operator."""
+    done = result["applied"]
+    lines = ["Copies of stored outlines for an older version", ""]
+    lines += [
+        f"  {table}: {count} {'written' if done else 'to write'}"
+        for table, count in result["copies"].items()
+    ]
+    lines += [
+        f"  map cells of rows with another shape: {result['map_cells']} "
+        f"{'corrected' if done else 'to correct'}",
+        f"  links of location cache rows: {result['cache_links']} "
+        f"{'removed' if done else 'to remove'}",
+        "",
+        "Start the older version now."
+        if done
+        else "Nothing was changed. Run the command again with --apply.",
+    ]
+    return "\n".join(lines)
+
+
+def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
+    """Remove the copies and correct old map cells, or count them. ``engine`` exists for tests."""
+    from backfield_db.session import create_direct_engine
+    from backfield_entities.geo.linked_places import (
+        drop_cache_rows_without_boundary,
+        refresh_all_map_cells,
+        remove_outline_copies,
+    )
+    from sqlmodel import Session
+
+    owned_engine = engine is None
+    engine = engine or create_direct_engine()
+    try:
+        with Session(engine) as session:
+            dropped = drop_cache_rows_without_boundary(session, apply=apply)
             tables = remove_outline_copies(session, apply=apply)
             map_cells = refresh_all_map_cells(session, apply=apply)
     finally:
@@ -152,6 +221,7 @@ def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
     return {
         "applied": apply,
         "map_cells": map_cells,
+        "cache_rows_without_boundary": dropped,
         "tables": {
             table: {
                 "copies": count.removed,
@@ -174,6 +244,10 @@ def format_copies_report(result: dict[str, Any]) -> str:
                 f"    not changed, the shape is not the stored outline: "
                 f"{', '.join(count['different_ids'])}"
             )
+    lines.append(
+        f"  location cache rows whose boundary is gone: {result['cache_rows_without_boundary']} "
+        f"{'deleted' if result['applied'] else 'to delete'}"
+    )
     cells = "corrected" if result["applied"] else "to correct"
     lines.append(f"  map cells that do not match the outline: {result['map_cells']} {cells}")
     if not result["applied"]:

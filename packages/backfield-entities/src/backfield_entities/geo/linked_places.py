@@ -11,6 +11,7 @@ depend on the outline:
 
 ``remove_outline_copies`` is a one-time cleanup. Linked places used to hold a full copy of the
 outline, and their map cells did not follow a layer that was loaded again.
+``restore_outline_copies`` is the way back, for an older version.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from backfield_entities.entities.location.geometry_apply import GEOMETRY_EDITORI
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.h3_index import apply_h3_fields
-from backfield_entities.geo.place_shape import boundary_outlines
+from backfield_entities.geo.place_shape import OUTLINE_DIGITS, boundary_outlines
 from sqlalchemy import text
 from sqlmodel import Session
 
@@ -146,15 +147,18 @@ class CopyCleanup:
 
 # A cache row had no link before its table got the column. The geocoder's answer, which the row
 # keeps, names the boundary. The boundary must exist and be visible to the row's project.
-_CACHE_BOUNDARY = """
+_CACHE_ANSWER = """
     LEFT JOIN LATERAL (
-        SELECT p.response_payload_json -> 'geocode_result' ->> 'boundary_id' AS id
+        SELECT CASE WHEN named.id ~ '^[0-9]{1,9}$' THEN named.id::integer END AS boundary_id
+        FROM (
+            SELECT p.response_payload_json -> 'geocode_result' ->> 'boundary_id' AS id
+        ) named
     ) answer ON true
     INNER JOIN backfield_project project ON project.id = p.project_id
-    INNER JOIN backfield_boundary b
-        ON b.id = COALESCE(
-            p.boundary_id, CASE WHEN answer.id ~ '^[0-9]{1,9}$' THEN answer.id::integer END
-        )
+"""
+_CACHE_BOUNDARY = f"""
+    {_CACHE_ANSWER}
+    INNER JOIN backfield_boundary b ON b.id = COALESCE(p.boundary_id, answer.boundary_id)
     INNER JOIN backfield_boundary_layer layer
         ON layer.id = b.layer_id
        AND (layer.organization_id IS NULL OR layer.organization_id = project.organization_id)
@@ -171,6 +175,42 @@ _LINKED_ROWS = (
 )
 
 
+#: The cache rows with a shape whose answer names a boundary that is gone, or that the project
+#: cannot see. The shape is an outline that no layer has any more.
+_CACHE_WITHOUT_BOUNDARY = f"""
+    SELECT p.id FROM {SubstrateLocationCache.__tablename__} p
+    {_CACHE_ANSWER}
+    WHERE p.boundary_id IS NULL AND answer.boundary_id IS NOT NULL AND {_HAS_OWN_SHAPE}
+      AND NOT EXISTS (
+          SELECT 1 FROM backfield_boundary b
+          INNER JOIN backfield_boundary_layer layer ON layer.id = b.layer_id
+          WHERE b.id = answer.boundary_id
+            AND (layer.organization_id IS NULL
+                 OR layer.organization_id = project.organization_id)
+      )
+"""
+
+
+def drop_cache_rows_without_boundary(session: Session, *, apply: bool) -> int:
+    """Delete each cache row whose shape is the outline of a boundary that is gone.
+
+    The next lookup of the same text asks the geocoder again. Without ``apply`` it only counts.
+    With it, it commits.
+    """
+    if not apply:
+        count = session.execute(text(f"SELECT count(*) FROM ({_CACHE_WITHOUT_BOUNDARY}) gone"))
+        return int(count.scalar_one())
+    hold_boundary_shapes(session)
+    result = session.execute(
+        text(
+            f"DELETE FROM {SubstrateLocationCache.__tablename__} "
+            f"WHERE id IN ({_CACHE_WITHOUT_BOUNDARY} ORDER BY p.id FOR UPDATE OF p)"
+        )
+    )
+    session.commit()
+    return int(result.rowcount or 0)
+
+
 def _next_copies(
     session: Session, table: str, *, after_id: Any, limit: int, lock: bool
 ) -> Sequence[Any]:
@@ -182,7 +222,11 @@ def _next_copies(
     return session.execute(
         text(
             f"""
-            SELECT p.id, b.id AS boundary_id, p.geometry_json::text AS geometry_json,
+            SELECT p.id, b.id AS boundary_id,
+                   NULLIF(p.geometry_json::text, 'null') AS geometry_json,
+                   CASE WHEN COALESCE(p.geometry_json::text, 'null') = 'null'
+                       THEN ST_AsGeoJSON(p.geometry, {OUTLINE_DIGITS}) END AS shape_json,
+                   p.h3_cell, p.h3_resolution,
                    p.geometry IS NULL OR ST_AsEWKB(p.geometry) = ST_AsEWKB(b.geometry)
                        AS same_geometry,
                    COALESCE(pg_column_size(p.geometry), 0)
@@ -265,16 +309,108 @@ def refresh_all_map_cells(session: Session, *, apply: bool) -> int:
     boundary. Without it, the result is the number of rows to correct, and that includes the cache
     rows that ``remove_outline_copies`` would link.
     """
-    linked = " UNION ".join(f"SELECT b.id FROM {rows}" for rows in _LINKED_ROWS)
+    # Each source is read once. The cache rows have no index on the boundary that they name.
+    cells: dict[int, dict[tuple[str | None, int | None], int]] = {}
+    for rows in _LINKED_ROWS:
+        found = session.execute(
+            text(
+                f"SELECT b.id, p.h3_cell, p.h3_resolution, count(*) AS places FROM {rows} "
+                "GROUP BY b.id, p.h3_cell, p.h3_resolution"
+            )
+        )
+        for row in found:
+            of_boundary = cells.setdefault(int(row.id), {})
+            cell = (row.h3_cell, row.h3_resolution)
+            of_boundary[cell] = of_boundary.get(cell, 0) + int(row.places)
     changed = 0
-    for boundary_id in session.execute(text(f"{linked} ORDER BY id")).scalars().all():
+    for boundary_id, stored in sorted(cells.items()):
         if apply:
             hold_boundary_shapes(session)
-            changed += refresh_map_cells(session, [int(boundary_id)])
+            changed += refresh_map_cells(session, [boundary_id])
             session.commit()
             continue
-        params = _cell_params(session, int(boundary_id))
-        for rows in _LINKED_ROWS:
-            count = text(f"SELECT count(*) FROM {rows} AND b.id = :boundary_id AND {_WRONG_CELL}")
-            changed += int(session.execute(count, params).scalar_one())
+        params = _cell_params(session, boundary_id)
+        right = (params["cell"], params["resolution"])
+        changed += sum(places for cell, places in stored.items() if cell != right)
     return changed
+
+
+@dataclass
+class CopyRestore:
+    """What the step back to an older version did, or would do."""
+
+    #: Rows that get a copy of the outline, by table.
+    filled: dict[str, int] = field(default_factory=dict)
+    #: Rows that kept another shape, and whose map cell must match that shape again.
+    cells: int = 0
+    #: Cache rows that lose their link.
+    cache_links: int = 0
+
+
+def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 50) -> CopyRestore:
+    """Give each linked row what an older version reads: a shape on the row and its map cell.
+
+    A row with no shape gets a copy of the outline. A row that ``remove_outline_copies`` left alone
+    keeps its own shape. Its map cell is the one of the outline by now, and the older version would
+    find the place by the shape and count it somewhere else, so the cell is computed from the shape.
+
+    The cache rows lose their link. The older worker does not know it, and would store the shape of
+    another boundary next to it.
+
+    It is safe to repeat. With ``apply`` it commits after each step.
+    """
+    result = CopyRestore()
+    # The own shapes first. After the next step, every linked row has a shape.
+    for table in PLACE_TABLES:
+        after_id: Any = None
+        while True:
+            if apply:
+                hold_boundary_shapes(session)
+            rows = _next_copies(session, table, after_id=after_id, limit=batch_size, lock=apply)
+            for row in rows:
+                shape = json.loads(row.geometry_json or row.shape_json)
+                cell, resolution = apply_h3_fields(geometry_json=shape)
+                if (cell, resolution) == (row.h3_cell, row.h3_resolution):
+                    continue
+                result.cells += 1
+                if apply:
+                    session.execute(
+                        text(
+                            f"UPDATE {table} SET h3_cell = :cell, h3_resolution = :resolution "
+                            "WHERE id = :id"
+                        ),
+                        {"cell": cell, "resolution": resolution, "id": row.id},
+                    )
+            if apply:
+                session.commit()
+            if not rows:
+                break
+            after_id = rows[-1].id
+    for table, json_type in zip(PLACE_TABLES, ("json", "jsonb", "json"), strict=True):
+        empty = f"p.boundary_id IS NOT NULL AND NOT {_HAS_OWN_SHAPE}"
+        if not apply:
+            count = session.execute(text(f"SELECT count(*) FROM {table} p WHERE {empty}"))
+            result.filled[table] = int(count.scalar_one())
+            continue
+        hold_boundary_shapes(session)
+        updated = session.execute(
+            text(
+                f"UPDATE {table} p SET geometry = b.geometry, "
+                f"geometry_json = ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})::{json_type} "
+                f"FROM backfield_boundary b WHERE b.id = p.boundary_id AND {empty}"
+            )
+        )
+        result.filled[table] = int(updated.rowcount or 0)
+        session.commit()
+    cache = SubstrateLocationCache.__tablename__
+    if apply:
+        hold_boundary_shapes(session)
+        unlinked = session.execute(
+            text(f"UPDATE {cache} SET boundary_id = NULL WHERE boundary_id IS NOT NULL")
+        )
+        result.cache_links = int(unlinked.rowcount or 0)
+        session.commit()
+    else:
+        count = session.execute(text(f"SELECT count(*) FROM {cache} WHERE boundary_id IS NOT NULL"))
+        result.cache_links = int(count.scalar_one())
+    return result

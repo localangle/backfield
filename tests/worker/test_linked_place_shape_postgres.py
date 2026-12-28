@@ -29,6 +29,8 @@ from uuid import uuid4
 
 import backfield_entities.entities.location.merge as merge_module
 import pytest
+import worker.substrate.entities.location.handler as handler_module
+from agate_nodes.geocode_agent.nodes.consolidate import _point_entry_without_geometry
 from api.processed_item.entities.location.review_enrichment import (
     enrich_merged_locations_for_review,
 )
@@ -111,7 +113,12 @@ from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry_exact_kind,
 )
 from backfield_entities.geo.h3_index import apply_h3_fields
-from backfield_entities.geo.linked_places import refresh_all_map_cells, remove_outline_copies
+from backfield_entities.geo.linked_places import (
+    drop_cache_rows_without_boundary,
+    refresh_all_map_cells,
+    remove_outline_copies,
+    restore_outline_copies,
+)
 from backfield_entities.geo.place_shape import boundary_outlines, place_shape
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoCellDetailParams,
@@ -149,7 +156,7 @@ from backfield_entities.quality.finders.location_geography_issues import (
     list_location_geography_issues,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import func, text
+from sqlalchemy import event, func, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 from stylebook_api.deps import get_auth, get_session
@@ -162,6 +169,7 @@ from stylebook_api.routers.stylebook_canonicals import (
 from stylebook_api.routers.stylebook_cleanup_actions import (
     delete_empty_cleanup_canonical_location,
 )
+from worker.substrate.canonical.adjudication import LocationAdjudicationPrepared
 from worker.substrate.content.geography_guard import (
     DestructiveGeographyReplaceBlocked,
     assert_geography_retained,
@@ -895,7 +903,13 @@ class _Shared:
         ]
         load_boundary_layer(session, self.spec, features)
 
-    def persist(self, session: Session) -> None:
+    def persist(
+        self,
+        session: Session,
+        *,
+        entry: dict[str, Any] | None = None,
+        policy: str = "smart_merge",
+    ) -> None:
         persist_from_consolidated(
             session,
             project_id=self.project_id,
@@ -904,8 +918,9 @@ class _Shared:
             consolidated={
                 "text": "A story about Town.",
                 "url": f"https://example.com/{self.project_id}",
-                "places": {"areas": {"cities": [self.entry]}},
+                "places": {"areas": {"cities": [entry or self.entry]}},
             },
+            db_output_params={"reconciliation_policy": policy},
         )
 
     def second_layer(self, place_id: int) -> Callable[[Session], None]:
@@ -1120,6 +1135,63 @@ def test_a_delete_waits_for_a_load_before_it_locks_a_place(shared: _Shared, oper
         loader.commit()
     thread.join(30)
     assert errors == []
+
+
+def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
+    shared: _Shared, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The persist commits while it waits for the model. By then the old geography is gone."""
+    point = {
+        **shared.entry,
+        "id": "old",
+        "geocode": {
+            "geocode_type": "pelias",
+            "result": {"id": uuid4().hex, "geometry": _point(-76.4, 39.1)},
+        },
+    }
+    with Session(shared.engine) as session:
+        shared.persist(session, entry=point)
+        session.commit()
+    committed: list[bool] = []
+
+    def model(tasks: Any, **_kwargs: Any) -> list[Any]:
+        with Session(shared.engine) as loader:
+            loader.execute(text("SET LOCAL lock_timeout = '5s'"))
+            shared.load(loader, None)
+            loader.commit()
+        committed.append(True)
+        return [{} for _ in tasks]
+
+    monkeypatch.setattr(handler_module, "run_callables_parallel", model)
+    for name, answer in (
+        ("plan_requires_llm_canonical_adjudication", True),
+        (
+            "prepare_location_adjudication",
+            LocationAdjudicationPrepared.__new__(LocationAdjudicationPrepared),
+        ),
+    ):
+        monkeypatch.setattr(handler_module, name, lambda *_a, _answer=answer, **_k: _answer)
+    monkeypatch.setattr(handler_module, "replace", lambda prepared, **_k: prepared)
+    monkeypatch.setattr(
+        handler_module, "resolve_location_adjudication_plan", lambda plan, **_k: plan
+    )
+    monkeypatch.setattr(
+        "worker.substrate.adjudication_llm.resolve_adjudication_llm",
+        lambda *_a, **_k: ("model", None),
+    )
+    with Session(shared.engine) as session:
+        shared.persist(session, policy="replace")
+        session.commit()
+        assert committed == [True]
+        [place] = session.exec(
+            select(SubstrateLocation)
+            .join(SubstrateLocationMention)
+            .where(
+                SubstrateLocation.project_id == shared.project_id,
+                SubstrateLocationMention.deleted.is_(False),  # type: ignore[attr-defined]
+            )
+        ).all()
+        assert (place.boundary_id, place_shape(session, place)) == (None, None)
 
 
 def _apply_to_place(session: Session, record_id: str, place_id: int, project_id: int) -> None:
@@ -2505,21 +2577,31 @@ def test_a_map_cell_from_an_older_outline_is_corrected_once(world: _World) -> No
     assert refresh_all_map_cells(world.session, apply=False) == 0
 
 
-def test_the_documented_rollback_fills_only_rows_with_no_shape(world: _World) -> None:
-    guide = Path(__file__).parents[2] / "docs" / "operations" / "migrations.md"
-    section = guide.read_text().split("## Copies of stored outlines")[1].split("\n## ")[0]
-    statements = section.split("```sql")[1].split("```")[0]
+def test_the_way_back_gives_an_older_version_one_geography(world: _World) -> None:
     world.state_map()
+    session = world.session
     first, second = _city(world), _city(world, "Bel Air")
     records = [_record_of(world, place) for place in (first, second)]
-    for row in (second, records[1]):
-        row.geometry_json = _OUTLINE  # a shape that is not the outline
-    world.session.flush()
-    outline = place_shape(world.session, first)
+    old_shape = {"geometry_json": _NEW_TOWN, "geometry": None}
+    for row in (second, records[1]):  # a copy from before a layer was loaded again
+        row.geometry_json = old_shape["geometry_json"]
+    only_binary = _city(world, "Mount Airy")
+    only_binary.geometry = func.ST_GeomFromText("POINT(-76.6 39.3)", 4326)
+    session.flush()
+    outline = place_shape(session, first)
+    _run(world)
+    refresh_all_map_cells(session, apply=True)  # the cells of the outlines
+    session.expire_all()
+    right = (first.h3_cell, first.h3_resolution)
+    before = (second.h3_cell, second.h3_resolution)
 
-    world.session.execute(text(statements))
-    world.session.expire_all()
-    cached = world.session.exec(
+    preview = restore_outline_copies(session, apply=False)
+    session.expire_all()
+    assert (first.geometry_json, second.h3_cell) == (None, before[0])
+    assert restore_outline_copies(session, apply=True, batch_size=1) == preview
+    assert preview.cells >= 3
+    session.expire_all()
+    cached = session.exec(
         select(SubstrateLocationCache).where(
             SubstrateLocationCache.project_id == world.project_id,
             SubstrateLocationCache.location_name == first.name,
@@ -2527,18 +2609,93 @@ def test_the_documented_rollback_fills_only_rows_with_no_shape(world: _World) ->
     ).one()
     for row in (first, records[0], cached):
         assert row.geometry_json == outline and row.geometry is not None
+        assert (row.h3_cell, row.h3_resolution) == right
     assert cached.boundary_id is None
+    cell = apply_h3_fields(geometry_json=_NEW_TOWN)
+    assert cell != before
+    for row in (second, records[1]):
+        assert (row.geometry, row.geometry_json) == (None, _NEW_TOWN)
+        assert (row.h3_cell, row.h3_resolution) == cell
+    point = apply_h3_fields(geometry_json=_point(-76.6, 39.3))
+    assert (only_binary.h3_cell, only_binary.h3_resolution) == point
+    again = restore_outline_copies(session, apply=True)
+    assert (sum(again.filled.values()), again.cells, again.cache_links) == (0, 0, 0)
 
     # The older worker finds another boundary for the same text. It does not know the link.
     second_id = second.boundary_id
     assert second_id not in (None, first.boundary_id)
-    cached.geometry_json = place_shape(world.session, second)
+    session.expire_all()
+    cached.geometry_json = place_shape(session, second)
     cached.geometry = None
     cached.response_payload_json = {"geocode_result": {"boundary_id": second_id}}
     _run(world)
     assert (cached.boundary_id, cached.geometry_json) == (second_id, None)
-    for row in (second, records[1]):
-        assert (row.geometry, row.geometry_json) == (None, _OUTLINE)
+
+
+@pytest.mark.parametrize("gone", ["deleted", "not visible"])
+def test_a_cache_row_whose_boundary_is_gone_is_deleted(world: _World, gone: str) -> None:
+    session = world.session
+    rows = _legacy(world)
+    cached, boundary_id = rows["substrate_location_cache"], rows["substrate_location"].boundary_id
+    base = drop_cache_rows_without_boundary(session, apply=False)
+    box = SubstrateLocationCache(
+        **{
+            name: getattr(cached, name)
+            for name in ("project_id", "query_text", "normalized_query", "location_name")
+        },
+        query_fingerprint=uuid4().hex,
+        geometry_json=_BOX,
+        response_payload_json={"geocode_result": {"id": "a box, with no boundary"}},
+    )
+    session.add(box)
+    if gone == "deleted":
+        session.execute(text("DELETE FROM backfield_boundary WHERE id = :id"), {"id": boundary_id})
+    else:
+        boundary = session.get(BackfieldBoundary, boundary_id)
+        assert boundary is not None
+        layer = session.get(BackfieldBoundaryLayer, boundary.layer_id)
+        assert layer is not None
+        layer.organization_id = _organization(session)
+    session.flush()
+    cached_id, box_id = cached.id, box.id
+    assert drop_cache_rows_without_boundary(session, apply=False) == base + 1
+    assert drop_cache_rows_without_boundary(session, apply=True) == base + 1
+    session.expire_all()
+    left = session.exec(
+        select(SubstrateLocationCache.id).where(
+            SubstrateLocationCache.project_id == world.project_id
+        )
+    ).all()
+    assert cached_id not in left and box_id in left
+    assert drop_cache_rows_without_boundary(session, apply=False) == 0
+
+
+def test_the_preview_reads_the_cache_once(world: _World) -> None:
+    _legacy(world)
+    _city(world, "Bel Air")
+    world.session.flush()
+    statements: list[str] = []
+
+    def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if "response_payload_json" in statement:
+            statements.append(statement)
+
+    connection = world.session.connection()
+    event.listen(connection, "before_cursor_execute", note)
+    refresh_all_map_cells(world.session, apply=False)
+    event.remove(connection, "before_cursor_execute", note)
+    assert len(statements) == 1
+
+
+def test_a_rejected_match_keeps_no_link(world: _World) -> None:
+    """The review entry of a match that the checks refused has neither a shape nor a link."""
+    world.state_map()
+    _, entry = world.geocode("city", "Baltimore, TL", city="Baltimore")
+    assert entry["geocode"]["result"]["boundary_id"] is not None
+    rejected = _point_entry_without_geometry(entry)
+    assert "boundary_id" not in json.dumps(rejected)
+    place = world.save("needs_review", rejected)
+    assert (place.boundary_id, place_shape(world.session, place)) == (None, None)
 
 
 @pytest.mark.parametrize("column", ["geometry", "geometry_json", "both"])
@@ -2621,7 +2778,17 @@ def test_a_place_with_no_boundary_is_not_touched(world: _World) -> None:
 def test_the_report_names_the_rows_that_stay() -> None:
     table = {"copies": 2, "bytes": 1_500_000, "different_ids": ["7", "9"]}
     report = format_copies_report(
-        {"applied": False, "map_cells": 3, "tables": {"substrate_location": table}}
+        {
+            "applied": False,
+            "map_cells": 3,
+            "cache_rows_without_boundary": 5,
+            "tables": {"substrate_location": table},
+        }
     )
     assert "substrate_location: 2 to remove (1.5 MB)" in report
-    assert "7, 9" in report and "--apply" in report and "3 to correct" in report
+    assert (
+        "7, 9" in report
+        and "--apply" in report
+        and "3 to correct" in report
+        and "5 to delete" in report
+    )

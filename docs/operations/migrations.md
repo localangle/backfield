@@ -61,7 +61,9 @@ links the place empties it.
 
 A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
 and the project can see it. Its shape goes, also when it is older than the stored outline, because
-no person edits the cache.
+no person edits the cache. When the boundary is gone, or the project cannot see it, the shape is an
+outline that no layer has any more. The command deletes such a row and reports the number. The next
+lookup of the same text asks the geocoder again.
 
 The migration builds an index on `backfield_boundary` and blocks loads of boundaries while it does.
 With the 561 boundaries of one state it takes less than 0.1 seconds.
@@ -74,41 +76,26 @@ To run older code again, look at how far the rollout came:
 - **After step 2 or 3** nothing has changed but the schema, and the older code ignores the new
   column. Start the older version.
 - **From step 4 on**, also when the command stopped halfway, put the copies back first. Stop every
-  API and the worker, run these statements, and then start the older version.
+  API and the worker, run the command below with the new version, and then start the older version.
 
-Run the statements before any downgrade of the schema, because the downgrade drops the link of the
-cache rows. The corrected map cells stay, and they match the outline that the statements put back.
-A row that the report listed with another shape keeps its old copy, so its cell can differ from the
-shape that the older code reads.
-
-```sql
-UPDATE substrate_location p
-SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
-FROM backfield_boundary b
-WHERE b.id = p.boundary_id
-  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
-
-UPDATE stylebook_location_canonical p
-SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::jsonb
-FROM backfield_boundary b
-WHERE b.id = p.boundary_id
-  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
-
-UPDATE substrate_location_cache p
-SET geometry = b.geometry, geometry_json = ST_AsGeoJSON(b.geometry, 15)::json
-FROM backfield_boundary b
-WHERE b.id = p.boundary_id
-  AND p.geometry IS NULL AND COALESCE(p.geometry_json::text, 'null') = 'null';
-
-UPDATE substrate_location_cache SET boundary_id = NULL WHERE boundary_id IS NOT NULL;
+```bash
+backfield boundaries restore-copies
+backfield boundaries restore-copies --apply
 ```
 
-The last statement removes the link of the cache rows, also when the schema stays. The older worker
-does not know that link: it would store the shape of another boundary next to it. The next
-`remove-copies` links the rows again from the geocoder's answer.
+The command needs only the database, and it is safe to repeat or to stop. Run it before any
+downgrade of the schema, because the downgrade drops the link of the cache rows. It does three
+things:
 
-A linked row that already has a shape is not changed. `backfield boundaries remove-copies` without
-`--apply`, run with the new version, lists the ids of the rows whose shape is not the outline.
+- It writes a copy of the outline on each linked row that has no shape. A row that already has a
+  shape keeps it.
+- It computes the map cell again for each linked row that kept another shape. The older version
+  searches by that shape, and `remove-copies` had set the cell of the outline.
+- It removes the link of the cache rows, also when the schema stays. The older worker does not know
+  that link: it would store the shape of another boundary next to it. The next `remove-copies` links
+  the rows again from the geocoder's answer.
+
+It does not bring back the cache rows that `remove-copies` deleted.
 
 ## Connection knowledge-graph cutover
 
