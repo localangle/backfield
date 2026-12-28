@@ -172,6 +172,11 @@ def test_baltimore_city_is_in_maryland_whatever_the_story_is_about(article: str)
     assert components["state"]["abbr"] == "MD"
 
 
+def test_a_stated_country_decides_a_short_name() -> None:
+    components = build_components("Akureyri, Fla, Iceland", "city", extract_article_context(""))
+    assert components["state"]["abbr"] == "FLA"
+
+
 def test_a_country_name_keeps_its_periods() -> None:
     # Without periods, "N.C." would be NC, the code of New Caledonia.
     context = extract_article_context("")
