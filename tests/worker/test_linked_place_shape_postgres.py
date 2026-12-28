@@ -36,6 +36,7 @@ import worker.substrate.entities.location.handler as handler_module
 from agate_nodes.geocode_agent.nodes.consolidate import _point_entry_without_geometry
 from api.processed_item.entities.location.review_enrichment import (
     _apply_persisted_geometry_to_place,
+    _attach_location_identity,
     enrich_merged_locations_for_review,
 )
 from backfield_cli.boundaries import _run_restore_copies, format_copies_report
@@ -2597,6 +2598,95 @@ def test_the_review_shows_no_shape_that_the_saved_place_has_lost(world: _World) 
     assert [row, unsaved] == given
 
 
+@pytest.mark.parametrize("has_saved_places", [False, True])
+def test_the_review_shows_the_outline_of_a_place_that_is_not_saved(
+    world: _World, has_saved_places: bool
+) -> None:
+    """The output of a run names the boundary and has no outline."""
+    ids = world.state_map()
+    town, state = ids["place:Baltimore city"], ids["state"]
+    hidden = world.layer(
+        [("state", "Hidden", "hidden", (-77.0, 39.0, -76.0, 40.0))],
+        organization_id=_organization(world.session),
+        source=f"{world.source}-other",
+    )["hidden"]
+    article_id = world.article(_place(world, "Hall", _point(-76.6, 39.3)))
+
+    def row(name: str, **result: Any) -> dict[str, Any]:
+        geocode = {"geocode_type": "boundary_store", "result": {"id": name, **result}}
+        return {"anchor": name, "location": {"location": name, "type": "city", "geocode": geocode}}
+
+    rows = [
+        row("Town", boundary_id=town),
+        row("Town again", boundary_id=town),
+        row("State", boundary_id=state),
+        row("Not visible", boundary_id=hidden),
+        row("Gone", boundary_id=2_000_000_000),
+        row("Deleted by the editor", boundary_id=town, geometry=None),
+        row("Drawn", boundary_id=town, geometry=_BOX),
+        row("No link"),
+        {"anchor": "No place"},
+    ]
+    given = deepcopy(rows)
+    read: list[str] = []
+
+    def note(_c: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if "ST_AsGeoJSON" in statement:
+            read.append(statement)
+
+    connection = world.session.connection()
+    event.listen(connection, "before_cursor_execute", note)
+    merged = enrich_merged_locations_for_review(
+        world.session,
+        project_id=world.project_id,
+        run_id="run",
+        article_id=article_id if has_saved_places else None,
+        merged_locations=rows,
+    )
+    event.remove(connection, "before_cursor_execute", note)
+    assert (rows, len(read)) == (given, 1)
+    shown = {
+        item["anchor"]: item["location"]["geocode"]["result"].get("geometry")
+        for item in merged
+        if item["anchor"] in {row["anchor"] for row in rows[:-1]}
+    }
+    outlines = boundary_outlines(world.session, [town, state])
+    assert shown == {
+        "Town": outlines[town],
+        "Town again": outlines[town],
+        "State": outlines[state],
+        "Not visible": None,
+        "Gone": None,
+        "Deleted by the editor": None,
+        "Drawn": _BOX,
+        "No link": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("place_link", "record_link", "differs"),
+    [("town", "town", False), ("town", None, True), (None, None, True)],
+)
+def test_the_same_link_is_the_same_geography(
+    world: _World, place_link: str | None, record_link: str | None, differs: bool
+) -> None:
+    """A load can change the outline between the read of the place and the read of the record."""
+    layer = _Layer(world)
+    place, record = _town(world, layer)
+    place.boundary_id = layer.boundary_id() if place_link else None
+    record.boundary_id = layer.boundary_id() if record_link else None
+    out: dict[str, Any] = {}
+    _attach_location_identity(
+        out,
+        location=place,
+        canons={str(record.id): record},
+        stylebook_slugs={},
+        saved_geom=_OLD_TOWN,
+        canon_geoms={str(record.id): _NEW_TOWN},
+    )
+    assert out["stylebook_link"]["geometry_differs"] is differs
+
+
 @pytest.mark.parametrize("redrawn", [False, True])
 def test_only_a_redrawn_outline_is_stored_on_the_row(
     world: _World,
@@ -3218,6 +3308,43 @@ def test_a_shape_that_cannot_be_converted_stops_nothing(
             assert row.geometry_json is None and row.geometry is not None
 
 
+@pytest.mark.parametrize("own", ["geometry_json", "geometry", "neither"])
+@pytest.mark.parametrize("other", ["copy", "empty"])
+def test_the_way_back_gives_both_columns_the_same_shape(
+    world: _World, own: str, other: str
+) -> None:
+    """The older version searches by one column and shows the other."""
+    session, layer = world.session, _Layer(world)
+    place, record = _town(world, layer)
+    outline, point = place_shape(session, place), _point(-76.2, 39.3)
+    assert outline is not None
+    for row in (place, record):
+        if other == "copy" or own == "neither":
+            row.geometry_json, row.geometry = outline, geometry_bind_value(session, outline)
+        if own == "geometry_json":
+            row.geometry_json = point
+        elif own == "geometry":
+            row.geometry = geometry_bind_value(session, point)
+        elif other == "empty":
+            row.geometry = None
+    session.flush()
+    ids = {str(place.id), str(record.id)}
+    report = _run(world, apply=False)
+    different = {row_id for _count, found in report.values() for row_id in found}
+    assert (different & ids == ids) is (own != "neither")
+    preview = restore_outline_copies(session, apply=False)
+    assert restore_outline_copies(session, apply=True) == preview
+    assert preview.completed == (0 if (own, other) == ("neither", "copy") else 2)
+    assert preview.incomplete == {}
+    session.expire_all()
+    expected = outline if own == "neither" else point
+    for row in (place, record):
+        assert row.geometry_json == _postgis(session, row) == expected
+        assert row.geometry_type == expected["type"]
+        assert (row.h3_cell, row.h3_resolution) == apply_h3_fields(geometry_json=expected)
+    assert restore_outline_copies(session, apply=False).completed == 0
+
+
 @pytest.mark.parametrize("columns", _OTHER_COLUMNS)
 def test_the_way_back_describes_the_shape_that_the_older_version_reads(
     world: _World, columns: str
@@ -3294,7 +3421,8 @@ def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> Non
     assert old != right
     for row in rows.values():
         row.h3_cell, row.h3_resolution = old
-    _run(world)  # and not refresh_all_map_cells
+        row.geometry_type, row.geometry_kind = "Point", None  # of an earlier answer
+    _run(world)  # and not refresh_all_map_cells or refresh_all_types
     assert all((row.h3_cell, row.geometry_json) == (old[0], None) for row in rows.values())
     preview = restore_outline_copies(session, apply=False)
     assert restore_outline_copies(session, apply=True) == preview
@@ -3302,6 +3430,8 @@ def test_the_way_back_after_a_cleanup_that_stopped_halfway(world: _World) -> Non
     for row in rows.values():
         assert row.geometry_json is not None
         assert (row.h3_cell, row.h3_resolution) == right
+        assert (row.geometry_type, row.geometry_kind) == ("MultiPolygon", "boundary")
+    assert preview.types >= 3
 
 
 @pytest.mark.parametrize("answer", ["no boundary", "null result", "null", "none"])
@@ -3387,12 +3517,8 @@ def test_only_the_removal_of_place_copies_compares_the_binary_shapes(world: _Wor
     connection = world.session.connection()
     event.listen(connection, "before_cursor_execute", note)
     preview = remove_outline_copies(world.session, apply=False)
-    places = set(compared)
-    compared.clear()
-    restore_outline_copies(world.session, apply=False)
     event.remove(connection, "before_cursor_execute", note)
-    assert places == {"substrate_location", "stylebook_location_canonical"}
-    assert compared == []
+    assert set(compared) == {"substrate_location", "stylebook_location_canonical"}
     assert preview["substrate_location_cache"].removed >= 1
 
 

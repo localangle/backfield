@@ -3,8 +3,9 @@
 ``substrate_location_cache.boundary_id`` is the same nullable reference as on
 ``substrate_location`` and ``stylebook_location_canonical``. A row that has it holds no copy of the
 outline. Existing rows get ``NULL`` and keep their shape: this revision removes no copy. The
-operator removes the copies with ``backfield boundaries remove-copies`` after every service runs
-the code that reads the outline through the link.
+operator removes the copies with ``backfield boundaries remove-copies`` after this migration and
+before any service of the new version starts, with all services stopped and boundary loads paused.
+``docs/operations/migrations.md`` has the full order.
 
 Deleting a boundary clears the link and keeps the row.
 

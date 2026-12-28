@@ -209,6 +209,35 @@ def _other_column(
     return shape, column, written if known else None
 
 
+@dataclass(frozen=True)
+class _OtherShape:
+    """What stays on a row that has another shape than the outline of its boundary."""
+
+    shape: Any
+    #: ``SET`` text that writes the shape to the column without it, or an empty text.
+    column: str = ""
+    #: The value of ``:shape`` in ``column``. None when the shape cannot be converted.
+    value: str | None = None
+
+
+def _other_shape(
+    session: Session, table: str, row: Any, outline: dict[str, Any]
+) -> _OtherShape | None:
+    """The shape of its own that a row from ``_next_copies`` has, or None for a copy.
+
+    The cleanup, the load, and the way back all decide with this. The two columns can disagree,
+    because a person wrote only one of them. A column that is empty or holds the outline then gets
+    the shape of the other one. When both hold another shape, both stay as they are: nothing tells
+    which one is right. The map cell follows the GeoJSON, as in every other writer.
+    """
+    in_json, in_postgis = _differs(row, outline)
+    if not in_json and not in_postgis:
+        return None
+    if in_json and in_postgis:
+        return _OtherShape(json.loads(row.geometry_json))
+    return _OtherShape(*_other_column(session, table, row, from_json=in_json))
+
+
 _SET_DESCRIPTION = (
     "geometry_type = :type, geometry_kind = :kind, h3_cell = :cell, h3_resolution = :resolution"
 )
@@ -226,13 +255,7 @@ def _description(row: Any, shape: Any) -> dict[str, Any]:
 
 
 def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[str, list[str]]:
-    """Unlink the rows whose own shape is not the outline. Returns their ids by table.
-
-    The two columns can disagree, because a person wrote only one of them. A column that is empty
-    or holds the outline then gets the shape of the other one. When both hold another shape, both
-    stay as they are: nothing tells which one is right. The map cell follows the GeoJSON, as in
-    every other writer.
-    """
+    """Unlink the rows whose own shape is not the outline. Returns their ids by table."""
     kept: dict[str, list[str]] = {}
     for table in PLACE_TABLES[:2]:
         after_id: Any = None
@@ -241,25 +264,17 @@ def _keep_other_shapes(session: Session, boundary_ids: Sequence[int]) -> dict[st
         ):
             outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
             for row in rows:
-                in_json, in_postgis = _differs(row, outlines[int(row.boundary_id)])
-                if not in_json and not in_postgis:
+                other = _other_shape(session, table, row, outlines[int(row.boundary_id)])
+                if other is None:
                     continue
                 kept.setdefault(table, []).append(str(row.id))
-                values: dict[str, Any] = {"id": row.id}
-                column = ""
-                if in_json and in_postgis:
-                    shape = json.loads(row.geometry_json)
-                else:
-                    shape, column, values["shape"] = _other_column(
-                        session, table, row, from_json=in_json
-                    )
-                    column += ","
+                column = f"{other.column}," if other.column else ""
                 session.execute(
                     text(
                         f"UPDATE {table} SET {column} boundary_id = NULL, {_SET_DESCRIPTION} "
                         "WHERE id = :id"
                     ),
-                    values | _description(row, shape),
+                    {"id": row.id, "shape": other.value} | _description(row, other.shape),
                 )
             after_id = rows[-1].id
     return kept
@@ -543,6 +558,7 @@ def refresh_all_map_cells(session: Session, *, apply: bool) -> int:
     return changed
 
 
+_SET_TYPE = f"geometry_type = 'MultiPolygon', geometry_kind = '{GEOMETRY_KIND_BOUNDARY}'"
 _WRONG_TYPE = (
     "(p.geometry_type, p.geometry_kind) IS DISTINCT FROM "
     f"('MultiPolygon'::text, '{GEOMETRY_KIND_BOUNDARY}'::text)"
@@ -575,7 +591,7 @@ def refresh_all_types(session: Session, *, apply: bool) -> int:
                     ORDER BY p.id FOR NO KEY UPDATE
                 )
                 UPDATE {table} p
-                SET geometry_type = 'MultiPolygon', geometry_kind = '{GEOMETRY_KIND_BOUNDARY}'
+                SET {_SET_TYPE}
                 FROM wrong WHERE p.id = wrong.id
                 """
             )
@@ -585,16 +601,26 @@ def refresh_all_types(session: Session, *, apply: bool) -> int:
     return changed
 
 
+#: ``SET`` text that writes the outline of ``:boundary_id`` to both columns, by table.
+_COPY = {
+    table: "(geometry, geometry_json) = ("
+    f"SELECT b.geometry, ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})::{json_type} "
+    "FROM backfield_boundary b WHERE b.id = :boundary_id)"
+    for table, json_type in _JSON_TYPES.items()
+}
+
+
 @dataclass
 class CopyRestore:
     """What the step back to an older version did, or would do."""
 
     #: Rows that get a copy of the outline, by table.
     filled: dict[str, int] = field(default_factory=dict)
-    #: Rows that had one shape column, and get the other one from it.
+    #: Rows that had only one column with their shape, and get the other one. The other one was
+    #: empty, or it was a copy of the outline next to a shape of their own.
     completed: int = 0
-    #: Ids by table of the rows whose one shape column cannot be converted. An older version does
-    #: not find such a place, or does not show its shape.
+    #: Ids by table of the rows whose shape cannot be converted for the other column. An older
+    #: version does not find such a place, or does not show its shape.
     incomplete: dict[str, list[str]] = field(default_factory=dict)
     #: Rows whose map cell does not match the shape that they have after this step.
     cells: int = 0
@@ -613,8 +639,8 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
     the cell is computed from the shape. The type and the kind follow the shape too, as when a load
     removes the boundary.
 
-    The older version searches by one shape column and shows the other. When a row has only one, the
-    other is filled from it.
+    The older version searches by one shape column and shows the other. When only one of them holds
+    the shape of the row, the other one gets it too.
 
     The cache rows lose their link. The older worker does not know it, and would store the shape of
     another boundary next to it. The link goes into the geocoder's answer that the row keeps, so
@@ -636,38 +662,39 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
                 after_id=after_id,
                 limit=batch_size,
                 lock=apply,
+                compare=True,
             )
+            outlines = boundary_outlines(session, {int(row.boundary_id) for row in rows})
             for row in rows:
-                if row.no_postgis or row.geometry_json is None:
-                    _shape, column, value = _other_column(
-                        session, table, row, from_json=row.no_postgis
-                    )
-                    if value is None:
-                        result.incomplete.setdefault(table, []).append(str(row.id))
-                    else:
-                        result.completed += 1
-                        if apply:
-                            session.execute(
-                                text(f"UPDATE {table} SET {column} WHERE id = :id"),
-                                {"shape": value, "id": row.id},
-                            )
-                shape = json.loads(row.geometry_json or row.shape_json)
-                right = _description(row, shape)
+                outline = outlines.get(int(row.boundary_id))
+                if outline is None:
+                    continue  # only a preview: a load just removed the boundary
+                other = _other_shape(session, table, row, outline)
+                if other is None:
+                    copied = not row.no_postgis and row.geometry_json is not None
+                    other = _OtherShape(outline, "" if copied else _COPY[table], "")
+                if other.value is None and other.column:
+                    result.incomplete.setdefault(table, []).append(str(row.id))
+                elif other.column:
+                    result.completed += 1
+                right = _description(row, other.shape)
                 old_cell = (row.h3_cell, row.h3_resolution) != (right["cell"], right["resolution"])
                 old_type = (row.geometry_type, row.geometry_kind) != (right["type"], right["kind"])
                 result.cells += old_cell
                 result.types += old_type
-                if apply and (old_cell or old_type):
+                if apply and (other.column or old_cell or old_type):
+                    column = f"{other.column}," if other.column else ""
                     session.execute(
-                        text(f"UPDATE {table} SET {_SET_DESCRIPTION} WHERE id = :id"),
-                        right | {"id": row.id},
+                        text(f"UPDATE {table} SET {column} {_SET_DESCRIPTION} WHERE id = :id"),
+                        right
+                        | {"id": row.id, "shape": other.value, "boundary_id": row.boundary_id},
                     )
             if apply:
                 session.commit()
             if not rows:
                 break
             after_id = rows[-1].id
-    for table, json_type in _JSON_TYPES.items():
+    for table in PLACE_TABLES:
         empty = f"p.boundary_id IS NOT NULL AND NOT {_HAS_OWN_SHAPE}"
         if apply:
             hold_boundary_shapes(session)
@@ -676,26 +703,26 @@ def restore_outline_copies(session: Session, *, apply: bool, batch_size: int = 5
         ).scalars()
         filled = 0
         for boundary_id in boundary_ids.all():
-            # The cell too. ``remove_outline_copies`` can have stopped before the cells were
-            # corrected, and then a row still has the cell of an older outline.
+            # The cell, the type, and the kind too. ``remove-copies`` can have stopped before it
+            # corrected them, and then a row still has those of an older shape.
             params = _cell_params(session, int(boundary_id))
             count = session.execute(
                 text(
-                    f"SELECT count(*) AS places, count(*) FILTER (WHERE {_WRONG_CELL}) AS wrong "
+                    f"SELECT count(*) AS places, count(*) FILTER (WHERE {_WRONG_CELL}) AS cells, "
+                    f"count(*) FILTER (WHERE {_WRONG_TYPE}) AS types "
                     f"FROM {table} p WHERE p.boundary_id = :boundary_id AND {empty}"
                 ),
                 params,
             ).one()
             filled += int(count.places)
-            result.cells += int(count.wrong)
+            result.cells += int(count.cells)
+            result.types += int(count.types)
             if apply:
                 session.execute(
                     text(
-                        f"UPDATE {table} p SET geometry = b.geometry, "
-                        f"geometry_json = ST_AsGeoJSON(b.geometry, {OUTLINE_DIGITS})::{json_type}, "
+                        f"UPDATE {table} p SET {_COPY[table]}, {_SET_TYPE}, "
                         "h3_cell = :cell, h3_resolution = :resolution "
-                        "FROM backfield_boundary b "
-                        f"WHERE b.id = :boundary_id AND b.id = p.boundary_id AND {empty}"
+                        f"WHERE p.boundary_id = :boundary_id AND {empty}"
                     ),
                     params,
                 )

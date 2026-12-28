@@ -10,10 +10,12 @@ files writes nothing either. ``--dry-run`` rolls the transaction back after the 
 ``backfield boundaries remove-copies`` empties the shape of each place that is linked to a stored
 boundary, when that shape is a copy of the stored outline. It also corrects the map cells that are
 older than the outline, and deletes the location cache rows whose boundary is gone. It changes
-nothing without ``--apply``.
+nothing without ``--apply``. Run it after the migration and before any service of the new version
+starts. ``docs/operations/migrations.md`` has the full order.
 
 ``backfield boundaries restore-copies`` is the way back to a version from before the copies were
-removed. It changes nothing without ``--apply``.
+removed. It changes nothing without ``--apply``. Run it with every service stopped, before the older
+version starts.
 """
 
 from __future__ import annotations
@@ -63,7 +65,7 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
 
     copies = commands.add_parser(
         "remove-copies",
-        help="Remove the copies of stored outlines from linked places (a preview by default)",
+        help="Remove the copies before the new version starts (a preview by default)",
     )
     copies.add_argument("--apply", action="store_true", help="Remove the copies")
     copies.add_argument("--json", action="store_true", help="Print the result as JSON")
@@ -190,7 +192,7 @@ def format_restore_report(result: dict[str, Any]) -> str:
         for table, count in result["copies"].items()
     ]
     lines.append(
-        f"  rows with one shape column: {result['completed']} "
+        f"  rows with their shape in one column: {result['completed']} "
         f"{'completed' if done else 'to complete'}"
     )
     lines += [
