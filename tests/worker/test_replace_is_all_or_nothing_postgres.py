@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from agate_runtime.run_execution import run_execution_context
 from backfield_db import (
     AgateGraph,
     AgateRun,
@@ -31,10 +32,11 @@ from backfield_entities.entities.person.persist import (
     upsert_alias_for_canonical_text as person_alias,
 )
 from sqlalchemy import Engine, text
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, create_engine
+from worker.nodes import db_output
 from worker.substrate import persist_from_consolidated
 from worker.substrate.canonical import model_answers
-from worker.substrate.canonical.model_answers import ModelAnswers
 
 from tests.project_helpers import project_ownership_fields
 
@@ -52,7 +54,6 @@ NOT_SURE = {
     "confidence": 0.1,
     "same_identity": False,
     "conflicting_identity_evidence": False,
-    "rationale": "not sure",
 }
 
 
@@ -116,9 +117,7 @@ class _Story:
             session.commit()
             self.project_id = int(project.id)  # type: ignore[arg-type]
             session.add(
-                AgateGraph(
-                    id=self.run_id, name=mark, spec_json="{}", project_id=self.project_id
-                )
+                AgateGraph(id=self.run_id, name=mark, spec_json="{}", project_id=self.project_id)
             )
             session.commit()
             session.add(AgateRun(id=self.run_id, graph_id=self.run_id, status="running"))
@@ -130,7 +129,6 @@ class _Story:
         *,
         policy: str = "replace",
         url: str | None = None,
-        answers: ModelAnswers | None = None,
         **entities: Any,
     ) -> Any:
         url = url or self.url
@@ -149,7 +147,6 @@ class _Story:
                 "auto_apply_canonicalization": policy == "replace",
                 "adjudication_model": "test-model",
             },
-            model_answers=answers,
         )
 
     def save(self, **kwargs: Any) -> Any:
@@ -223,7 +220,10 @@ class _Story:
                     )
             found["substrate_article"] = list(
                 connection.execute(
-                    text("SELECT to_jsonb(t)::text FROM substrate_article t WHERE project_id = :p"),
+                    text(
+                        "SELECT to_jsonb(t)::text FROM substrate_article t "
+                        "WHERE project_id = :p ORDER BY 1"
+                    ),
                     {"p": self.project_id},
                 ).scalars()
             )
@@ -250,21 +250,22 @@ class _Model:
     """Stands in for the model. Checks at each call that no transaction is open."""
 
     def __init__(self, engine: Engine) -> None:
-        self.engine = engine
+        self.persist_name = engine.url.query["application_name"]
+        # Calls can run at the same time, so a check must not count another check.
+        self.checks = create_engine(_DATABASE_URL)
         self.prompts: list[str] = []
         self.on_call: Callable[[], None] = lambda: None
         self.variants: list[str] = []
 
     def __call__(self, prompt: str, **_kwargs: Any) -> str:
         self.prompts.append(prompt)
-        with self.engine.connect() as connection:
+        with self.checks.connect() as connection:
             open_transactions = connection.execute(
                 text(
                     "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                    "AND application_name = :name AND pid <> pg_backend_pid() "
-                    "AND state <> 'idle'"
+                    "AND application_name = :name AND state <> 'idle'"
                 ),
-                {"name": self.engine.url.query["application_name"]},
+                {"name": self.persist_name},
             ).scalar_one()
         # Not an ``assert``: the callers of a model take an Exception for a failed call.
         if open_transactions:
@@ -272,7 +273,7 @@ class _Model:
         self.on_call()
         if "variant_names" in prompt:
             return json.dumps({"variant_names": self.variants})
-        return json.dumps(NOT_SURE)
+        return json.dumps({**NOT_SURE, "rationale": f"answer {len(self.prompts)}"})
 
 
 @pytest.fixture
@@ -283,11 +284,12 @@ def engine() -> Iterator[Engine]:
 
 
 @pytest.fixture
-def model(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> _Model:
+def model(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Model]:
     model = _Model(engine)
     for module in ("canonical", "entities.person", "entities.organization"):
         monkeypatch.setattr(f"worker.substrate.{module}.adjudication.call_llm", model)
-    return model
+    yield model
+    model.checks.dispose()
 
 
 @pytest.fixture
@@ -418,6 +420,8 @@ def test_a_question_that_changed_is_asked_again(story: _Story, model: _Model) ->
     model.on_call = rename
     story.save(**_new("person"))
     assert ["title='Mayor'" in prompt for prompt in model.prompts] == [False, True]
+    [person] = [row for row in story.rows()["substrate_person"] if "Pat Twin" in row]
+    assert "answer 2" in person and "answer 1" not in person
 
 
 def test_questions_that_never_stop_changing_do_not_keep_the_run_busy(
@@ -440,14 +444,44 @@ def test_questions_that_never_stop_changing_do_not_keep_the_run_busy(
     assert story.live("person") == ["Pat Twin"]
 
 
-def test_a_retry_after_a_deadlock_does_not_ask_again(story: _Story, model: _Model) -> None:
-    answers = ModelAnswers()
-    with Session(story.engine) as session:
-        story.persist(session, answers=answers, **_new("person"))
-        session.rollback()
-    story.save(answers=answers, **_new("person"))
-    assert len(model.prompts) == 1
+def test_a_retry_after_a_deadlock_does_not_ask_again(
+    story: _Story, model: _Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the whole output node, with a deadlock after the first persist had its answer."""
+    attempts: list[int] = []
+
+    def deadlock_once(*_args: Any, **_kwargs: Any) -> None:
+        attempts.append(len(model.prompts))
+        if len(attempts) == 1:
+            raise OperationalError("INSERT", {}, Exception("deadlock detected"))
+
+    monkeypatch.setenv("DBOUTPUT_MAX_CONCURRENT_PERSISTS", "0")
+    monkeypatch.setattr("backfield_db.session.get_engine", lambda: story.engine)
+    monkeypatch.setattr(db_output, "_record_run_output_association", deadlock_once)
+    monkeypatch.setattr(db_output, "_deadlock_retry_delay_s", lambda _attempt: 0.0)
+    new = _new("person")
+    with run_execution_context(
+        project_id=story.project_id, organization_id=1, graph_id=story.run_id, run_id=story.run_id
+    ):
+        db_output.run_db_output(
+            {
+                "reconciliation_policy": "replace",
+                "adjudication_model": "test-model",
+                "semantic_indexing_enabled": False,
+                "auto_connections_enabled": False,
+            },
+            {
+                "data": {
+                    "text": f"The story at {story.url}.",
+                    "url": story.url,
+                    "places": {"areas": {"cities": new["places"]}},
+                    "people": new["people"],
+                }
+            },
+        )
+    assert attempts == [1, 1]
     assert story.live("person") == ["Pat Twin"]
+    assert story.live() == ["Newtown", "Sharedtown"]
 
 
 def test_work_of_the_caller_is_not_lost(story: _Story, model: _Model) -> None:
@@ -484,9 +518,7 @@ def test_the_default_model_is_read_before_the_transaction_ends(
         session.execute(text("SELECT 1"))
         return "default-model", None
 
-    monkeypatch.setattr(
-        "worker.substrate.adjudication_llm.resolve_adjudication_llm", from_database
-    )
+    monkeypatch.setattr("worker.substrate.adjudication_llm.resolve_adjudication_llm", from_database)
     with Session(story.engine) as session:
         persist_from_consolidated(
             session,
