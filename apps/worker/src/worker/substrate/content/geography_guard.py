@@ -19,9 +19,8 @@ rolls the delete back with it. Predicting from the incoming payload instead
 would mean teaching this module every shape that payload can take, and being
 wrong about any of them loses data silently.
 
-Known limit: a persist that asks a model to match a place commits before it
-waits for the answer. From then on, raising fails the run and does not bring the
-old geography back.
+That holds also for a persist that asks a model to match a name. A replace does
+not commit before it waits for the answer: see ``canonical.model_answers``.
 """
 
 from __future__ import annotations
@@ -131,8 +130,7 @@ def count_article_shapeless_by_decision(session: Session, *, article_id: int) ->
 
     The geocode agent stores no box for an area. When an older article is processed again, its
     boxes go away on purpose, and that is not a failed geocoder. A shape that a load of boundaries
-    removed counts here too. That can happen before the replace is checked, because the persist
-    commits before it waits for a model.
+    removed counts here too.
 
     A boundary that was gone before the save does not count. When in doubt, the older geography
     stays, and the next run of the story finds that there is no boundary.

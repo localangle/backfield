@@ -107,10 +107,12 @@ def _candidate_rows(
     if not canonical_ids:
         return []
     rows = session.exec(
-        select(StylebookLocationCanonical).where(
+        select(StylebookLocationCanonical)
+        .where(
             StylebookLocationCanonical.stylebook_id == stylebook_id,
             StylebookLocationCanonical.id.in_(canonical_ids[:24]),
         )
+        .order_by(StylebookLocationCanonical.id)  # The same candidates give the same question.
     ).all()
     out: list[
         tuple[str, str, str | None, str | None, str | None, str | None, str | None, str | None]

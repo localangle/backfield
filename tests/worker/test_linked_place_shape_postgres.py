@@ -1433,10 +1433,10 @@ def test_a_delete_waits_for_a_load_before_it_locks_a_place(shared: _Shared, oper
     assert errors == []
 
 
-def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
+def test_a_replace_keeps_the_old_shape_when_a_load_removes_the_new_outline_during_the_call(
     shared: _Shared, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The persist commits while it waits for the model. By then the old geography is gone."""
+    """The model works while no transaction is open, so a load can go on. The old shape stays."""
     point = {
         **shared.entry,
         "id": "old",
@@ -1450,35 +1450,31 @@ def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
         session.commit()
     committed: list[bool] = []
 
-    def model(tasks: Any, **_kwargs: Any) -> list[Any]:
+    def model(_prepared: Any) -> None:
         with Session(shared.engine) as loader:
             loader.execute(text("SET LOCAL lock_timeout = '5s'"))
             shared.load(loader, None)
             loader.commit()
         committed.append(True)
-        return [{} for _ in tasks]
 
-    monkeypatch.setattr(handler_module, "run_callables_parallel", model)
+    prepared = LocationAdjudicationPrepared(
+        location=SubstrateLocation(), model="model", model_config_id=None, candidates=(), prompt="?"
+    )
     for name, answer in (
         ("plan_requires_llm_canonical_adjudication", True),
-        (
-            "prepare_location_adjudication",
-            LocationAdjudicationPrepared.__new__(LocationAdjudicationPrepared),
-        ),
+        ("prepare_location_adjudication", prepared),
     ):
         monkeypatch.setattr(handler_module, name, lambda *_a, _answer=answer, **_k: _answer)
-    monkeypatch.setattr(handler_module, "replace", lambda prepared, **_k: prepared)
-    monkeypatch.setattr(
-        handler_module, "resolve_location_adjudication_plan", lambda plan, **_k: plan
-    )
+    monkeypatch.setattr(handler_module, "run_location_adjudication_llm", model)
     monkeypatch.setattr(
         "worker.substrate.adjudication_llm.resolve_adjudication_llm",
         lambda *_a, **_k: ("model", None),
     )
     with Session(shared.engine) as session:
-        shared.persist(session, policy="replace")
-        session.commit()
-        assert committed == [True]
+        with pytest.raises(DestructiveGeographyReplaceBlocked):
+            shared.persist(session, policy="replace")
+    assert committed == [True]
+    with Session(shared.engine) as session:
         [place] = session.exec(
             select(SubstrateLocation)
             .join(SubstrateLocationMention)
@@ -1487,7 +1483,7 @@ def test_a_replace_goes_on_when_a_load_removes_the_new_outline(
                 SubstrateLocationMention.deleted.is_(False),  # type: ignore[attr-defined]
             )
         ).all()
-        assert (place.boundary_id, place_shape(session, place)) == (None, None)
+        assert place_shape(session, place) == _point(-76.4, 39.1)
 
 
 @pytest.mark.parametrize("old", ["point", "outline that a load removed"])

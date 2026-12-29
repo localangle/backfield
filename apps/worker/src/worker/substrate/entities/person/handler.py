@@ -27,11 +27,7 @@ from backfield_entities.entities.person.policy import (
 )
 from sqlmodel import Session, col, select
 
-from worker.substrate.canonical.parallel_llm import (
-    canonical_adjudication_max_concurrent,
-    commit_session_before_session_free_llm,
-    run_callables_parallel,
-)
+from worker.substrate.canonical.model_answers import ModelQuestion, answers_from_model
 from worker.substrate.entities.lock_order import (
     lock_person_rows,
     relock_in_id_order,
@@ -359,13 +355,22 @@ class PersonPersistHandler:
                 )
 
         if pending_adjudication:
-            commit_session_before_session_free_llm(session)
-            max_workers = canonical_adjudication_max_concurrent()
-            llm_tasks = [
-                lambda p=item.prepared: run_person_adjudication_llm(p)
-                for item in pending_adjudication
-            ]
-            llm_results = run_callables_parallel(llm_tasks, max_workers=max_workers)
+            llm_results = answers_from_model(
+                session,
+                [
+                    ModelQuestion(
+                        key=(
+                            "person",
+                            item.prepared.model,
+                            item.prepared.model_config_id,
+                            item.prepared.prompt,
+                        ),
+                        ask=lambda p=item.prepared: run_person_adjudication_llm(p),
+                        no_answer=None,
+                    )
+                    for item in pending_adjudication
+                ],
+            )
             applied = relock_in_id_order(
                 session,
                 col(SubstratePerson.id),

@@ -32,11 +32,7 @@ from worker.substrate.canonical.adjudication import (
     resolve_location_adjudication_plan,
     run_location_adjudication_llm,
 )
-from worker.substrate.canonical.parallel_llm import (
-    canonical_adjudication_max_concurrent,
-    commit_session_before_session_free_llm,
-    run_callables_parallel,
-)
+from worker.substrate.canonical.model_answers import ModelQuestion, answers_from_model
 from worker.substrate.entities.location.mentions import (
     _upsert_mention_and_occurrence,
     demote_container_mentions_for_article,
@@ -352,16 +348,23 @@ class LocationPersistHandler:
                 )
 
         if pending_adjudication:
-            commit_session_before_session_free_llm(session)
-            max_workers = canonical_adjudication_max_concurrent()
-            llm_results = run_callables_parallel(
+            llm_results = answers_from_model(
+                session,
                 [
-                    lambda p=item.prepared: run_location_adjudication_llm(p)
+                    ModelQuestion(
+                        key=(
+                            "location",
+                            item.prepared.model,
+                            item.prepared.model_config_id,
+                            item.prepared.prompt,
+                        ),
+                        ask=lambda p=item.prepared: run_location_adjudication_llm(p),
+                        no_answer=None,
+                    )
                     for item in pending_adjudication
                 ],
-                max_workers=max_workers,
             )
-            # The commit released this lock too. Take it before the rows are locked again.
+            # A commit released this lock too. Take it before the rows are locked again.
             hold_boundary_shapes(session)
             applied = relock_in_id_order(
                 session,

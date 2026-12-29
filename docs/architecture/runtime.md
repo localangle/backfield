@@ -161,6 +161,26 @@ operations. Runs without worker project context skip the database cache. When no
 is attached, a cache-enabled node can still use an injected `cache_resolve` callable or a
 configured Stylebook HTTP URL and project slug.
 
+## A replace is saved completely or not at all
+
+With the `replace` policy, Backfield Output deletes the old places, people, and organizations of an
+article and saves the new ones in one transaction. A run that fails, or stops, changes nothing.
+
+The run can need a model to match a name, and no transaction may stay open during that call. The
+steps are:
+
+1. The worker starts to save. It stops when it has a question that has no answer yet.
+2. The worker rolls the transaction back. The old rows are there again.
+3. The worker asks the model.
+4. The worker starts to save again from the beginning, and uses the answers that it has.
+
+An answer belongs to the exact text of its question. If another story changes the candidates during
+the call, the worker asks again. After ten rounds, the worker treats a question that still has no
+answer like a failed model call.
+
+The other policies do not delete first. They commit before they ask the model and continue after
+the answer.
+
 ## Active compatibility behavior
 
 These compatibility paths remain part of current execution:
