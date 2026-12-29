@@ -113,6 +113,12 @@ _WASHINGTON_DC_RE = re.compile(
     r"((?:^|,)\s*Washington),?\s+D\.?\s?C\.?(?=\s*(?:,|$|\d{5}))",
     flags=re.IGNORECASE,
 )
+# A district or city name that starts this way is in DC: "Washington (D.C.) Ward 2". A venue is not
+# always there: the Washington D.C. Temple is in Maryland.
+_STARTS_WITH_WASHINGTON_DC_RE = re.compile(
+    r"\s*Washington[\s,(]+D\.?\s*C\b",
+    flags=re.IGNORECASE,
+)
 # "James City" and "Charles City" are counties in Virginia. Every other county-level unit whose
 # name ends in "City" is an independent city, such as Baltimore City.
 _COUNTIES_NAMED_CITY = frozenset({"james city", "charles city"})
@@ -358,6 +364,13 @@ def _parse_location_parts(
         subdivision = _lookup_subdivision(parts[-1], country.abbr if country else None)
     if subdivision is not None:
         parts = parts[:-1]
+    if (
+        location_type in {"political_district", "city"}
+        and (country is None or country.abbr == "US")
+        and _STARTS_WITH_WASHINGTON_DC_RE.match(location)
+    ):
+        # Before any other state: the end of the name or the article can say "Washington" too.
+        subdivision = _lookup_subdivision("DC", "US")
 
     if parts and re.search(r"\bcounty\b", parts[-1], flags=re.IGNORECASE):
         county = parts[-1]

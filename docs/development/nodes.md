@@ -197,7 +197,8 @@ reinterpret `type: place` as natural from name tokens like park or river.
 Component building reads everyday country names (`Vatican City`, `Gaza`, `Burma`,
 `The Netherlands`) as countries. It reads a two-letter state code with or without periods
 (`D.C.`, `Md.`, `N.Y.`), but not a longer short name such as `Mass.` It also reads
-`Washington D.C.` with no comma. `Fla`, `Ark`, `Ore`, and `Man.` have their own rule, because each
+`Washington D.C.` with no comma, and it puts a district or a city whose name goes on after it
+(`Washington D.C. Ward 2`) in DC, not in the state of Washington. `Fla`, `Ark`, `Ore`, and `Man.` have their own rule, because each
 one is also the code of a region in another country; a stated country decides. A row with
 `type: county` gets the word "County", but an independent city keeps its name (`Baltimore City`).
 Baltimore City is in Maryland when no state is given. For every other row, it fills in a missing US

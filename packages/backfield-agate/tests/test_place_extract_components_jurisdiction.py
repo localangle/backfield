@@ -57,6 +57,28 @@ def test_district_takes_the_state_named_in_it(district: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("location", "location_type", "state"),
+    [
+        ("Washington D.C. Ward 2", "political_district", "DC"),
+        ("Washington DC Council Ward 1", "political_district", "DC"),
+        ("Washington, D.C. Ward 2", "political_district", "DC"),
+        ("Washington (D.C.) Ward 2", "political_district", "DC"),
+        ("Washington D.  C. Ward 2", "political_district", "DC"),
+        ("Washington, D.C. Ward 2, Washington", "political_district", "DC"),
+        ("Washington D.C. Ward 2, United States", "political_district", "DC"),
+        ("Washington, D.C. (downtown)", "city", "DC"),
+        ("Washington 7th Congressional District", "political_district", "WA"),
+        ("Washington's 7th Congressional District", "political_district", "WA"),
+        ("Washington D.C. Temple", "place", ""),
+    ],
+)
+def test_a_name_that_starts_with_washington_dc_is_not_in_washington_state(
+    location: str, location_type: str, state: str
+) -> None:
+    assert _state_and_country(location, location_type, "Voters in Toledo, Ohio.") == (state, "US")
+
+
 def test_west_virginia_district_is_not_read_as_virginia() -> None:
     district = "West Virginia's 2nd Congressional District"
     assert _state_and_country(district, "political_district", "")[0] == "WV"

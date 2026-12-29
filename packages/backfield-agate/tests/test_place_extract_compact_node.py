@@ -58,6 +58,31 @@ def test_place_extract_compact_output() -> None:
     assert set(loc["mentions"][0].keys()) == {"text"}
 
 
+def test_a_stated_dc_is_not_replaced_by_the_state_the_article_names_most() -> None:
+    text = (
+        "Transit agencies in Trenton, New Jersey, and Newark, New Jersey, will share a fare card "
+        "with riders from Washington, D.C., next year."
+    )
+    spec = GraphSpec(
+        name="dc-among-other-states",
+        nodes=[
+            NodeConfig(id="a", type="TextInput", params={"text": text}),
+            NodeConfig(id="b", type="PlaceExtract", params={}),
+        ],
+        edges=[Edge(source="a", target="b", sourceHandle="text", targetHandle="text")],
+    )
+    row = ["Washington, D.C.", "ci", "c", "", "Riders get the card.", "", "Washington, D.C.", ""]
+    with patch(
+        "agate_nodes.place_extract.node_port.call_llm",
+        return_value=json.dumps({"locations": [row]}),
+    ):
+        out = execute_graph(spec)
+
+    components = out["place_extract"]["locations"][0]["location"]["components"]
+    assert components["city"] == "Washington"
+    assert components["state"] == {"name": "District of Columbia", "abbr": "DC"}
+
+
 def test_place_extract_after_gather_resolves_text() -> None:
     spec = GraphSpec(
         name="gather-then-place",
