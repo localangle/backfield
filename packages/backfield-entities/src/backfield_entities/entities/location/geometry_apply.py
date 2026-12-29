@@ -27,7 +27,11 @@ from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
 )
-from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.geometry_kind import (
+    GEOMETRY_KIND_CALLER_BOX,
+    is_axis_aligned_rectangle,
+    same_geometry_shape,
+)
 from backfield_entities.geo.h3_index import apply_h3_fields
 from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
@@ -110,12 +114,18 @@ def save_edited_place_geometry(
 
     - A new shape is protected: a later story that names the place does not replace it.
     - None clears the shape and ends the protection. So this is also how an editor gives the
-      place back to the geocoder: the next story that names it brings the geocoder's shape.
+      place back to the geocoder: a later story that finds the place can bring a new shape.
     - The shape that the place has already changes nothing, and neither sets nor ends the
-      protection. A form can send the shape back when the editor changed only the name.
+      protection.
     """
     if not same_geometry_shape(geometry_json, place_shape(session, place)):
-        assign_geojson_geometry(session, place, geometry_json)
+        drawn_box = is_axis_aligned_rectangle(geometry_json)
+        assign_geojson_geometry(
+            session,
+            place,
+            geometry_json,
+            geometry_kind=GEOMETRY_KIND_CALLER_BOX if drawn_box else None,
+        )
         if geometry_json is None:
             clear_geometry_editorial_override(place)
         else:

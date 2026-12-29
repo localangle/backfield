@@ -69,7 +69,9 @@ def _draw(
 
 
 def _is_marked(place: SubstrateLocation) -> bool:
-    return GEOMETRY_EDITORIAL_OVERRIDE_KEY in (place.source_details_json or {})
+    value = (place.source_details_json or {}).get(GEOMETRY_EDITORIAL_OVERRIDE_KEY)
+    assert value in (True, None)
+    return value is True
 
 
 def _stored(world: _World, place: SubstrateLocation) -> tuple[Any, ...]:
@@ -132,6 +134,16 @@ def test_a_drawn_shape_stays(world: _World, client: TestClient, story: _Story) -
         assert _stored(world, place) == before
 
 
+def test_a_drawn_rectangle_is_not_taken_for_a_box_of_a_provider(
+    world: _World, client: TestClient
+) -> None:
+    place = _linked(world)
+    _draw(world, client, place, _BOX)
+    assert place.geometry_kind == "caller_box"
+    world.save("areas.cities", _entry_for(place, _BOX))
+    assert place.geometry_kind == "caller_box"
+
+
 @pytest.mark.parametrize("story", [_with_a_link, _with_a_shape])
 def test_a_place_that_no_editor_changed_gets_the_new_result(
     world: _World, client: TestClient, story: _Story
@@ -168,7 +180,7 @@ def test_a_save_of_the_same_shape_does_not_end_the_protection(
     place = _linked(world)
     _draw(world, client, place, _DRAWN)
     _draw(world, client, place, _DRAWN)
-    world.save("areas.cities", _entry_for(place, _BOX))
+    assert world.save("areas.cities", _entry_for(place, _BOX)).id == place.id
     assert place.geometry_json == _DRAWN
 
 
@@ -201,6 +213,8 @@ def test_a_cleared_shape_of_the_record_gives_the_place_back(
     assert _is_marked(place)
     _draw(world, client, place, None)
     assert not _is_marked(place)
+    assert world.save("areas.cities", _entry_for(place, _BOX)).id == place.id
+    assert place.geometry_json == _BOX
 
 
 def test_a_mark_with_no_shape_protects_nothing(world: _World) -> None:
@@ -219,10 +233,14 @@ def test_a_rejection_does_not_remove_a_drawn_shape(world: _World, client: TestCl
     place = world.save("needs_review", _rejected())
     assert place_shape(world.session, place) is None
     _draw(world, client, place, _POINT)
+    place.formatted_address = "1 Old Mill Road"  # the editor's form saves it with the shape
+    world.session.flush()
     before = _stored(world, place)
-    assert world.save("needs_review", _rejected()).id == place.id
-    assert _stored(world, place) == before
-    assert _is_marked(place)
+    for _ in range(2):
+        assert world.save("needs_review", _rejected()).id == place.id
+        assert _stored(world, place) == before
+        assert _is_marked(place)
+    assert place.formatted_address == "1 Old Mill Road"
     assert place.status == "needs_review"
 
 

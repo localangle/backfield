@@ -816,7 +816,8 @@ def _apply_substrate_location_merge(
     if keep_editorial_geometry:
         # A place that the geocoder could not find has the same identity each time. An editor then
         # gives it a shape, and the next story brings the same rejection. The rejection says
-        # nothing about the shape of the editor, so it must not clear it.
+        # nothing about the shape of the editor, or about an address that the editor typed, so it
+        # must not clear them.
         clear_geocode_identity = False
     else:
         # A mark with no shape protects nothing, and it must not protect the shape of this entry.

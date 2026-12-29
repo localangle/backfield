@@ -202,7 +202,7 @@ def _enqueue_location_reindex_for_articles(
 class PatchGeometryBody(BaseModel):
     """Set GeoJSON geometry, or null to clear the saved place pin/footprint.
 
-    Later stories keep a new shape. After a clear, the next story brings the geocoder's shape.
+    Later stories keep a new shape. After a clear, a later story can bring the geocoder's shape.
     """
 
     geometry_json: dict[str, Any] | None  # required field; use explicit JSON null to clear
