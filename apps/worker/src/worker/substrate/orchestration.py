@@ -15,6 +15,7 @@ from backfield_entities.ingest.db_output_settings import (
 )
 from sqlmodel import Session
 
+from worker.substrate.canonical.model_answers import AnswersMissing, ModelAnswers
 from worker.substrate.content.article import _sync_images, _upsert_article
 from worker.substrate.content.geography_guard import (
     assert_geography_retained,
@@ -142,6 +143,59 @@ def persist_from_consolidated(
     db_output_params: dict[str, Any] | None = None,
     replace_machine_geography: bool = False,
     processed_item_id: int | None = None,
+    model_answers: ModelAnswers | None = None,
+) -> PersistResult:
+    """Write one article and its places, people, and organizations. The caller commits.
+
+    A replace is saved completely by that commit, or not at all: see ``canonical.model_answers``.
+    It rolls the session back before it asks a model, so it first commits what the caller has
+    written. Give ``model_answers`` again when you retry, and the model is not asked twice.
+    """
+    settings = DbOutputCanonicalSettings.from_node_params(db_output_params)
+    policy: ReconciliationPolicy = settings.reconciliation_policy
+    if replace_machine_geography and not (
+        isinstance(db_output_params, dict) and "reconciliation_policy" in db_output_params
+    ):
+        # Compatibility for queued runs created before the policy moved onto DBOutput.
+        policy = "replace"
+
+    def one_pass() -> PersistResult:
+        return _persist_pass(
+            session,
+            project_id=project_id,
+            graph_id=graph_id,
+            run_id=run_id,
+            consolidated=consolidated,
+            settings=settings,
+            policy=policy,
+            processed_item_id=processed_item_id,
+        )
+
+    if policy != "replace":
+        return one_pass()
+
+    answers = model_answers if model_answers is not None else ModelAnswers()
+    session.commit()
+    while True:
+        try:
+            with answers.one_pass():
+                return one_pass()
+        except AnswersMissing as missing:
+            questions = missing.questions
+        session.rollback()
+        answers.ask(questions)
+
+
+def _persist_pass(
+    session: Session,
+    *,
+    project_id: int,
+    graph_id: str,
+    run_id: str,
+    consolidated: dict[str, Any],
+    settings: DbOutputCanonicalSettings,
+    policy: ReconciliationPolicy,
+    processed_item_id: int | None,
 ) -> PersistResult:
     active_keys = _active_handler_keys(consolidated)
     if not _has_persistable_consolidated_content(consolidated):
@@ -167,13 +221,6 @@ def persist_from_consolidated(
     _sync_images(session, article_id=int(article.id), consolidated=consolidated)
 
     article_text = str(consolidated.get("text") or "")
-    settings = DbOutputCanonicalSettings.from_node_params(db_output_params)
-    policy: ReconciliationPolicy = settings.reconciliation_policy
-    if replace_machine_geography and not (
-        isinstance(db_output_params, dict) and "reconciliation_policy" in db_output_params
-    ):
-        # Compatibility for queued runs created before the policy moved onto DBOutput.
-        policy = "replace"
     if settings.stylebook_matching_enabled:
         try:
             stylebook_id = resolve_effective_stylebook_id(
@@ -203,14 +250,6 @@ def persist_from_consolidated(
             article_id=int(article.id),
             stylebook_id=stylebook_id,
         )
-        if replace_stats.mentions_cleared or replace_stats.substrates_disposed:
-            logger.warning(
-                "Replaced machine geography for article_id=%s before persist: "
-                "%s mention(s) cleared, %s orphan substrate(s) disposed",
-                article.id,
-                replace_stats.mentions_cleared,
-                replace_stats.substrates_disposed,
-            )
 
     ctx = PersistContext(
         project_id=int(project_id),
@@ -258,6 +297,17 @@ def persist_from_consolidated(
             session,
             article_id=int(article.id),
             before=int(geometry_before_replace),
+        )
+    if replace_stats is not None and (
+        replace_stats.mentions_cleared or replace_stats.substrates_disposed
+    ):
+        # Here and not at the deletion, because a pass that is rolled back replaced nothing.
+        logger.warning(
+            "Replaced machine geography for article_id=%s: "
+            "%s mention(s) cleared, %s orphan substrate(s) disposed",
+            article.id,
+            replace_stats.mentions_cleared,
+            replace_stats.substrates_disposed,
         )
 
     summaries_tuple = tuple(domain_summaries)

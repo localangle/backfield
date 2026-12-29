@@ -34,11 +34,7 @@ from backfield_entities.entities.organization.review import (
 )
 from sqlmodel import Session, col, select
 
-from worker.substrate.canonical.parallel_llm import (
-    canonical_adjudication_max_concurrent,
-    commit_session_before_session_free_llm,
-    run_callables_parallel,
-)
+from worker.substrate.canonical.model_answers import ModelQuestion, answers_from_model
 from worker.substrate.entities.lock_order import (
     lock_organization_rows,
     relock_in_id_order,
@@ -482,21 +478,31 @@ class OrganizationPersistHandler:
                 )
                 for item in pending_variant_recall
             ]
-            commit_session_before_session_free_llm(session)
-            max_workers = canonical_adjudication_max_concurrent()
+            # This can read the database, so do it before the transaction ends.
             model, model_config_id = _adjudication_llm()
-            variant_results = run_callables_parallel(
+            variant_results = answers_from_model(
+                session,
                 [
-                    lambda spec=spec: llm_suggest_organization_name_variants(
-                        name=spec.name,
-                        normalized_name=spec.normalized_name,
-                        organization_type=spec.organization_type,
-                        model=model,
-                        model_config_id=model_config_id,
+                    ModelQuestion(
+                        key=(
+                            "organization_variants",
+                            model,
+                            model_config_id,
+                            spec.name,
+                            spec.normalized_name,
+                            spec.organization_type,
+                        ),
+                        ask=lambda spec=spec: llm_suggest_organization_name_variants(
+                            name=spec.name,
+                            normalized_name=spec.normalized_name,
+                            organization_type=spec.organization_type,
+                            model=model,
+                            model_config_id=model_config_id,
+                        ),
+                        no_answer=(),
                     )
                     for spec in variant_specs
                 ],
-                max_workers=max_workers,
             )
             variant_applied = relock_in_id_order(
                 session,
@@ -550,14 +556,21 @@ class OrganizationPersistHandler:
                     )
 
         if pending_adjudication:
-            commit_session_before_session_free_llm(session)
-            max_workers = canonical_adjudication_max_concurrent()
-            llm_results = run_callables_parallel(
+            llm_results = answers_from_model(
+                session,
                 [
-                    lambda p=item.prepared: run_organization_adjudication_llm(p)
+                    ModelQuestion(
+                        key=(
+                            "organization",
+                            item.prepared.model,
+                            item.prepared.model_config_id,
+                            item.prepared.prompt,
+                        ),
+                        ask=lambda p=item.prepared: run_organization_adjudication_llm(p),
+                        no_answer=None,
+                    )
                     for item in pending_adjudication
                 ],
-                max_workers=max_workers,
             )
             applied = relock_in_id_order(
                 session,

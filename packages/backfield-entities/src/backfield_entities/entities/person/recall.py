@@ -141,10 +141,12 @@ def _alias_texts_by_canonical(
     if not canonical_ids:
         return {}
     rows = session.exec(
-        select(StylebookPersonAlias.person_canonical_id, StylebookPersonAlias.alias_text).where(
+        select(StylebookPersonAlias.person_canonical_id, StylebookPersonAlias.alias_text)
+        .where(
             col(StylebookPersonAlias.person_canonical_id).in_(canonical_ids),
             StylebookPersonAlias.suppressed.is_(False),
         )
+        .order_by(col(StylebookPersonAlias.id))
     ).all()
     out: dict[str, list[str]] = {}
     for canonical_id, alias_text in rows:

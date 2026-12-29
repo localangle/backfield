@@ -90,10 +90,12 @@ def _alias_texts_for_canonical(
     limit: int = 8,
 ) -> list[str]:
     rows = session.exec(
-        select(StylebookOrganizationAlias.alias_text).where(
+        select(StylebookOrganizationAlias.alias_text)
+        .where(
             StylebookOrganizationAlias.organization_canonical_id == canon_id,
             StylebookOrganizationAlias.suppressed.is_(False),
         )
+        .order_by(StylebookOrganizationAlias.id)
     ).all()
     out: list[str] = []
     seen: set[str] = set()
@@ -117,10 +119,12 @@ def _candidate_rows(
     if not canonical_ids:
         return []
     rows = session.exec(
-        select(StylebookOrganizationCanonical).where(
+        select(StylebookOrganizationCanonical)
+        .where(
             StylebookOrganizationCanonical.stylebook_id == stylebook_id,
             StylebookOrganizationCanonical.id.in_(canonical_ids[:24]),
         )
+        .order_by(StylebookOrganizationCanonical.id)  # The same candidates give the same question.
     ).all()
     out: list[tuple[str, str, str | None, list[str]]] = []
     for c in rows:

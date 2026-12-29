@@ -43,6 +43,7 @@ from worker.substrate.canonical.llm_call_policy import (
     ADJUDICATION_LLM_MAX_RETRIES,
     ADJUDICATION_LLM_TIMEOUT_S,
 )
+from worker.substrate.canonical.model_answers import ModelAnswers
 from worker.substrate.canonical.parallel_llm import install_persist_slot_pause
 
 logger = logging.getLogger(__name__)
@@ -209,6 +210,7 @@ def _persist_db_output_in_session(
     settings: DbOutputCanonicalSettings,
     infer_connections: bool = True,
     embed_semantic: bool = True,
+    model_answers: ModelAnswers | None = None,
 ) -> dict[str, Any]:
     persist_result = persist_from_consolidated(
         session,
@@ -219,6 +221,7 @@ def _persist_db_output_in_session(
         db_output_params=params,
         replace_machine_geography=replace_geography,
         processed_item_id=processed_item_id,
+        model_answers=model_answers,
     )
     article_id = persist_result.article_id
     _record_run_output_association(
@@ -420,6 +423,7 @@ def run_db_output(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
     engine = get_engine()
     last_exc: SQLAlchemyError | None = None
     result: dict[str, Any] | None = None
+    model_answers = ModelAnswers()
     with _dboutput_persist_slot():
         for attempt in range(_DBOUTPUT_DEADLOCK_MAX_ATTEMPTS):
             try:
@@ -436,6 +440,7 @@ def run_db_output(params: dict[str, Any], inputs: dict[str, Any]) -> dict[str, A
                         settings=settings,
                         infer_connections=False,
                         embed_semantic=False,
+                        model_answers=model_answers,
                     )
                     session.commit()
                     _kick_webhook_dispatch_after_commit(session)
