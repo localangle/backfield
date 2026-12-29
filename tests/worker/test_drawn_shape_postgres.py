@@ -71,7 +71,7 @@ def _draw(
 
 def _is_marked(place: SubstrateLocation) -> bool:
     value = (place.source_details_json or {}).get(GEOMETRY_EDITORIAL_OVERRIDE_KEY)
-    assert value in (True, None)
+    assert value is True or value is None
     return value is True
 
 
@@ -141,8 +141,9 @@ def test_a_drawn_rectangle_is_not_taken_for_a_box_of_a_provider(
     place = _linked(world)
     _draw(world, client, place, _BOX)
     assert place.geometry_kind == "caller_box"
-    assert world.save("areas.cities", _entry_for(place, _BOX)).id == place.id
-    assert place.geometry_kind == "caller_box"
+    for shape in (_BOX, _OUTLINE):
+        assert world.save("areas.cities", _entry_for(place, shape)).id == place.id
+        assert (place.geometry_json, place.geometry_kind) == (_BOX, "caller_box")
 
 
 @pytest.mark.parametrize("story", [_with_a_link, _with_a_shape])

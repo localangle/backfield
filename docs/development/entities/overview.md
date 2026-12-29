@@ -231,9 +231,10 @@ place and its shape.
 An older version did not set the mark when an editor drew a shape. A later story can still replace
 such a shape. To protect one, change its shape and save it. No column records who wrote a shape. But
 for a place that has its own shape and no `boundary_id`, `identity_fingerprint` is a hash that
-includes the shape of the last story. When the hash of the row's own values is the same, the row has
-that shape, and no other drawn shape can be lost. When it differs, a person must look: an edit of the
-name or the address changes it too.
+includes the shape of the story that last set the identity of the row. When the hash of the row's own
+values is the same, the row has that shape, and no other drawn shape can be lost. When it differs, a
+person must look: an edit of the name or the address changes it too, and so does the replacement of
+an old street box by a line.
 
 A place that is linked to a stored boundary has a `boundary_id` and no shape on its row. Read the
 shape of a place with `backfield_entities.geo.place_shape`, never from `geometry` or `geometry_json`
