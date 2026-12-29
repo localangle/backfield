@@ -228,11 +228,12 @@ The mark protects a saved place that a story finds again. When a story runs agai
 one with the place, its `replace` policy, or a new result without the place, can delete the saved
 place and its shape.
 
-Shapes that were drawn on a saved place before drawn shapes got the mark do not have it, and a later
-story can still replace them. To protect one, change its shape and save it. No column records who
-wrote a shape. But `identity_fingerprint` is a hash that includes the geocoder's shape. When the hash
-of the row's own values is the same, the shape is the geocoder's. When it differs, a person must
-look: an edit of the name or the address changes it too.
+An older version did not set the mark when an editor drew a shape. A later story can still replace
+such a shape. To protect one, change its shape and save it. No column records who wrote a shape. But
+for a place that has its own shape and no `boundary_id`, `identity_fingerprint` is a hash that
+includes the shape of the last story. When the hash of the row's own values is the same, the row has
+that shape, and no other drawn shape can be lost. When it differs, a person must look: an edit of the
+name or the address changes it too.
 
 A place that is linked to a stored boundary has a `boundary_id` and no shape on its row. Read the
 shape of a place with `backfield_entities.geo.place_shape`, never from `geometry` or `geometry_json`

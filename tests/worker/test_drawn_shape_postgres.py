@@ -21,6 +21,7 @@ from backfield_entities.entities.location.geometry_apply import (
     apply_canonical_geometry_to_substrates,
     mark_geometry_editorial_override,
 )
+from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.place_shape import place_shape
 from fastapi.testclient import TestClient
 from sqlalchemy import func
@@ -140,7 +141,7 @@ def test_a_drawn_rectangle_is_not_taken_for_a_box_of_a_provider(
     place = _linked(world)
     _draw(world, client, place, _BOX)
     assert place.geometry_kind == "caller_box"
-    world.save("areas.cities", _entry_for(place, _BOX))
+    assert world.save("areas.cities", _entry_for(place, _BOX)).id == place.id
     assert place.geometry_kind == "caller_box"
 
 
@@ -246,7 +247,8 @@ def test_a_rejection_does_not_remove_a_drawn_shape(world: _World, client: TestCl
 
 def test_a_rejection_removes_a_shape_that_no_editor_chose(world: _World) -> None:
     place = world.save("needs_review", _rejected())
-    place.geometry_json, place.geometry_type = _POINT, "Point"
+    assign_geojson_geometry(world.session, place, _POINT)
     world.session.flush()
+    assert None not in (_stored(world, place)[0], place.h3_cell)
     assert world.save("needs_review", _rejected()).id == place.id
-    assert place_shape(world.session, place) is None
+    assert set(_stored(world, place)) == {None}
