@@ -113,8 +113,12 @@ _WASHINGTON_DC_RE = re.compile(
     r"((?:^|,)\s*Washington),?\s+D\.?\s?C\.?(?=\s*(?:,|$|\d{5}))",
     flags=re.IGNORECASE,
 )
-# A district or city name can go on after "Washington D.C.", as in "Washington D.C. Ward 2".
-_LEADING_WASHINGTON_DC_RE = re.compile(r"Washington,?\s+D\.?\s?C\b", flags=re.IGNORECASE)
+# A district or city name that starts this way is in DC: "Washington (D.C.) Ward 2". A venue is not
+# always there: the Washington D.C. Temple is in Maryland.
+_STARTS_WITH_WASHINGTON_DC_RE = re.compile(
+    r"\s*Washington[\s,(]+D\.?\s*C\b",
+    flags=re.IGNORECASE,
+)
 # "James City" and "Charles City" are counties in Virginia. Every other county-level unit whose
 # name ends in "City" is an independent city, such as Baltimore City.
 _COUNTIES_NAMED_CITY = frozenset({"james city", "charles city"})
@@ -360,6 +364,13 @@ def _parse_location_parts(
         subdivision = _lookup_subdivision(parts[-1], country.abbr if country else None)
     if subdivision is not None:
         parts = parts[:-1]
+    if (
+        location_type in {"political_district", "city"}
+        and (country is None or country.abbr == "US")
+        and _STARTS_WITH_WASHINGTON_DC_RE.match(location)
+    ):
+        # Before any other state: the end of the name or the article can say "Washington" too.
+        subdivision = _lookup_subdivision("DC", "US")
 
     if parts and re.search(r"\bcounty\b", parts[-1], flags=re.IGNORECASE):
         county = parts[-1]
@@ -386,7 +397,7 @@ def _parse_location_parts(
         # Before the article is asked: this county-level city is in Maryland in every story.
         subdivision = _lookup_subdivision("MD", "US")
     if subdivision is None and not explicit_country and not jurisdiction_must_be_explicit:
-        inferred_abbr = _state_leading_name(location, location_type)
+        inferred_abbr = _state_leading_district_name(location, location_type)
         if not inferred_abbr:
             inferred_abbr = context.state_for_city(city) if city else context.anchor_state_abbr
         subdivision = _lookup_subdivision(inferred_abbr, "US")
@@ -402,16 +413,8 @@ def _parse_location_parts(
     )
 
 
-def _state_leading_name(location: str, location_type: str) -> str:
-    """State abbreviation from ``Illinois' 9th Congressional District``-style names.
-
-    ``Washington D.C. Ward 2`` is in DC, not in the state of Washington. A venue is left out:
-    the Washington D.C. Temple is in Maryland.
-    """
-    if location_type in {"political_district", "city"} and _LEADING_WASHINGTON_DC_RE.match(
-        location.strip()
-    ):
-        return "DC"
+def _state_leading_district_name(location: str, location_type: str) -> str:
+    """State abbreviation from ``Illinois' 9th Congressional District``-style names."""
     if location_type != "political_district":
         return ""
     head = location.strip().casefold()
