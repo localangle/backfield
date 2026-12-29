@@ -259,14 +259,17 @@ class _Model:
 
     def __call__(self, prompt: str, **_kwargs: Any) -> str:
         self.prompts.append(prompt)
-        with self.checks.connect() as connection:
-            open_transactions = connection.execute(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                    "AND application_name = :name AND state <> 'idle'"
-                ),
-                {"name": self.persist_name},
-            ).scalar_one()
+        try:
+            with self.checks.connect() as connection:
+                open_transactions = connection.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND application_name = :name AND state <> 'idle'"
+                    ),
+                    {"name": self.persist_name},
+                ).scalar_one()
+        except Exception as exc:
+            raise _Stopped("the check for an open transaction failed") from exc
         # Not an ``assert``: the callers of a model take an Exception for a failed call.
         if open_transactions:
             raise _Stopped("a transaction is open while the model works")
@@ -382,7 +385,19 @@ def test_a_replace_with_every_kind_of_question(story: _Story, model: _Model) -> 
         ],
     }
     story.save(**new)
-    assert len(model.prompts) == len(set(model.prompts)) == len(KINDS)
+    asked = {
+        (name, "variant_names" in prompt)
+        for prompt in model.prompts
+        for name in ("Twinville", "Pat Twin", "Twin Works", "New Guild")
+        if f"Substrate name: {name!r}" in prompt
+    }
+    assert asked == {
+        ("Twinville", False),
+        ("Pat Twin", False),
+        ("Twin Works", False),
+        ("New Guild", True),
+    }
+    assert len(model.prompts) == len(KINDS)
     assert story.live("organization") == ["New Guild", "Twin Works"]
 
 
@@ -442,6 +457,9 @@ def test_questions_that_never_stop_changing_do_not_keep_the_run_busy(
     story.save(**_new("person"))
     assert len(model.prompts) == 3
     assert story.live("person") == ["Pat Twin"]
+    # The last question has no answer, and no older answer takes its place.
+    [person] = [row for row in story.rows()["substrate_person"] if "Pat Twin" in row]
+    assert '"rationale"' not in person
 
 
 def test_a_retry_after_a_deadlock_does_not_ask_again(
