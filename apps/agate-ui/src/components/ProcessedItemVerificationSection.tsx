@@ -46,6 +46,8 @@ import {
   getMergedRowStylebookCanonicalId,
   getMergedRowStylebookLink,
   isReviewOnlyMergedRow,
+  adoptionOfRow,
+  previewReviewRow,
   resolveStylebookSlugForLinkedRow,
 } from '@/lib/review/entities/location/reviewRow'
 import { Plus } from 'lucide-react'
@@ -63,8 +65,9 @@ import {
   deleteSavedPlace,
   replaceSavedPlaceMentionOccurrences,
   updateSavedPlace,
+  adoptSavedPlaceGeometry,
+  isOutdatedAdoptionError,
   updateSavedPlaceGeometry,
-  updateStylebookCanonicalGeometry,
 } from '@/lib/stylebookLocationsApi'
 import {
   appendUserAddedPlaceToOverlay,
@@ -203,13 +206,7 @@ export function ProcessedItemVerificationSection({
     >
     return mergedRows.map((row) => {
       const anchor = getMergedRowAnchor(row)
-      const patch = by[anchor] as Record<string, unknown> | undefined
-      const loc = row.location as Record<string, unknown> | undefined
-      if (!loc || !patch) return row
-      return {
-        ...row,
-        location: shallowMergePlacePatch(loc, patch),
-      }
+      return previewReviewRow(row, by[anchor] as Record<string, unknown> | undefined)
     })
   }, [mergedRows, draftOverlay])
 
@@ -654,6 +651,13 @@ export function ProcessedItemVerificationSection({
         })
         return
       }
+      const adoption = adoptionOfRow(row)
+      if (!adoption) {
+        showError('This story’s place does not have saved geography to adopt.', {
+          title: 'Adopt for Stylebook',
+        })
+        return
+      }
       const link = getMergedRowStylebookLink(row)
       const ok = await showConfirm(
         link?.label
@@ -669,18 +673,13 @@ export function ProcessedItemVerificationSection({
       if (!ok) return
       setSaving(true)
       try {
-        const fresh = await getProcessedItem(runId, item.id)
         const anchor = getMergedRowAnchor(row)
-        const freshRow = (fresh.merged_locations ?? []).find((r) => getMergedRowAnchor(r) === anchor)
-        const loc = freshRow?.location as Record<string, unknown> | undefined
-        const geom = extractGeometryFromPlace(loc ?? null)
-        if (!geom) {
-          showError('This story’s place does not have saved geography to adopt.', {
-            title: 'Adopt for Stylebook',
-          })
-          return
-        }
-        await updateStylebookCanonicalGeometry(canonicalId, stylebookSlug, geom)
+        await adoptSavedPlaceGeometry(
+          adoption.canonicalId,
+          stylebookSlug,
+          adoption.savedPlaceId,
+          adoption.shape,
+        )
         const updated = await getProcessedItem(runId, item.id)
         onItemUpdated(updated)
         if (anchor) {
@@ -693,6 +692,13 @@ export function ProcessedItemVerificationSection({
         showError(e instanceof Error ? e.message : 'We could not update the Stylebook place.', {
           title: 'Adopt for Stylebook',
         })
+        if (isOutdatedAdoptionError(e)) {
+          try {
+            onItemUpdated(await getProcessedItem(runId, item.id))
+          } catch {
+            // The message says what happened. The page keeps the older item.
+          }
+        }
       } finally {
         setSaving(false)
       }

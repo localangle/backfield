@@ -56,8 +56,10 @@ from backfield_entities.geo.geometry_bind import (
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
 )
+from backfield_entities.geo.place_shape import boundary_outlines, place_shape
 from backfield_entities.ingest.geocode_cache.resolve import (
     resolve_geocode_cache_strict_with_outcome,
+    try_resolve_substrate_location_cache_geometry,
 )
 from backfield_entities.public.article_geo_search import (
     ArticleBoundaryParams,
@@ -243,9 +245,11 @@ class _World:
         )
         assert output is not None
         assert output["places"]["needs_review"] == []
-        rows = [(b, e) for b, entries in output["places"]["areas"].items() for e in entries]
+        areas = output["places"]["areas"].items()
+        rows = [(f"areas.{bucket}", entry) for bucket, entries in areas for entry in entries]
+        rows += [("points", entry) for entry in output["places"]["points"]]
         assert len(rows) == 1
-        return f"areas.{rows[0][0]}", rows[0][1]
+        return rows[0]
 
     def save(self, bucket: str, entry: dict[str, Any]) -> SubstrateLocation:
         saved = _upsert_location(
@@ -284,13 +288,13 @@ class _World:
         )
         return {item.article_id: item.match.match_class.value for item in found}
 
-    def shape_equals(self, location: SubstrateLocation, boundary_id: int) -> bool:
-        statement = (
-            select(func.ST_Equals(SubstrateLocation.geometry, BackfieldBoundary.geometry))
-            .join(BackfieldBoundary, BackfieldBoundary.id == boundary_id)
-            .where(SubstrateLocation.id == location.id)
-        )
-        return bool(self.session.scalar(statement))
+    def has_the_outline_of(self, location: SubstrateLocation, boundary_id: int) -> bool:
+        """The place holds the link only, and its shape is the stored outline."""
+        assert (location.geometry, location.geometry_json) == (None, None)
+        assert location.boundary_id == boundary_id
+        return place_shape(self.session, location) == boundary_outlines(
+            self.session, [boundary_id]
+        ).get(boundary_id)
 
 
 def _organization(session: Session) -> int:
@@ -473,7 +477,7 @@ def test_another_organizations_layer_is_not_used(world: _World) -> None:
 
 
 @requires_postgres
-def test_a_linked_place_is_saved_with_the_outline_and_found_by_search(world: _World) -> None:
+def test_a_linked_place_is_saved_with_the_link_and_found_by_search(world: _World) -> None:
     ids = world.state_map()
     city = world.save(*world.geocode("city", "Mount Airy, TL", city="Mount Airy"))
     state = world.save(*world.geocode("state", "Testland"))
@@ -481,7 +485,7 @@ def test_a_linked_place_is_saved_with_the_outline_and_found_by_search(world: _Wo
     assert city.geometry_kind == "boundary"
     assert city.status == "resolved"
     assert city.h3_cell is not None
-    assert world.shape_equals(city, ids["place:Mount Airy town"])
+    assert world.has_the_outline_of(city, ids["place:Mount Airy town"])
     assert state.boundary_id == ids["state"]
 
     city_story, state_story = world.article(city), world.article(state)
@@ -499,8 +503,12 @@ def test_a_second_article_is_linked_when_the_cache_is_on(world: _World) -> None:
     cached = world.session.exec(
         select(SubstrateLocationCache).where(SubstrateLocationCache.project_id == world.project_id)
     ).one()
-    # The cached shape still serves the check of a venue's distance from its city.
-    assert cached.geometry_json is not None
+    # The cache row has the link too. The check of a venue's distance from its city reads it.
+    assert (cached.geometry, cached.geometry_json) == (None, None)
+    assert cached.boundary_id == ids["place:Baltimore city"]
+    assert try_resolve_substrate_location_cache_geometry(
+        world.session, project_id=world.project_id, location_text="Baltimore, TL"
+    ) == place_shape(world.session, first)
     assert "geometry" not in cached.response_payload_json["geocode_result"]
     second = world.save(*world.geocode("city", "Baltimore, TL", use_cache=True, city="Baltimore"))
     assert second.id == first.id
@@ -579,7 +587,7 @@ def test_a_link_replaces_an_old_box_on_the_same_place(world: _World) -> None:
     after = world.save(bucket, entry)
     assert after.id == before.id
     assert after.boundary_id == ids["place:Baltimore city"]
-    assert world.shape_equals(after, ids["place:Baltimore city"])
+    assert world.has_the_outline_of(after, ids["place:Baltimore city"])
 
 
 def _abstained(place: SubstrateLocation, disposition: str) -> dict[str, Any]:
@@ -621,18 +629,19 @@ def test_an_abstention_does_not_remove_a_link(world: _World) -> None:
     linked_to = place.boundary_id
     again = world.save("areas.cities", _abstained(place, "abstained_ambiguous_boundary"))
     assert (again.id, again.boundary_id) == (place.id, linked_to)
-    assert again.geometry_json is not None
+    assert place_shape(world.session, again) is not None
 
 
 @requires_postgres
 def test_the_outline_of_a_deleted_boundary_goes_away(world: _World) -> None:
     ids = world.state_map()
     bucket, entry = world.geocode("city", "Baltimore, TL", city="Baltimore")
-    assert world.save(bucket, entry).geometry_json is not None
+    assert place_shape(world.session, world.save(bucket, entry)) is not None
     world.session.delete(world.session.get(BackfieldBoundary, ids["place:Baltimore city"]))
     world.session.flush()
     again = world.save(bucket, entry)
     assert (again.boundary_id, again.geometry_json, again.geometry_kind) == (None, None, None)
+    assert (again.geometry_type, again.h3_cell) == (None, None)
 
 
 @requires_postgres
@@ -694,7 +703,11 @@ def test_a_merge_moves_the_link_with_the_shape(world: _World) -> None:
 
     source, target = record("Source"), record("Target")
     assign_geojson_geometry_exact_kind(
-        world.session, source, place.geometry_json, kind="boundary", boundary_id=place.boundary_id
+        world.session,
+        source,
+        place_shape(world.session, place),
+        kind="boundary",
+        boundary_id=place.boundary_id,
     )
     assign_geojson_geometry(world.session, target, _BOX)
     _apply_source_geography(world.session, source=source, target=target, overwrite_fields=True)
@@ -797,7 +810,7 @@ def test_public_output_leaves_out_a_stored_outline(world: _World) -> None:
         world.session, stylebook_id=world.stylebook_id, location=place
     )
     record = world.session.get(StylebookLocationCanonical, place.stylebook_location_canonical_id)
-    assert record is not None and record.geometry_json is not None
+    assert record is not None and place_shape(world.session, record) is not None
     assert _location_to_public_out(record).geometry_json is None
 
 

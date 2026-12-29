@@ -6,6 +6,7 @@ optionally be copied onto the saved places linked to it that should follow it.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from backfield_db import BackfieldProject, SubstrateLocation
@@ -46,7 +47,11 @@ from backfield_entities.entities.location.geometry_apply import (
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
+from backfield_entities.entities.location.linked_locks import lock_places_of_record
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
+from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 
 OPERATION = "edit"
 ACTIVITY_SOURCE = "cleanup_api"
@@ -202,7 +207,13 @@ def _geometry_columns(canonical: Any) -> dict[str, JsonValue]:
 
 def _set_geometry(session: Session, canonical: Any, geometry: dict[str, JsonValue] | None) -> bool:
     """Store (or clear) the geography. Returns True when it differs from what was stored."""
-    if canonical.geometry_json == geometry:
+    stored = place_shape(session, canonical)
+    if canonical.boundary_id is None:
+        unchanged = stored == geometry
+    else:
+        # A bbox or another extra member does not make it another shape, so the link stays.
+        unchanged = same_geometry_shape(geometry, stored)
+    if unchanged:
         return False
     assign_geojson_geometry(session, canonical, geometry)
     return True
@@ -219,22 +230,33 @@ def _organization_project_ids(session: Session, organization_id: int) -> list[in
 
 
 def _saved_places_to_update(
-    session: Session, canonical: Any, *, organization_id: int
+    session: Session, canonical: Any, *, organization_id: int, locked_ids: Collection[int]
 ) -> list[SubstrateLocation]:
-    """Linked saved places that should follow the record's geography and do not yet."""
+    """Linked saved places that should follow the record's geography and do not yet.
+
+    The same shape with another link counts too, because it stops being the same when the boundary
+    is loaded again.
+
+    Only the places in ``locked_ids``. A place that was linked after those were locked is left
+    out, because a lock on it now, after the one on the record, can deadlock.
+    """
     project_ids = _organization_project_ids(session, organization_id)
-    if not project_ids or not isinstance(canonical.geometry_json, dict):
+    shape = place_shape(session, canonical)
+    if not project_ids or shape is None:
         return []
     linked = session.exec(
-        select(SubstrateLocation).where(
+        select(SubstrateLocation)
+        .where(
             SubstrateLocation.stylebook_location_canonical_id == str(canonical.id),
             col(SubstrateLocation.project_id).in_(project_ids),
+            col(SubstrateLocation.id).in_(locked_ids),
         )
+        .execution_options(populate_existing=True)
     ).all()
     return [
         place
-        for place in linked
-        if place.geometry_json != canonical.geometry_json
+        for place, saved_shape in zip(linked, place_shapes(session, linked), strict=True)
+        if (saved_shape != shape or place.boundary_id != canonical.boundary_id)
         and suggest_substrate_for_geometry_apply(
             substrate_location_type=place.location_type,
             canonical_location_type=canonical.location_type,
@@ -273,7 +295,22 @@ def _apply_item(
     if refusal is not None:
         raise refusal
 
+    locked_ids: set[int] = set()
+    if models.singular == "location":
+        if item.apply_geometry_to_saved_places:
+            # The saved places are read below, and they are locked before the record.
+            linked = select(SubstrateLocation.id).where(
+                SubstrateLocation.stylebook_location_canonical_id == str(canonical.id)
+            )
+            locked_ids = lock_places_of_record(
+                session, str(canonical.id), [int(i) for i in session.exec(linked) if i is not None]
+            )
+        lock_shapes(session, records=[canonical])
     geometry_before = _geometry_columns(canonical) if models.singular == "location" else None
+    # The caller sees the outline itself, also when the record only has a link to it.
+    shape_before = (
+        place_shape(session, canonical) if "geometry" in parsed.model_fields_set else None
+    )
     outcome = apply_field_edits(
         session,
         models,
@@ -287,11 +324,13 @@ def _apply_item(
     saved_places: list[SubstrateLocation] = []
     saved_places_before: list[RowJson] = []
     if item.apply_geometry_to_saved_places:
-        if not isinstance(canonical.geometry_json, dict):
+        if not row_has_shape(canonical):
             raise ItemRefused(
                 REASON_INVALID_ITEM, "This record has no geography to copy onto saved places."
             )
-        saved_places = _saved_places_to_update(session, canonical, organization_id=organization_id)
+        saved_places = _saved_places_to_update(
+            session, canonical, organization_id=organization_id, locked_ids=locked_ids
+        )
         saved_places_before = [_saved_place_before(place) for place in saved_places]
         if saved_places:
             apply_canonical_geometry_to_substrates(
@@ -301,7 +340,7 @@ def _apply_item(
                 visible_project_ids=_organization_project_ids(session, organization_id),
             )
     if geometry_changed:
-        outcome.before["geometry"] = (geometry_before or {}).get("geometry_json")
+        outcome.before["geometry"] = shape_before
         outcome.after["geometry"] = canonical.geometry_json
         touch_canonical(canonical)
     if not outcome.after and not saved_places:

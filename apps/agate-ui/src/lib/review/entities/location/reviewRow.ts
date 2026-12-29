@@ -4,7 +4,7 @@
  */
 
 import type { ArticleContext } from '@/lib/api'
-import { extractGeometryFromPlace } from './placeGeometry'
+import { extractGeometryFromPlace, shallowMergePlacePatch } from './placeGeometry'
 
 const ARTICLE_ID_INPUT_KEYS = ['input_article_id', 'article_id', 'substrate_article_id'] as const
 
@@ -71,6 +71,36 @@ export function getMergedRowPersistedLocationId(row: Record<string, unknown>): n
   return null
 }
 
+/**
+ * The row with the editor's changes. The geography of a saved place comes from the place itself: an
+ * editor's change to it is stored there too, and the copy in the review notes can be older.
+ */
+export function previewReviewRow(
+  row: Record<string, unknown>,
+  patch: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const location = row.location as Record<string, unknown> | undefined
+  if (!location || !patch) return row
+  const merged = shallowMergePlacePatch(location, patch)
+  if (getMergedRowPersistedLocationId(row) === null) return { ...row, location: merged }
+
+  // The notes can hold a geography in either place, or no geocode at all.
+  const { geometry: _noted, ...shown } = merged
+  const geometry = extractGeometryFromPlace(location)
+  const geocode = shown.geocode
+  if (geocode && typeof geocode === 'object' && !Array.isArray(geocode)) {
+    const { result, ...rest } = geocode as Record<string, unknown>
+    const saved: Record<string, unknown> =
+      result && typeof result === 'object' && !Array.isArray(result) ? { ...result } : {}
+    delete saved.geometry
+    if (geometry) saved.geometry = geometry
+    shown.geocode = { ...rest, result: saved }
+  } else if (geometry) {
+    shown.geometry = geometry
+  }
+  return { ...row, location: shown }
+}
+
 export function getMergedRowStylebookCanonicalId(row: Record<string, unknown>): string | null {
   const raw = row.stylebook_location_canonical_id
   if (typeof raw === 'string' && raw.trim()) {
@@ -132,6 +162,22 @@ export function shouldShowAdoptForStylebook(row: Record<string, unknown>): boole
   return extractGeometryFromPlace(
     loc && typeof loc === 'object' && !Array.isArray(loc) ? (loc as Record<string, unknown>) : null,
   ) !== null
+}
+
+/**
+ * What "Adopt for Stylebook" sends for a row: the ids and the shape that the review shows. Read it
+ * before the editor confirms, and never from a later answer, which can have another shape.
+ */
+export function adoptionOfRow(row: Record<string, unknown>): {
+  canonicalId: string
+  savedPlaceId: number
+  shape: Record<string, unknown>
+} | null {
+  const canonicalId = getMergedRowStylebookCanonicalId(row)
+  const savedPlaceId = getMergedRowPersistedLocationId(row)
+  const shape = extractGeometryFromPlace(row.location as Record<string, unknown> | undefined)
+  if (canonicalId === null || savedPlaceId === null || shape === null) return null
+  return { canonicalId, savedPlaceId, shape }
 }
 
 export function isReviewOnlyMergedRow(row: Record<string, unknown>): boolean {

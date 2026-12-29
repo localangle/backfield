@@ -25,6 +25,8 @@ from backfield_db import (
     SubstrateLocationMentionOccurrence,
 )
 from backfield_entities.canonical.link import CANONICAL_LINK_LINKED
+from backfield_entities.geo.boundary_lookup import visible_boundary_geometries
+from backfield_entities.geo.place_shape import place_shapes
 from sqlmodel import Session, col, select
 
 _WS_RE = re.compile(r"\s+")
@@ -147,9 +149,21 @@ def _load_mentions_by_location_for_article(
 
 
 def _apply_persisted_geometry_to_place(
-    place: dict[str, Any], geometry: dict[str, Any]
+    place: dict[str, Any], geometry: dict[str, Any] | None
 ) -> dict[str, Any]:
+    """Show the shape that the saved place has now. The output of the run is not changed.
+
+    None removes the shape of the run. The saved place can have lost its shape since, for example
+    because its boundary was removed, and no search finds it by the old one.
+    """
     out = copy.deepcopy(place)
+    # The review reads this one first, so a shape of the run or of the notes would hide the other.
+    out.pop("geometry", None)
+    if geometry is None:
+        shown = out.get("geocode")
+        if isinstance(shown, dict) and isinstance(shown.get("result"), dict):
+            shown["result"].pop("geometry", None)
+        return out
     prev_geocode = out.get("geocode")
     geocode: dict[str, Any]
     if isinstance(prev_geocode, dict):
@@ -168,7 +182,48 @@ def _apply_persisted_geometry_to_place(
     return out
 
 
-def _place_payload_from_substrate(location: SubstrateLocation) -> dict[str, Any]:
+def _boundary_to_show(row: dict[str, Any]) -> int | None:
+    """The boundary of a row that has no saved place and no shape, or None.
+
+    An editor who deletes the shape leaves an empty ``geometry`` in the notes, and that stays. The
+    notes can have it in the geocode or at the top of the place. The output of a run has neither.
+    """
+    place = row.get("location")
+    geocode = place.get("geocode") if isinstance(place, dict) else None
+    result = geocode.get("result") if isinstance(geocode, dict) else None
+    if row.get("persisted_location_id") is not None or not isinstance(result, dict):
+        return None
+    if "geometry" in result or "geometry" in place:
+        return None
+    boundary_id = result.get("boundary_id")
+    return boundary_id if type(boundary_id) is int else None
+
+
+def _show_outlines_of_unsaved_rows(
+    session: Session, rows: list[dict[str, Any]], *, project_id: int
+) -> list[dict[str, Any]]:
+    """Add the outline to each row that names a stored boundary and has no saved place.
+
+    The output of a run has the link only. The rows that are given do not change, because they can
+    be a part of that output.
+    """
+    named = [_boundary_to_show(row) for row in rows]
+    outlines = visible_boundary_geometries(
+        session,
+        project_id=project_id,
+        boundary_ids=[boundary_id for boundary_id in named if boundary_id is not None],
+    )
+    return [
+        {**row, "location": _apply_persisted_geometry_to_place(row["location"], outlines[named_id])}
+        if named_id in outlines
+        else row
+        for row, named_id in zip(rows, named, strict=True)
+    ]
+
+
+def _place_payload_from_substrate(
+    location: SubstrateLocation, geometry: dict[str, Any] | None
+) -> dict[str, Any]:
     """Build a review-compatible place payload for a saved place with no model row."""
     out: dict[str, Any] = {
         "id": f"user_place:{int(location.id)}" if location.id is not None else None,
@@ -179,8 +234,8 @@ def _place_payload_from_substrate(location: SubstrateLocation) -> dict[str, Any]
     if isinstance(location.formatted_address, str) and location.formatted_address.strip():
         result["formatted_address"] = location.formatted_address.strip()
         result["processed_str"] = location.formatted_address.strip()
-    if isinstance(location.geometry_json, dict):
-        result["geometry"] = copy.deepcopy(location.geometry_json)
+    if geometry is not None:
+        result["geometry"] = copy.deepcopy(geometry)
     if result:
         out["geocode"] = {"geocode_type": location.geocode_type or "manual", "result": result}
     return out
@@ -294,6 +349,8 @@ def _attach_location_identity(
     location: SubstrateLocation,
     canons: dict[str, StylebookLocationCanonical],
     stylebook_slugs: dict[int, str],
+    saved_geom: dict[str, Any] | None,
+    canon_geoms: dict[str, dict[str, Any] | None],
 ) -> None:
     if location.id is None:
         return
@@ -306,14 +363,18 @@ def _attach_location_identity(
             sb_slug = stylebook_slugs.get(int(canon.stylebook_id))
             if sb_slug:
                 out["stylebook_slug"] = sb_slug
-            saved_geom = (
-                location.geometry_json if isinstance(location.geometry_json, dict) else None
-            )
-            canon_geom = canon.geometry_json if isinstance(canon.geometry_json, dict) else None
+            canon_geom = canon_geoms.get(str(cid))
             out["stylebook_link"] = {
                 "label": str(canon.label),
                 "has_geometry": canon_geom is not None,
-                "geometry_differs": geometry_differs_from_canonical(saved_geom, canon_geom),
+                # The same shape with another link stops being the same when the boundary is loaded
+                # again, so the editor can adopt it too. The same link is the same shape. The two
+                # outlines can still differ here, when a load came between the two reads.
+                "geometry_differs": location.boundary_id != canon.boundary_id
+                or (
+                    location.boundary_id is None
+                    and geometry_differs_from_canonical(saved_geom, canon_geom)
+                ),
                 "geometry": copy.deepcopy(canon_geom),
             }
     link_status = str(location.canonical_link_status or "")
@@ -358,7 +419,7 @@ def enrich_merged_locations_for_review(
         session, mention_ids=mention_ids
     )
     if not locations:
-        return merged_locations
+        return _show_outlines_of_unsaved_rows(session, merged_locations, project_id=project_id)
 
     canonical_ids: set[str] = set()
     for loc in locations:
@@ -366,6 +427,13 @@ def enrich_merged_locations_for_review(
         if cid and str(loc.canonical_link_status) == CANONICAL_LINK_LINKED:
             canonical_ids.add(str(cid))
     canons = _load_canonicals_by_id(session, canonical_ids)
+    # A linked place has its outline in the boundary store and not on its row.
+    saved_geoms = {
+        int(loc.id): shape
+        for loc, shape in zip(locations, place_shapes(session, locations), strict=True)
+        if loc.id is not None
+    }
+    canon_geoms = dict(zip(canons, place_shapes(session, list(canons.values())), strict=True))
     stylebook_ids = {int(c.stylebook_id) for c in canons.values()}
     stylebook_slugs = _load_stylebook_slugs_by_id(session, stylebook_ids)
     article_anchor_index, display_name_index, legacy_anchor_index = _build_location_indexes(
@@ -410,15 +478,16 @@ def enrich_merged_locations_for_review(
             location=substrate,
             canons=canons,
             stylebook_slugs=stylebook_slugs,
+            saved_geom=saved_geoms.get(int(substrate.id)),
+            canon_geoms=canon_geoms,
         )
 
         if isinstance(loc_payload, dict):
             if mention is not None:
                 loc_payload = _apply_mention_editorial_to_place(loc_payload, mention)
-            if isinstance(substrate.geometry_json, dict):
-                loc_payload = _apply_persisted_geometry_to_place(
-                    loc_payload, substrate.geometry_json
-                )
+            loc_payload = _apply_persisted_geometry_to_place(
+                loc_payload, saved_geoms.get(int(substrate.id))
+            )
             db_rows: list[SubstrateLocationMentionOccurrence] | None = None
             if mention is not None and mention.id is not None:
                 db_rows = occurrences_by_mention_id.get(int(mention.id))
@@ -437,7 +506,8 @@ def enrich_merged_locations_for_review(
         mention = mentions_by_location.get(int(substrate.id))
         if article_id is not None and mention is None:
             continue
-        loc_payload = _place_payload_from_substrate(substrate)
+        saved_geom = saved_geoms.get(int(substrate.id))
+        loc_payload = _place_payload_from_substrate(substrate, saved_geom)
         if mention is not None:
             loc_payload = _apply_mention_editorial_to_place(loc_payload, mention)
         db_rows: list[SubstrateLocationMentionOccurrence] | None = None
@@ -463,6 +533,8 @@ def enrich_merged_locations_for_review(
             location=substrate,
             canons=canons,
             stylebook_slugs=stylebook_slugs,
+            saved_geom=saved_geom,
+            canon_geoms=canon_geoms,
         )
         enriched.append(appended)
-    return enriched
+    return _show_outlines_of_unsaved_rows(session, enriched, project_id=project_id)

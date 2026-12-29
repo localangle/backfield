@@ -22,6 +22,7 @@ from backfield_entities.geo.boundary_match import (
     require_search_boundary,
 )
 from backfield_entities.geo.h3_index import EARTH_RADIUS_KM, POINT_H3_RESOLUTION
+from backfield_entities.geo.radius_match import near_place_ctes
 from backfield_entities.public.article_geo_cell_detail import (
     PublicArticleGeoMentionFilters,
     filter_allowed_article_ids,
@@ -217,15 +218,16 @@ def _aggregate_with_auto_coarsen(
     )
 
 
-def _postgres_mention_filter(
+def _postgres_filters(
     params: PublicArticleGeoCellsParams,
     bind: dict[str, object],
-) -> str:
+) -> tuple[str, str]:
+    """The filter on the places ``sl``, and the filter on the mentions ``lm``."""
     location_type_filter = ""
     if (params.location_type or "").strip():
         bind["location_type"] = params.location_type.strip()
         location_type_filter = "AND sl.location_type = :location_type "
-    return location_type_filter + postgres_natures_in_filter(
+    return location_type_filter, postgres_natures_in_filter(
         params.natures, bind, column_sql="lm.nature"
     )
 
@@ -244,7 +246,15 @@ def _postgres_candidate_rows(
         "max_lng": params.max_lng,
         "max_lat": params.max_lat,
     }
-    mention_filter = _postgres_mention_filter(params, bind)
+    location_type_filter, nature_filter = _postgres_filters(params, bind)
+    # Both filters are in the search for places. Without them, a filter that keeps a few mentions
+    # would still test each place in the box.
+    place_filter = f"sl.project_id = :project_id {location_type_filter}"
+    if nature_filter:
+        place_filter += f""" AND sl.id IN (
+            SELECT lm.location_id FROM substrate_location_mention lm
+            WHERE lm.deleted = false {nature_filter}
+        )"""
 
     stmt = text(
         """
@@ -257,25 +267,30 @@ def _postgres_candidate_rows(
                 ST_MakeEnvelope(:min_lng, :min_lat, :max_lng, :max_lat, 4326),
                 4326
             ) AS area
+        ),
+        """
+        + near_place_ctes(
+            "substrate_location",
+            "sl",
+            where=place_filter,
+            distance_sql="0",
+            units_must_fit=False,
+            where_first=bool(nature_filter),
         )
+        + """
         SELECT lm.article_id, sl.h3_cell, sl.h3_resolution
         FROM substrate_location_mention lm
         INNER JOIN substrate_article a ON a.id = lm.article_id
-        INNER JOIN substrate_location sl ON sl.id = lm.location_id
-        CROSS JOIN search_area sa
+        INNER JOIN near_place np ON np.id = lm.location_id
+        INNER JOIN substrate_location sl ON sl.id = np.id
         WHERE a.project_id = :project_id
           AND a.deleted = false
           AND lm.deleted = false
-          AND sl.geometry IS NOT NULL
           AND sl.h3_cell IS NOT NULL
           AND sl.h3_resolution IS NOT NULL
-          AND ST_DWithin(sl.geometry::geography, sa.geom, 0)
-          AND (
-                lm.extent IS DISTINCT FROM :extent_within_place
-                OR ST_CoveredBy(sl.geometry, sa.area)
-              )
+          AND (lm.extent IS DISTINCT FROM :extent_within_place OR np.is_contained)
         """
-        + mention_filter
+        + nature_filter
     )
     return _cell_rows(session.exec(stmt.bindparams(**bind)).all())
 
@@ -299,7 +314,7 @@ def _boundary_candidate_rows(
     params: PublicArticleGeoCellsParams,
 ) -> list[tuple[int, str, int]]:
     bind: dict[str, object] = {"project_id": project_id, "search_boundary_id": boundary_id}
-    mention_filter = _postgres_mention_filter(params, bind)
+    location_type_filter, nature_filter = _postgres_filters(params, bind)
     stmt = text(
         f"""
         WITH {SEARCH_BOUNDARY_CTE}
@@ -314,7 +329,8 @@ def _boundary_candidate_rows(
           AND sl.h3_cell IS NOT NULL
           AND sl.h3_resolution IS NOT NULL
           AND verdict.match_class = 'contained'
-          {mention_filter}
+          {location_type_filter}
+          {nature_filter}
         """
     )
     return _cell_rows(session.exec(stmt.bindparams(**bind)).all())

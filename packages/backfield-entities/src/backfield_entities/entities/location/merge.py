@@ -21,10 +21,14 @@ from backfield_entities.entities.linking.substrate_actions import (
     link_substrate_to_canonical_atomic,
 )
 from backfield_entities.entities.location.link_identity import location_merge_pair_blocked
-from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.entities.location.linked_locks import (
+    lock_for_merge,
+    lock_places_linked_to_canonicals,
+)
 from backfield_entities.entities.location.persist import seed_aliases_for_canonical_label
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, row_has_shape
 
 
 @dataclass(frozen=True)
@@ -88,19 +92,19 @@ def _apply_source_geography(
     target: StylebookLocationCanonical,
     overwrite_fields: bool,
 ) -> None:
-    source_geometry = dict(source.geometry_json or {})
-    # Provenance policy (as in geometry_apply): an identical shape keeps the survivor's kind, and
-    # a changed shape takes the source's kind. The kind is never derived from the shape here.
-    # The link to a stored boundary goes with the shape in the same way.
-    shape_owner = (
-        target if same_geometry_shape(source_geometry, target.geometry_json) else source
+    source_geometry = place_shape(session, source) or {}
+    # Provenance policy (as in geometry_apply): an identical shape with the same link keeps the
+    # survivor's kind, and any other takes the source's kind. The kind is never derived from the
+    # shape here. The link to a stored boundary is always the source's.
+    unchanged = target.boundary_id == source.boundary_id and same_geometry_shape(
+        source_geometry, place_shape(session, target)
     )
     assign_geojson_geometry_exact_kind(
         session,
         target,
         source_geometry,
-        kind=shape_owner.geometry_kind,
-        boundary_id=shape_owner.boundary_id,
+        kind=target.geometry_kind if unchanged else source.geometry_kind,
+        boundary_id=source.boundary_id,
     )
     for field_name in _GEOGRAPHY_FIELDS:
         source_value = getattr(source, field_name)
@@ -119,21 +123,19 @@ def _merge_geography(
     geometry_winner: GeometryWinner,
 ) -> dict[str, Any] | None:
     """Keep or replace the survivor's geography; return the source geometry left unused."""
-    if not isinstance(source.geometry_json, dict):
+    source_geometry = place_shape(session, source)
+    if source_geometry is None:
         return None
-    source_geometry = dict(source.geometry_json)
-    if target.geometry_json is None:
+    if not row_has_shape(target):
         _apply_source_geography(session, source=source, target=target, overwrite_fields=False)
         return None
     if geometry_winner == "source":
         _apply_source_geography(session, source=source, target=target, overwrite_fields=True)
         return None
-    return source_geometry if source_geometry != target.geometry_json else None
+    return source_geometry if source_geometry != place_shape(session, target) else None
 
 
-def _alias_state(
-    session: Session, *, canonical_id: str
-) -> dict[str, tuple[str, str, bool]]:
+def _alias_state(session: Session, *, canonical_id: str) -> dict[str, tuple[str, str, bool]]:
     rows = session.exec(
         select(StylebookLocationAlias).where(
             StylebookLocationAlias.location_canonical_id == canonical_id
@@ -288,15 +290,14 @@ def merge_location_canonical_into(
         raise ValueError("source canonical not in this stylebook")
     if target is None or int(target.stylebook_id) != int(stylebook_id):
         raise ValueError("target canonical not in this stylebook")
+    lock_for_merge(session, source=source, target=target)
+    # After the wait, because an editor can have renamed one of them.
     if location_merge_pair_blocked(source_label=str(source.label), target_label=str(target.label)):
         raise ValueError(
             "These records name different kinds of districts "
             f"({source.label!r} vs {target.label!r}) and cannot be merged. "
             "If they really are the same district, correct the name on one record first."
         )
-
-    # Lock order: the saved places linked to the source first, then the source row (linked_locks).
-    lock_places_linked_to_canonicals(session, [source_id])
 
     source_meta, target_meta_by_type = _preflight_meta_merge(
         session, source_id=source_id, target_id=target_id

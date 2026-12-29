@@ -257,6 +257,7 @@ def collect_run_geometry_coverage(session: Any, run_id: str) -> dict[str, int]:
     """
     from backfield_db import AgateProcessedItem, SubstrateLocation, SubstrateLocationMention
     from backfield_entities.geo.area_disposition import shapeless_by_decision
+    from backfield_entities.geo.place_shape import has_shape
     from sqlalchemy import func
     from sqlmodel import select
 
@@ -273,54 +274,30 @@ def collect_run_geometry_coverage(session: Any, run_id: str) -> dict[str, int]:
     if not article_ids:
         return {}
 
-    mentions = int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .where(
-                SubstrateLocationMention.article_id.in_(article_ids),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-            )
+    # One statement, so that all counts see the same moment. Between two statements a load of
+    # boundaries can remove an outline, and the place would count with a shape and without one.
+    counts = session.execute(
+        select(
+            func.count().label("mentions"),
+            func.count().filter(has_shape(SubstrateLocation)).label("with_geometry"),
+            func.count().filter(shapeless_by_decision()).label("by_decision"),
         )
-        or 0
-    )
-    with_geometry = int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .join(
-                SubstrateLocation,
-                SubstrateLocation.id == SubstrateLocationMention.location_id,
-            )
-            .where(
-                SubstrateLocationMention.article_id.in_(article_ids),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-                SubstrateLocation.geometry.is_not(None),
-            )
+        .select_from(SubstrateLocationMention)
+        .join(
+            SubstrateLocation,
+            SubstrateLocation.id == SubstrateLocationMention.location_id,
+            isouter=True,
         )
-        or 0
-    )
-    by_decision = int(
-        session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocationMention)
-            .join(
-                SubstrateLocation,
-                SubstrateLocation.id == SubstrateLocationMention.location_id,
-            )
-            .where(
-                SubstrateLocationMention.article_id.in_(article_ids),
-                SubstrateLocationMention.deleted == False,  # noqa: E712
-                shapeless_by_decision(),
-            )
+        .where(
+            SubstrateLocationMention.article_id.in_(article_ids),
+            SubstrateLocationMention.deleted == False,  # noqa: E712
         )
-        or 0
-    )
+    ).one()
     return {
         "articles": len(article_ids),
-        "mentions": mentions,
-        "with_geometry": with_geometry,
-        "shapeless_by_decision": by_decision,
+        "mentions": int(counts.mentions),
+        "with_geometry": int(counts.with_geometry),
+        "shapeless_by_decision": int(counts.by_decision),
     }
 
 

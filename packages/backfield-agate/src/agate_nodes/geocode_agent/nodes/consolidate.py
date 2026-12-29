@@ -799,6 +799,11 @@ async def consolidate_node(state: AgentState) -> AgentState:
         result_base["geometry_kind"] = geometry_kind
     if canonical_id is not None:
         result_base["canonical_id"] = str(canonical_id).strip()
+    if confidence.get("boundary_id") is not None:
+        # The match has the outline of a stored boundary. The entry names the boundary and leaves
+        # the outline out, as the entry of a linked area does.
+        result_base["boundary_id"] = int(confidence["boundary_id"])
+        del result_base["geometry"]
 
     location_entry = {
         "id": entry_id,

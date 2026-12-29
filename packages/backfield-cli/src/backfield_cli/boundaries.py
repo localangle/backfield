@@ -1,4 +1,4 @@
-"""Boundary store commands: load Census TIGER/Line states, counties, and places.
+"""Boundary store commands: load Census TIGER/Line layers, and remove old copies of outlines.
 
 ``backfield boundaries load-tiger`` reads the TIGER/Line zip files from a directory, loads the
 rows of one state into the boundary store, records the overlaps, and prints a review list. It
@@ -6,6 +6,17 @@ does not download the files; it prints their URLs when one is missing.
 
 All layers load in one transaction, so a failed load writes nothing. A second run of the same
 files writes nothing either. ``--dry-run`` rolls the transaction back after the review.
+
+``backfield boundaries remove-copies`` empties the shape of each place that is linked to a stored
+boundary, when that shape is a copy of the stored outline. It also corrects the map cells that are
+older than the outline, and deletes the location cache rows whose boundary is gone. It changes
+nothing without ``--apply``. Run it after the migration and before any service of the new version
+starts. Save the preview to a file first, with every service and load stopped: it is the record of
+the types and kinds that the command replaces. ``docs/operations/migrations.md`` has the full order.
+
+``backfield boundaries restore-copies`` is the way back to a version from before the copies were
+removed. It changes nothing without ``--apply``. Run it with every service stopped, before the older
+version starts.
 """
 
 from __future__ import annotations
@@ -52,6 +63,26 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
     )
     load.add_argument("--json", action="store_true", help="Print the result as JSON")
     load.set_defaults(handler=_run_load_tiger)
+
+    copies = commands.add_parser(
+        "remove-copies",
+        help="Remove the copies before the new version starts (a preview by default)",
+        description="Remove the copies before the new version starts. Stop every service and load "
+        "of boundaries. Save the preview to a file (--json > FILE), and then use --apply. The file "
+        "is the record of the types and kinds that the command replaces: an interrupted run "
+        "prints no report.",
+    )
+    copies.add_argument("--apply", action="store_true", help="Remove the copies")
+    copies.add_argument("--json", action="store_true", help="Print the result as JSON")
+    copies.set_defaults(handler=_run_remove_copies)
+
+    restore = commands.add_parser(
+        "restore-copies",
+        help="Put the copies back before an older version starts (a preview by default)",
+    )
+    restore.add_argument("--apply", action="store_true", help="Put the copies back")
+    restore.add_argument("--json", action="store_true", help="Print the result as JSON")
+    restore.set_defaults(handler=_run_restore_copies)
 
 
 def read_tiger_records(path: Path, state_fips: str) -> Iterator[tuple[dict[str, Any], dict]]:
@@ -111,6 +142,166 @@ def _run_load_tiger(args: argparse.Namespace) -> int:
     else:
         print(format_report(result))
     return 0
+
+
+def _run_remove_copies(args: argparse.Namespace) -> int:
+    result = remove_copies(apply=args.apply)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_copies_report(result))
+    return 0
+
+
+def _run_restore_copies(args: argparse.Namespace) -> int:
+    result = restore_copies(apply=args.apply)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_restore_report(result))
+    # A script must not start the older version when some places would be missing.
+    return 1 if result["applied"] and result["incomplete_ids"] else 0
+
+
+def restore_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
+    """Put the copies back for an older version, or count them. ``engine`` exists for tests."""
+    from backfield_db.session import create_direct_engine
+    from backfield_entities.geo.linked_places import restore_outline_copies
+    from sqlmodel import Session
+
+    owned_engine = engine is None
+    engine = engine or create_direct_engine()
+    try:
+        with Session(engine) as session:
+            result = restore_outline_copies(session, apply=apply)
+    finally:
+        if owned_engine:
+            engine.dispose()
+    return {
+        "applied": apply,
+        "copies": result.filled,
+        "completed": result.completed,
+        "incomplete_ids": result.incomplete,
+        "two_shapes_ids": result.two_shapes,
+        "map_cells": result.cells,
+        "types": result.types,
+        "cache_links": result.cache_links,
+    }
+
+
+def format_restore_report(result: dict[str, Any]) -> str:
+    """The way back as text for the operator."""
+    done = result["applied"]
+    lines = ["Copies of stored outlines for an older version", ""]
+    lines += [
+        f"  {table}: {count} {'written' if done else 'to write'}"
+        for table, count in result["copies"].items()
+    ]
+    lines.append(
+        f"  rows with their shape in one column: {result['completed']} "
+        f"{'completed' if done else 'to complete'}"
+    )
+    lines += [
+        f"    {table}: not changed, the shape cannot be converted. The older version can miss the "
+        f"place or show a wrong shape. Correct these rows: {', '.join(ids)}"
+        for table, ids in result["incomplete_ids"].items()
+    ]
+    lines += [
+        f"    {table}: two different shapes on the row, from before the copies were removed. The "
+        f"older version searches by one and shows the other, as it did then: {', '.join(ids)}"
+        for table, ids in result["two_shapes_ids"].items()
+    ]
+    lines += [
+        f"  map cells that do not match the shape: {result['map_cells']} "
+        f"{'corrected' if done else 'to correct'}",
+        f"  types and kinds that do not match the shape: {result['types']} "
+        f"{'corrected' if done else 'to correct'}",
+        f"  links of location cache rows: {result['cache_links']} "
+        f"{'removed' if done else 'to remove'}",
+        "",
+    ]
+    if not done:
+        lines.append("Nothing was changed. Run the command again with --apply.")
+    elif result["incomplete_ids"]:
+        lines.append(
+            "The copies are not complete. Correct the rows above and run the command again. Or "
+            "accept that the older version can miss these places or show a wrong shape, and start "
+            "it."
+        )
+    else:
+        lines.append("Start the older version now.")
+    return "\n".join(lines)
+
+
+def remove_copies(*, apply: bool, engine: Any = None) -> dict[str, Any]:
+    """Remove the copies and correct old map cells, or count them. ``engine`` exists for tests."""
+    from backfield_db.session import create_direct_engine
+    from backfield_entities.geo.linked_places import (
+        drop_cache_rows_without_boundary,
+        refresh_all_map_cells,
+        refresh_all_types,
+        remove_outline_copies,
+    )
+    from sqlmodel import Session
+
+    owned_engine = engine is None
+    engine = engine or create_direct_engine()
+    try:
+        with Session(engine) as session:
+            dropped = drop_cache_rows_without_boundary(session, apply=apply)
+            tables = remove_outline_copies(session, apply=apply)
+            map_cells = refresh_all_map_cells(session, apply=apply)
+            types = refresh_all_types(session, apply=apply)
+    finally:
+        if owned_engine:
+            engine.dispose()
+    return {
+        "applied": apply,
+        "map_cells": map_cells,
+        "types": types,
+        "cache_rows_without_boundary": dropped,
+        "tables": {
+            table: {
+                "copies": count.removed,
+                "bytes": count.bytes_removed,
+                "different_ids": count.different,
+                "replaced_types": count.replaced,
+            }
+            for table, count in tables.items()
+        },
+    }
+
+
+def format_copies_report(result: dict[str, Any]) -> str:
+    """The cleanup result as text for the operator."""
+    verb = "removed" if result["applied"] else "to remove"
+    lines = ["Copies of stored outlines on linked places", ""]
+    for table, count in result["tables"].items():
+        lines.append(f"  {table}: {count['copies']} {verb} ({count['bytes'] / 1e6:.1f} MB)")
+        if count["different_ids"]:
+            lines.append(
+                f"    not changed, the shape is not the stored outline: "
+                f"{', '.join(count['different_ids'])}"
+            )
+        if count["replaced_types"]:
+            old = (
+                f"{row_id} ({values['type'] or 'no type'}, {values['kind'] or 'no kind'})"
+                for row_id, values in count["replaced_types"].items()
+            )
+            lines.append(
+                "    their type and kind become those of the outline. The database does not "
+                f"keep the old ones: {', '.join(old)}"
+            )
+    lines.append(
+        f"  location cache rows whose boundary is gone: {result['cache_rows_without_boundary']} "
+        f"{'deleted' if result['applied'] else 'to delete'}"
+    )
+    cells = "corrected" if result["applied"] else "to correct"
+    lines.append(f"  map cells that do not match the outline: {result['map_cells']} {cells}")
+    lines.append(f"  types and kinds that do not match the outline: {result['types']} {cells}")
+    if not result["applied"]:
+        lines += ["", "Nothing was changed. Save this preview to a file, and then use --apply."]
+    return "\n".join(lines)
 
 
 def load_tiger(
@@ -212,6 +403,9 @@ def load_tiger(
                 "updated": load.updated,
                 "deleted": load.deleted,
                 "unchanged": load.unchanged,
+                "map_cells_moved": load.map_cells_moved,
+                "places_without_shape": load.places_without_shape,
+                "places_with_other_shape": load.places_with_other_shape,
                 "overlaps_recorded": load.overlaps is not None,
                 "same_source_pairs": (
                     load.overlaps.same_source.pairs_recorded if load.overlaps else None
@@ -260,6 +454,18 @@ def format_report(result: dict[str, Any]) -> str:
             f"  {kind:<7} {load['layer_key']}: {load['inserted']} inserted, {load['updated']} "
             f"updated, {load['deleted']} removed, {load['unchanged']} unchanged; {overlaps}"
         )
+        if load["map_cells_moved"]:
+            lines.append(f"    map cell stored again for {load['map_cells_moved']} linked places")
+        if load["places_without_shape"]:
+            lines.append(
+                f"    {load['places_without_shape']} linked places have no shape now, because "
+                "their boundary was removed"
+            )
+        for table, ids in load["places_with_other_shape"].items():
+            lines.append(
+                f"    {table}: {len(ids)} lost the link and kept another shape, which can be an "
+                f"older outline. Check: {', '.join(ids)}"
+            )
     review = result["review"]
     lines += ["", f"Places inside one county: {review['places_inside_one_county']}"]
     lines.append(f"Places split across counties: {len(review['places_split'])}")

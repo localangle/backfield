@@ -176,8 +176,8 @@ class SubstrateLocation(SQLModel, table=True):
         sa_column=Column(JSON, nullable=True),
     )
     geometry_kind: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    # The stored boundary this location stands for, such as a county. When it is set, a search by
-    # boundary uses the stored overlap table and not this row's geometry.
+    # The stored boundary this location stands for, such as a county. When it is set, the shape is
+    # the outline in backfield_boundary, and geometry and geometry_json here are empty.
     boundary_id: int | None = Field(
         default=None,
         foreign_key="backfield_boundary.id",
@@ -710,6 +710,13 @@ class SubstrateLocationCache(SQLModel, table=True):
         sa_column=Column(JSON, nullable=True),
     )
     geometry_kind: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    # The stored boundary whose outline is the shape of this row, as on substrate_location.
+    boundary_id: int | None = Field(
+        default=None,
+        foreign_key="backfield_boundary.id",
+        ondelete="SET NULL",
+        index=True,
+    )
     h3_cell: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     h3_resolution: int | None = Field(default=None, sa_column=Column(Integer, nullable=True))
     response_payload_json: dict | None = Field(

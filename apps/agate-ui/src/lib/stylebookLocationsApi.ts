@@ -36,6 +36,15 @@ function formatDetail(detail: unknown): string {
   return String(detail)
 }
 
+class StylebookApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 async function stylebookJsonFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await handleTenantResponse(await fetch(`${stylebookBase()}${path}`, {
     ...init,
@@ -56,7 +65,7 @@ async function stylebookJsonFetch<T>(path: string, init?: RequestInit): Promise<
     } catch {
       /* ignore */
     }
-    throw new Error(msg)
+    throw new StylebookApiError(r.status, msg)
   }
   return (await r.json()) as T
 }
@@ -191,18 +200,34 @@ export async function replaceSavedPlaceMentionOccurrences(
   )
 }
 
-export async function updateStylebookCanonicalGeometry(
+/**
+ * True when the API changed nothing, because the review is out of date: the saved place has another
+ * shape (409), or it is gone or belongs to another Stylebook place (404).
+ */
+export function isOutdatedAdoptionError(error: unknown): boolean {
+  return error instanceof StylebookApiError && [404, 409].includes(error.status)
+}
+
+/**
+ * Give the Stylebook place the geography that this story's saved place has now. The API answers
+ * 409 when that is not the shape that the review showed.
+ */
+export async function adoptSavedPlaceGeometry(
   canonicalId: string,
   stylebookSlug: string,
-  geometryJson: Record<string, unknown> | null,
+  savedPlaceId: number,
+  shownGeometry: Record<string, unknown>,
 ): Promise<void> {
   await stylebookJsonFetch<{ message: string; id: string }>(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
       canonicalId,
-    )}/geometry`,
+    )}/geometry/adopt-from-substrate`,
     {
-      method: 'PATCH',
-      body: JSON.stringify({ geometry_json: geometryJson }),
+      method: 'POST',
+      body: JSON.stringify({
+        substrate_location_id: savedPlaceId,
+        shown_geometry_json: shownGeometry,
+      }),
     },
   )
 }

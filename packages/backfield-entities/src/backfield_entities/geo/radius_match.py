@@ -1,4 +1,10 @@
-"""SQL shared by the searches by point and radius.
+"""SQL shared by the searches by point and radius, and by box.
+
+A place is near when its shape is near. A linked place has its shape in the boundary store, and
+any other place has it on its own row, so ``near_place_ctes`` searches the two tables apart. One
+search over ``COALESCE`` of the two shapes could not use a spatial index. It would also measure an
+outline again for each place that is linked to it, and the outline of a state has tens of thousands
+of points.
 
 A radius search asks what is near a point. The distance from a point to a state that contains it
 is zero, so a distance test would return every story about Maryland for a small circle anywhere
@@ -44,19 +50,83 @@ SEARCH_CIRCLE_SQL = """CASE
             END"""
 
 
-def administrative_unit_join(location_alias: str) -> str:
-    """Joins that add the unit type ``ut`` of a linked location, or NULLs when it has no link.
+def near_place_ctes(
+    table: str,
+    alias: str,
+    *,
+    where: str,
+    distance_sql: str,
+    units_must_fit: bool,
+    measure: bool = False,
+    contain: bool = True,
+    where_first: bool = False,
+) -> str:
+    """Two CTEs that find the rows of ``table`` near ``search_area``. Read ``near_place``.
 
-    ``location_alias`` is a table alias in the caller's SQL, never input from a request.
+    ``near_place`` has one row for each place within ``distance_sql`` meters of the area:
+
+    - ``id``
+    - ``by_distance``: false for a unit of government when ``units_must_fit`` is true. It then
+      matches only when it is contained.
+    - ``is_contained``: the area covers the whole shape. Always false without ``contain``, for a
+      search that does not use it.
+    - ``meters`` from the area, only with ``measure``.
+
+    The query must define ``search_area`` first, with one row: ``geom`` (geography) for the
+    distance, and ``area`` (geometry) for containment. ``where`` filters the places by columns
+    of ``alias``. No argument may hold input from a request; bind that input.
+    With ``where_first``, the places that ``where`` keeps are read before the area is compared. Use
+    it when ``where`` can keep a few places of a project, because the area can hold all of them.
+
+    The link decides which shape is read. A copy of the outline on a linked row is ignored.
     """
-    if not location_alias.isidentifier():
-        raise ValueError(f"Not a table alias: {location_alias!r}")
+
+    def columns(shape: str) -> str:
+        meters = f", ST_Distance({shape}::geography, sa.geom) AS meters" if measure else ""
+        is_contained = f"ST_CoveredBy({shape}, sa.area)" if contain else "false"
+        return f"{is_contained} AS is_contained{meters}"
+
+    by_distance = "NOT ut.is_administrative" if units_must_fit else "true"
+    # The distance to a large outline costs more than the containment test, and a unit that is not
+    # contained cannot match. The article search does not measure, and reads ``is_contained``.
+    fits = "AND (NOT ut.is_administrative OR ST_CoveredBy(bd.geometry, sa.area))"
+    only_matches = fits if units_must_fit and measure else ""
+    own_shapes = f"{table} {alias}"
+    own_filter = f"{where} AND {alias}.boundary_id IS NULL AND {alias}.geometry IS NOT NULL"
+    if where_first:
+        # ``OFFSET 0`` keeps this a query of its own. PostgreSQL expects a few places in any area,
+        # so it would otherwise start with the area.
+        own_shapes = (
+            f"(SELECT {alias}.id, {alias}.geometry FROM {own_shapes} "
+            f"WHERE {own_filter} OFFSET 0) {alias}"
+        )
+        own_filter = "true"
+    # ``IS TRUE`` keeps the list of wanted boundaries a filter, which PostgreSQL applies before the
+    # distance, because it costs less. As a join, it came after the distance to each outline in
+    # the area, also when ``where`` keeps no linked place.
     return f"""
-        LEFT JOIN backfield_boundary bd ON bd.id = {location_alias}.boundary_id
-        LEFT JOIN backfield_unit_type ut ON ut.key = bd.unit_type
+        near_boundary AS MATERIALIZED (
+            SELECT bd.id, {by_distance} AS by_distance, {columns("bd.geometry")}
+            FROM backfield_boundary bd
+            INNER JOIN backfield_unit_type ut ON ut.key = bd.unit_type
+            CROSS JOIN search_area sa
+            WHERE (bd.id IN (
+                    SELECT {alias}.boundary_id FROM {table} {alias}
+                    WHERE {where} AND {alias}.boundary_id IS NOT NULL
+                  )) IS TRUE
+              AND ST_DWithin(bd.geometry::geography, sa.geom, {distance_sql})
+              {only_matches}
+        ),
+        near_place AS MATERIALIZED (
+            SELECT {alias}.id, true AS by_distance, {columns(f"{alias}.geometry")}
+            FROM {own_shapes}
+            CROSS JOIN search_area sa
+            WHERE {own_filter}
+              AND ST_DWithin({alias}.geometry::geography, sa.geom, {distance_sql})
+            UNION ALL
+            SELECT {alias}.id, nb.by_distance, nb.is_contained{", nb.meters" if measure else ""}
+            FROM near_boundary nb
+            INNER JOIN {table} {alias} ON {alias}.boundary_id = nb.id
+            WHERE {where}
+        )
     """
-
-
-#: True when distance decides. ``IS NOT TRUE`` keeps a location with no link, whose value is
-#: NULL. ``NOT ut.is_administrative`` would drop it.
-MATCHES_BY_DISTANCE_SQL = "ut.is_administrative IS NOT TRUE"

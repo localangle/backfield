@@ -13,6 +13,8 @@ from backfield_db import StylebookLocationCanonical
 from sqlalchemy import text
 from sqlmodel import Session, select
 
+from backfield_entities.geo.place_shape import unlinked_shape
+
 PROXIMITY_RADIUS_METERS = 50.0
 PROXIMITY_DEFAULT_LIMIT = 10
 
@@ -64,6 +66,7 @@ def _postgres_nearby(
         FROM stylebook_location_canonical AS slc, probe
         WHERE slc.stylebook_id = :sid
           AND slc.status = 'active'
+          AND slc.boundary_id IS NULL
           AND slc.geometry IS NOT NULL
           AND GeometryType(slc.geometry) = 'POINT'
           AND ST_DWithin(slc.geometry::geography, probe.g, :radius)
@@ -105,7 +108,7 @@ def _python_nearby(
     for row in rows:
         if row.id is None or str(row.id) == exclude_canonical_id:
             continue
-        other = point_lon_lat(row.geometry_json)
+        other = point_lon_lat(unlinked_shape(row))
         if other is None:
             continue
         meters = haversine_meters(point, other)
@@ -152,6 +155,7 @@ def _postgres_point_pairs(
          AND ST_DWithin(a.geometry::geography, b.geometry::geography, :radius)
         WHERE a.stylebook_id = :sid
           AND a.status = 'active' AND b.status = 'active'
+          AND a.boundary_id IS NULL AND b.boundary_id IS NULL
           AND a.geometry IS NOT NULL AND b.geometry IS NOT NULL
           AND GeometryType(a.geometry) = 'POINT' AND GeometryType(b.geometry) = 'POINT'
         """
@@ -172,7 +176,7 @@ def _python_point_pairs(
     points = [
         (str(row.id), point)
         for row in rows
-        if row.id is not None and (point := point_lon_lat(row.geometry_json)) is not None
+        if row.id is not None and (point := point_lon_lat(unlinked_shape(row))) is not None
     ]
     pairs: list[tuple[str, str, float]] = []
     for index, (left_id, left) in enumerate(points):

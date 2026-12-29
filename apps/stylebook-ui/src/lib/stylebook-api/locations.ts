@@ -286,16 +286,42 @@ export async function updateCanonicalLocationGeometry(
   )
 }
 
+/**
+ * Give the Stylebook location the geography that the saved place has now. The API answers 409 when
+ * that is not the shape that the editor saw.
+ */
+export async function adoptSavedPlaceGeometry(
+  canonicalId: string,
+  stylebookSlug: string,
+  savedPlaceId: number,
+  shownGeometry: Record<string, unknown>,
+): Promise<{ message: string; id: string }> {
+  return stylebookJsonFetch<{ message: string; id: string }>(
+    `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
+      canonicalId,
+    )}/geometry/adopt-from-substrate`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        substrate_location_id: savedPlaceId,
+        shown_geometry_json: shownGeometry,
+      }),
+    },
+  )
+}
+
 export interface ApplyCanonicalGeometryResult {
   updated_ids: number[]
   skipped: Array<{ id: number; reason: string }>
   cache_rows_purged: number
 }
 
+/** The API answers 409 and changes nothing when the location no longer has the shown shape. */
 export async function applyCanonicalGeometryToSavedPlaces(
   canonicalId: string,
   stylebookSlug: string,
   savedPlaceIds: number[],
+  shownGeometry: Record<string, unknown>,
   projectFilterSlug?: string,
 ): Promise<ApplyCanonicalGeometryResult> {
   const params = new URLSearchParams()
@@ -305,7 +331,13 @@ export async function applyCanonicalGeometryToSavedPlaces(
     `/v1/stylebooks/${encodeURIComponent(stylebookSlug)}/canonical-locations/${encodeURIComponent(
       canonicalId,
     )}/geometry/apply-to-substrates${query ? `?${query}` : ""}`,
-    { method: "POST", body: JSON.stringify({ substrate_location_ids: savedPlaceIds }) },
+    {
+      method: "POST",
+      body: JSON.stringify({
+        substrate_location_ids: savedPlaceIds,
+        shown_geometry_json: shownGeometry,
+      }),
+    },
   )
 }
 

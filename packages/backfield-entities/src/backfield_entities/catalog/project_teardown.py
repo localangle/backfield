@@ -53,6 +53,8 @@ from backfield_db import (
 from sqlalchemy import delete, func, update
 from sqlmodel import Session, col, select
 
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
+
 
 class ProjectTeardownError(Exception):
     """Domain guard failure for project teardown (mapped to HTTP 400 by callers)."""
@@ -192,6 +194,7 @@ def delete_project(session: Session, project_id: int) -> None:
         raise ProjectTeardownError("cannot delete the General project")
 
     pid = int(project_id)
+    hold_boundary_shapes(session)  # before many places are locked: see geo.boundary_lock
     _clear_project_non_cascading_dependents(session, project_id=pid)
     _delete_project_execution_records(session, project_id=pid)
     _delete_project_substrate_and_stylebook_storage(session, project_id=pid)

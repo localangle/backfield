@@ -10,6 +10,7 @@ from backfield_db import (
     SubstrateLocationMention,
     SubstrateLocationMentionOccurrence,
 )
+from backfield_db.boundary_models import BackfieldBoundary
 from backfield_db.text_sanitize import strip_nul_bytes
 from backfield_entities.entities.linking.substrate_actions import (
     dispose_orphan_substrate_without_requeue,
@@ -20,7 +21,9 @@ from backfield_entities.entities.location.types import (
     PLACE_MENTION_EXTENT_WITHIN_PLACE,
     PLACE_MENTION_NATURE_VALUES,
 )
+from backfield_entities.geo.place_shape import has_shape
 from sqlalchemy import false, func
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from worker.substrate.common import _WS_RE, _utcnow
@@ -117,6 +120,30 @@ _FOCUS_NATURES = frozenset({"primary", "secondary", "subject"})
 _CONTAINER_MAX_CONTAINED_AREA_RATIO = 0.5
 
 
+def _contains_any(session: Session, *, outer_id: int, inner_ids: list[int]) -> bool:
+    """True when the outer place contains one of the inner places that is clearly smaller."""
+    outer_place, inner_place = aliased(SubstrateLocation), aliased(SubstrateLocation)
+    outer_boundary, inner_boundary = aliased(BackfieldBoundary), aliased(BackfieldBoundary)
+    # A linked place has its shape in the boundary store.
+    outer = func.coalesce(outer_boundary.geometry, outer_place.geometry)
+    inner = func.coalesce(inner_boundary.geometry, inner_place.geometry)
+    found = session.execute(
+        select(inner_place.id)
+        .select_from(outer_place)
+        .join(inner_place, col(inner_place.id).in_(inner_ids))
+        .join(outer_boundary, outer_boundary.id == outer_place.boundary_id, isouter=True)
+        .join(inner_boundary, inner_boundary.id == inner_place.boundary_id, isouter=True)
+        .where(
+            outer_place.id == outer_id,
+            func.ST_Contains(outer, inner),
+            ~func.ST_Equals(outer, inner),
+            func.ST_Area(inner) <= _CONTAINER_MAX_CONTAINED_AREA_RATIO * func.ST_Area(outer),
+        )
+        .limit(1)
+    ).first()
+    return found is not None
+
+
 def demote_container_mentions_for_article(
     session: Session,
     *,
@@ -148,7 +175,7 @@ def demote_container_mentions_for_article(
             .where(
                 col(SubstrateLocationMention.article_id) == int(article_id),
                 col(SubstrateLocationMention.deleted) == False,  # noqa: E712
-                col(SubstrateLocation.geometry).is_not(None),
+                has_shape(SubstrateLocation),
             )
         ).all()
     )
@@ -179,18 +206,7 @@ def demote_container_mentions_for_article(
         inner_ids = [lid for lid in focus_ids if lid != int(location.id)]
         if not inner_ids:
             continue
-        contains_focus = session.scalar(
-            select(func.count())
-            .select_from(SubstrateLocation)
-            .where(
-                col(SubstrateLocation.id).in_(inner_ids),
-                func.ST_Contains(location.geometry, SubstrateLocation.geometry),
-                ~func.ST_Equals(location.geometry, SubstrateLocation.geometry),
-                func.ST_Area(SubstrateLocation.geometry)
-                <= _CONTAINER_MAX_CONTAINED_AREA_RATIO * func.ST_Area(location.geometry),
-            )
-        )
-        if not contains_focus:
+        if not _contains_any(session, outer_id=int(location.id), inner_ids=inner_ids):
             continue
         mention.extent = PLACE_MENTION_EXTENT_WITHIN_PLACE
         mention.updated_at = _utcnow()

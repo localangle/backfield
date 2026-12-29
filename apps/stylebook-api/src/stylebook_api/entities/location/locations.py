@@ -24,12 +24,14 @@ from backfield_entities.entities.linking.substrate_actions import (
     unlink_substrate_from_canonical,
 )
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
 )
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_entities.ingest.semantic_indexing.reindex import (
     location_patch_affects_semantic_index,
 )
@@ -118,7 +120,14 @@ class LocationResponse(BaseModel):
     stylebook_location_canonical_id: str | None = None
 
     @classmethod
-    def from_row(cls, row: SubstrateLocation, mention_count: int = 0) -> LocationResponse:
+    def from_row(
+        cls,
+        row: SubstrateLocation,
+        mention_count: int = 0,
+        *,
+        geometry_json: dict[str, Any] | None,
+    ) -> LocationResponse:
+        """``geometry_json`` is the outline of a linked place, or the place's own shape."""
         lt = row.location_type or ""
         canon_fk = row.stylebook_location_canonical_id
         return cls(
@@ -127,7 +136,7 @@ class LocationResponse(BaseModel):
             name=str(row.name),
             location_type=str(lt),
             formatted_address=row.formatted_address,
-            geometry_json=row.geometry_json,
+            geometry_json=geometry_json,
             geometry_type=row.geometry_type,
             h3_cell=row.h3_cell,
             h3_resolution=row.h3_resolution,
@@ -293,7 +302,10 @@ def list_locations(
     rows = list(session.exec(list_stmt).all())
     ids = [int(r.id) for r in rows if r.id is not None]
     mc = _mention_counts(session, ids)
-    locs = [LocationResponse.from_row(r, mc.get(int(r.id), 0)) for r in rows]  # type: ignore[arg-type]
+    locs = [
+        LocationResponse.from_row(r, mc.get(int(r.id), 0), geometry_json=shape)  # type: ignore[arg-type]
+        for r, shape in zip(rows, place_shapes(session, rows), strict=True)
+    ]
 
     page = offset // limit + 1 if limit else 1
     return PaginatedLocationResponse(
@@ -367,7 +379,9 @@ def get_location(
     if loc is None or int(loc.project_id) != int(proj.id):
         raise HTTPException(status_code=404, detail="Location not found")
     mc = _mention_counts(session, [location_id])
-    return LocationResponse.from_row(loc, mc.get(location_id, 0))
+    return LocationResponse.from_row(
+        loc, mc.get(location_id, 0), geometry_json=place_shape(session, loc)
+    )
 
 
 class LinkCanonicalBody(BaseModel):
@@ -575,7 +589,9 @@ def create_location_from_article_evidence(
 
     mc = _mention_counts(session, [int(loc.id)])
     return CreateLocationFromArticleEvidenceResponse(
-        location=LocationResponse.from_row(loc, mc.get(int(loc.id), 0)),
+        location=LocationResponse.from_row(
+            loc, mc.get(int(loc.id), 0), geometry_json=place_shape(session, loc)
+        ),
         mention_id=int(mention.id),
         occurrence_id=int(occurrence.id),  # type: ignore[arg-type]
         anchor=anchor,
@@ -615,7 +631,9 @@ def patch_location(
         )
     session.refresh(loc)
     mc = _mention_counts(session, [location_id])
-    return LocationResponse.from_row(loc, mc.get(location_id, 0))
+    return LocationResponse.from_row(
+        loc, mc.get(location_id, 0), geometry_json=place_shape(session, loc)
+    )
 
 
 @router.patch("/locations/{location_id}/geometry", response_model=LocationResponse)
@@ -631,18 +649,16 @@ def patch_location_geometry(
     loc = session.get(SubstrateLocation, location_id)
     if loc is None or int(loc.project_id) != int(proj.id):
         raise HTTPException(status_code=404, detail="Location not found")
+    lock_shapes(session, places=[loc])
     try:
-        if same_geometry_shape(body.geometry_json, loc.geometry_json):
-            # Saving an unchanged shape keeps its kind and its link to a stored boundary.
-            assign_geojson_geometry_exact_kind(
-                session,
-                loc,
-                body.geometry_json,
-                kind=loc.geometry_kind,
-                boundary_id=loc.boundary_id,
-            )
-        else:
+        if not same_geometry_shape(body.geometry_json, place_shape(session, loc)):
             assign_geojson_geometry(session, loc, body.geometry_json)
+        elif loc.boundary_id is None:
+            # Saving an unchanged shape keeps its kind. A linked place keeps everything, also a
+            # shape of its own that nobody sees now.
+            assign_geojson_geometry_exact_kind(
+                session, loc, body.geometry_json, kind=loc.geometry_kind, boundary_id=None
+            )
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     loc.updated_at = datetime.now(UTC)
@@ -650,7 +666,9 @@ def patch_location_geometry(
     session.commit()
     session.refresh(loc)
     mc = _mention_counts(session, [location_id])
-    return LocationResponse.from_row(loc, mc.get(location_id, 0))
+    return LocationResponse.from_row(
+        loc, mc.get(location_id, 0), geometry_json=place_shape(session, loc)
+    )
 
 
 @router.delete("/locations/{location_id}")
@@ -675,6 +693,8 @@ def delete_location(
     if loc is None or int(loc.project_id) != int(proj.id):
         raise HTTPException(status_code=404, detail="Location not found")
 
+    # The delete can also change or remove the record of the place: see geo.boundary_lock.
+    hold_boundary_shapes(session)
     mention_filters: list[ColumnElement[bool]] = [
         SubstrateLocationMention.location_id == location_id,
         SubstrateLocationMention.deleted == false(),
@@ -804,6 +824,7 @@ def list_location_mentions(
     mention_ids = [int(m.id) for m, _ in pairs if m.id is not None]  # type: ignore[union-attr]
     texts = first_occurrence_mention_text_by_mention_id(session, mention_ids)
 
+    shape = place_shape(session, loc)
     mentions_out: list[LinkedMention] = []
     for mention, article in pairs:
         mid = int(mention.id)  # type: ignore[arg-type]
@@ -824,8 +845,8 @@ def list_location_mentions(
                 location_type=loc.location_type,
                 formatted_address=loc.formatted_address,
                 geometry_type=loc.geometry_type,
-                geometry_json=loc.geometry_json,
-                has_geometry=bool(loc.geometry_json),
+                geometry_json=shape,
+                has_geometry=bool(shape),
                 cache_id=None,
                 created_at=created.isoformat() if created else None,
                 link_location_cache_id=None,

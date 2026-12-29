@@ -21,6 +21,7 @@ from backfield_entities.entities.location.persist import (
 from backfield_entities.entities.location.policy import (
     location_match_shortlist,
 )
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
 from backfield_entities.ingest.semantic_indexing.cleanup import (
     delete_semantic_documents_for_location,
 )
@@ -106,6 +107,7 @@ def unlink_substrate_from_canonical(
     queue. When false, set ``unlinked`` so the row stays out of the queue (story-only remove).
     Returns True when the leftover ingest-only canonical was pruned.
     """
+    hold_boundary_shapes(session)  # before the place is locked: see geo.boundary_lock
     if location.id is None:
         raise ValueError("location must be persisted")
     if str(location.canonical_link_status) != CANONICAL_LINK_LINKED:
@@ -160,6 +162,7 @@ def dispose_orphan_substrate_without_requeue(
     provenance: str,
 ) -> None:
     """Unlink from catalog without entering the open queue, then delete the substrate row."""
+    hold_boundary_shapes(session)  # before the place is locked: see geo.boundary_lock
     if location.id is None:
         raise ValueError("location must be persisted")
 
@@ -293,6 +296,7 @@ def link_substrate_to_canonical_atomic(
 
     Returns ``False`` if already linked to ``target_canonical_id`` (idempotent no-op).
     """
+    hold_boundary_shapes(session)  # before the place is locked: see geo.boundary_lock
     if location.id is None:
         raise ValueError("location must be persisted")
     tid = str(target_canonical_id)

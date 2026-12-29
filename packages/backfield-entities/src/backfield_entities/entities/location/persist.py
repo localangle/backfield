@@ -53,8 +53,10 @@ from backfield_entities.entities.location.linked_locks import lock_places_linked
 from backfield_entities.entities.location.policy import plan_has_ambiguous_canonical_match
 from backfield_entities.entities.location.recall import location_alias_lookup_keys
 from backfield_entities.entities.location.types import is_address_like_location_type
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import assign_geojson_geometry
 from backfield_entities.geo.h3_index import apply_h3_fields
+from backfield_entities.geo.place_shape import place_shape, row_has_shape
 from backfield_entities.text.match_normalize import normalize_match_text
 
 
@@ -330,7 +332,10 @@ def materialize_new_canonical_and_link(
         source_details.get("places_bucket") or ""
     ).strip().lower() == "needs_review":
         raise ValueError("rejected or review-required geocode cannot materialize a canonical")
-    gj = location.geometry_json
+    lock_shapes(session, places=[location])
+    # A linked place gives the record its link. Any other place gives a copy of its own shape.
+    linked = location.boundary_id is not None
+    gj = None if linked else location.geometry_json
     lt = (location.location_type or "").strip().lower() or None
     fa = (location.formatted_address or "").strip() or None
     comps = place_extract_components_from_entry(location, None)
@@ -338,7 +343,7 @@ def materialize_new_canonical_and_link(
     dfields = stylebook_district_fields_from_components(comps)
     label = str(location.name)
     # From the shape, not from the saved place: its cell may be older than the current rule.
-    h3_cell, h3_resolution = apply_h3_fields(geometry_json=gj)
+    h3_cell, h3_resolution = apply_h3_fields(geometry_json=place_shape(session, location))
 
     def _build_row(slug: str) -> StylebookLocationCanonical:
         return StylebookLocationCanonical(
@@ -351,7 +356,7 @@ def materialize_new_canonical_and_link(
             status="active",
             geometry_json=dict(gj) if isinstance(gj, dict) else gj,
             geometry_type=location.geometry_type,
-            geometry=location.geometry,
+            geometry=None if linked else location.geometry,
             geometry_kind=location.geometry_kind,
             boundary_id=location.boundary_id,
             country_code=jur["country_code"],
@@ -556,7 +561,7 @@ def materialization_requires_editorial_review(
         places_bucket == "needs_review"
         or status in {"needs_review", "failed"}
         or is_address_like_location_type(location.location_type)
-        or location.geometry_json is None
+        or not row_has_shape(location)
     )
 
 

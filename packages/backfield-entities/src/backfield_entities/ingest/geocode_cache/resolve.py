@@ -18,6 +18,7 @@ from backfield_entities.canonical.retrieval import (
     load_canonical_match_features,
     retrieve_candidate_canonical_ids,
 )
+from backfield_entities.geo.place_shape import place_shape, row_has_shape, unlinked_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import (
     normalize_substrate_cache_query,
     substrate_location_cache_query_fingerprint,
@@ -66,9 +67,11 @@ def _substrate_cache_row_is_sub_municipal_for_municipality_query(
     return _text_suggests_ward_or_precinct(blob)
 
 
-def _canonical_to_stylebook_match_dict(canon: StylebookLocationCanonical) -> dict[str, Any]:
+def _canonical_to_stylebook_match_dict(
+    session: Session, canon: StylebookLocationCanonical
+) -> dict[str, Any]:
     """Match dict shape for ``stylebook_match_to_geocoding_result`` in agate_utils."""
-    gj = canon.geometry_json if isinstance(canon.geometry_json, dict) else None
+    gj = place_shape(session, canon)
     boundaries: list[dict[str, Any]] = [dict(gj)] if gj else []
     gt = canon.geometry_type or (gj.get("type") if gj else None) or "Point"
     cid = str(canon.id)
@@ -90,9 +93,11 @@ def _canonical_to_stylebook_match_dict(canon: StylebookLocationCanonical) -> dic
     }
 
 
-def _substrate_cache_row_to_cache_match_dict(row: SubstrateLocationCache) -> dict[str, Any]:
+def _substrate_cache_row_to_cache_match_dict(
+    session: Session, row: SubstrateLocationCache
+) -> dict[str, Any]:
     """Shape compatible with ``cache_match_to_geocoding_result``."""
-    gj = row.geometry_json if isinstance(row.geometry_json, dict) else None
+    gj = place_shape(session, row)
     boundaries: list[dict[str, Any]] = [dict(gj)] if gj else []
     gt = str(row.geometry_type or (gj.get("type") if gj else "Polygon"))
     rid = int(row.id)  # type: ignore[arg-type]
@@ -105,7 +110,11 @@ def _substrate_cache_row_to_cache_match_dict(row: SubstrateLocationCache) -> dic
         "bbox": None,
         "canonical_location_type": row.location_type,
         "formatted_address": row.formatted_address,
-        "confidence": {"source": "location_cache", "cache_id": rid},
+        "confidence": {
+            "source": "location_cache",
+            "cache_id": rid,
+            "boundary_id": row.boundary_id,
+        },
     }
 
 
@@ -199,7 +208,7 @@ def _canonical_winner_passes_content_sanity(
     components: dict[str, Any] | None,
     trusted_alias_match: bool = False,
 ) -> bool:
-    geometry_json = winner.geometry_json if isinstance(winner.geometry_json, dict) else None
+    geometry_json = unlinked_shape(winner)
     if canonical_location_self_consistency_blocked(
         status=winner.status,
         location_type=winner.location_type,
@@ -304,7 +313,7 @@ def resolve_geocode_cache_strict_with_outcome(
     surviving_winners = [
         winner
         for winner in winners
-        if isinstance(winner.geometry_json, dict)
+        if row_has_shape(winner)
         and _strict_type_pair_allowed(substrate_lt, winner.location_type)
         and not _canonical_is_sub_municipal_slice_for_municipality_query(winner, substrate_lt)
         and _canonical_winner_passes_content_sanity(
@@ -325,7 +334,7 @@ def resolve_geocode_cache_strict_with_outcome(
 
     if len(surviving_winners) == 1:
         return GeocodeCacheStrictOutcome(
-            _canonical_to_stylebook_match_dict(surviving_winners[0]),
+            _canonical_to_stylebook_match_dict(session, surviving_winners[0]),
             False,
             False,
         )
@@ -344,10 +353,7 @@ def resolve_geocode_cache_strict_with_outcome(
             col(SubstrateLocationCache.query_fingerprint) == fingerprint,
         )
     ).first()
-    if row is None:
-        return GeocodeCacheStrictOutcome(None, False, False)
-    gj = row.geometry_json if isinstance(row.geometry_json, dict) else None
-    if not gj:
+    if row is None or not row_has_shape(row):
         return GeocodeCacheStrictOutcome(None, False, False)
     if isinstance(components, dict) and components:
         sane = _substrate_cache_passes_component_sanity(
@@ -366,7 +372,9 @@ def resolve_geocode_cache_strict_with_outcome(
         components=components,
     ):
         return GeocodeCacheStrictOutcome(None, False, True)
-    return GeocodeCacheStrictOutcome(_substrate_cache_row_to_cache_match_dict(row), False, False)
+    return GeocodeCacheStrictOutcome(
+        _substrate_cache_row_to_cache_match_dict(session, row), False, False
+    )
 
 
 def try_resolve_geocode_cache(
@@ -419,7 +427,7 @@ def materialize_canonical_match_dict(
         return None
     if (canon.status or "").strip().lower() != "active":
         return None
-    if not isinstance(canon.geometry_json, dict):
+    if not row_has_shape(canon):
         return None
     lt = (substrate_location_type or "").strip().lower() or None
     if _canonical_is_sub_municipal_slice_for_municipality_query(canon, lt):
@@ -452,7 +460,7 @@ def materialize_canonical_match_dict(
         trusted_alias_match=trusted_alias_match,
     ):
         return None
-    return _canonical_to_stylebook_match_dict(canon)
+    return _canonical_to_stylebook_match_dict(session, canon)
 
 
 def build_geocode_cache_adjudication_candidates(
@@ -571,7 +579,4 @@ def try_resolve_substrate_location_cache_geometry(
             col(SubstrateLocationCache.query_fingerprint) == fingerprint,
         )
     ).first()
-    if row is None:
-        return None
-    gj = row.geometry_json if isinstance(row.geometry_json, dict) else None
-    return dict(gj) if gj else None
+    return place_shape(session, row) if row is not None else None

@@ -1,6 +1,7 @@
 """Label stored geometries that have no kind yet.
 
-Run it after the ``banner_003_geometry_kind`` migration:
+Run it after the ``banner_010_cache_boundary`` migration. It stops before the first write when the
+database is older:
 
     BACKFIELD_DATABASE_URL_DIRECT=... python -m backfield_entities.geo.geometry_kind_backfill
 
@@ -12,6 +13,7 @@ Rules:
   rerun must not overwrite them.
 - The shape comes from ``geometry_json`` only. ``geometry_type`` is not trusted, because
   it can be stale. A row whose JSON is missing, JSON null, or a point keeps NULL.
+- A row that is linked to a stored boundary is a ``boundary``, whatever shape the row holds.
 - A saved place or cache row takes its geocoder from its stored ``geocode_type``.
 - A stylebook canonical has no geocoder column. It copies the kind of its primary saved
   place only when both geometries have the same type and coordinates. Otherwise its kind
@@ -20,7 +22,7 @@ Rules:
   whose primary place is in the project. A stylebook scope reaches the saved places and
   cache of the stylebook's projects, and the stylebook's canonicals.
 - Each write is a guarded UPDATE. It applies only while ``geometry_kind`` is still NULL
-  and every input read for the label is unchanged: the row's geometry and geocoder, and,
+  and every input read for the label is unchanged: the row's geometry, geocoder, and link, and,
   for a canonical, its primary place's geometry, geocoder, and kind. A concurrent write
   wins, and the row is counted as ``raced``.
 
@@ -32,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,8 +46,14 @@ from backfield_db import (
     SubstrateLocationCache,
 )
 from backfield_db.session import create_direct_engine
-from backfield_entities.geo.geometry_kind import resolve_stored_kind, same_geometry_shape
-from sqlalchemy import Text, and_, cast, update
+from backfield_entities.entities.location.linked_locks import take_merge_turn
+from backfield_entities.geo.boundary_lock import hold_boundary_shapes
+from backfield_entities.geo.geometry_kind import (
+    GEOMETRY_KIND_BOUNDARY,
+    resolve_stored_kind,
+    same_geometry_shape,
+)
+from sqlalchemy import Text, and_, cast, inspect, update
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -136,9 +145,9 @@ def _saved_candidates(
     session: Session, table: Any, scope: BackfillScope, after_id: Any
 ) -> list[Any]:
     """Next batch of unlabeled saved-place or cache rows, filtered before the limit."""
-    statement = select(table.c.id, cast(table.c.geometry_json, Text), table.c.geocode_type).where(
-        table.c.geometry_kind.is_(None)
-    )
+    statement = select(
+        table.c.id, cast(table.c.geometry_json, Text), table.c.geocode_type, table.c.boundary_id
+    ).where(table.c.geometry_kind.is_(None))
     for condition in _saved_scope_filter(table, scope):
         statement = statement.where(condition)
     if after_id is not None:
@@ -158,12 +167,21 @@ def _backfill_saved_table(
     count = TableBackfillCount()
     after_id: Any = None
     while True:
+        hold_boundary_shapes(session)  # before many rows are locked: see boundary_lock
         rows = _saved_candidates(session, table, scope, after_id)
         if not rows:
             break
-        for row_id, text, geocode_type in rows:
-            kind = resolve_stored_kind(geocode_type, _parse_json(text))
-            extra = table.c.geocode_type.is_not_distinct_from(geocode_type)
+        for row_id, text, geocode_type, boundary_id in rows:
+            # The kind of a linked row is the one of its outline, whatever shape the row holds.
+            kind = (
+                resolve_stored_kind(geocode_type, _parse_json(text))
+                if boundary_id is None
+                else GEOMETRY_KIND_BOUNDARY
+            )
+            extra = and_(
+                table.c.geocode_type.is_not_distinct_from(geocode_type),
+                table.c.boundary_id.is_not_distinct_from(boundary_id),
+            )
             rowcount = _guarded_update(session, table, row_id, text, kind, extra) if kind else 0
             _record(count, kind, rowcount)
         session.commit()
@@ -175,7 +193,10 @@ def _backfill_saved_table(
 def _load_primaries(
     session: Session, primary_ids: set[int]
 ) -> dict[int, tuple[str | None, Any, str | None, str | None]]:
-    """Return primary id -> (geometry text, parsed geometry, stored kind, geocoder)."""
+    """Return primary id -> (geometry text, parsed geometry, stored kind, geocoder).
+
+    Not for a linked primary: its kind is the one of its outline, and not of the shape on its row.
+    """
     if not primary_ids:
         return {}
     table = SubstrateLocation.__table__
@@ -185,7 +206,7 @@ def _load_primaries(
             cast(table.c.geometry_json, Text),
             table.c.geometry_kind,
             table.c.geocode_type,
-        ).where(table.c.id.in_(primary_ids))
+        ).where(table.c.id.in_(primary_ids), table.c.boundary_id.is_(None))
     ).all()
     return {int(r[0]): (r[1], _parse_json(r[1]), r[2], r[3]) for r in rows}
 
@@ -270,11 +291,14 @@ def _lock_primary_then_canonical(
 ) -> bool:
     """Lock the primary, then the canonical. Return True when the primary is unchanged.
 
-    Lock order, the same as the worker link and the canonical delete:
+    Lock order, the same as the worker link and the canonical delete, after the stored outlines
+    and the turn of a merge of the canonical:
     1. The primary saved place, FOR SHARE. Its label inputs are compared with the batch read.
     2. The canonical row, FOR UPDATE. The guarded UPDATE runs after this lock.
     ``between`` runs after step 1 and before step 2. Tests use it to start a writer.
     """
+    hold_boundary_shapes(session)
+    take_merge_turn(session, [str(row_id)])
     still_current = True
     if primary_id is not None and primary is not None:
         still_current = _primary_unchanged_under_lock(session, primary_id, primary)
@@ -296,7 +320,10 @@ def _backfill_canonicals(session: Session, *, scope: BackfillScope) -> TableBack
     after_id: Any = None
     while True:
         statement = select(
-            table.c.id, cast(table.c.geometry_json, Text), table.c.primary_substrate_location_id
+            table.c.id,
+            cast(table.c.geometry_json, Text),
+            table.c.primary_substrate_location_id,
+            table.c.boundary_id,
         ).where(table.c.geometry_kind.is_(None))
         if scope.project_id is not None:
             in_project = select(SubstrateLocation.__table__.c.id).where(
@@ -311,11 +338,18 @@ def _backfill_canonicals(session: Session, *, scope: BackfillScope) -> TableBack
         if not rows:
             break
         primaries = _load_primaries(session, {int(r[2]) for r in rows if r[2] is not None})
-        for row_id, text, primary_id in rows:
+        for row_id, text, primary_id, boundary_id in rows:
             primary_key = int(primary_id) if primary_id is not None else None
             primary = primaries.get(primary_key) if primary_key is not None else None
-            kind = _kind_for_canonical(_parse_json(text), primary)
-            extra = _canonical_guard(table, primary_key, primary)
+            kind = (
+                _kind_for_canonical(_parse_json(text), primary)
+                if boundary_id is None
+                else GEOMETRY_KIND_BOUNDARY
+            )
+            extra = and_(
+                _canonical_guard(table, primary_key, primary),
+                table.c.boundary_id.is_not_distinct_from(boundary_id),
+            )
             # Lock order for each canonical: (1) its primary saved place, FOR SHARE;
             # (2) the canonical row, FOR UPDATE. The worker link and the canonical delete use
             # the same order.
@@ -336,12 +370,29 @@ def _backfill_canonicals(session: Session, *, scope: BackfillScope) -> TableBack
     return count
 
 
+class MigrationMissingError(RuntimeError):
+    """The database does not have the columns that the backfill reads."""
+
+
+def _require_boundary_links(session: Session) -> None:
+    """Each batch commits, so an error in a later table would leave a half-finished run."""
+    inspector = inspect(session.connection())
+    for model in (SubstrateLocation, StylebookLocationCanonical, SubstrateLocationCache):
+        name = model.__table__.name
+        if "boundary_id" not in {column["name"] for column in inspector.get_columns(name)}:
+            raise MigrationMissingError(
+                f"{name} has no boundary_id. Run the migrations up to banner_010_cache_boundary "
+                "first. Nothing was changed."
+            )
+
+
 def backfill_geometry_kind(
     session: Session,
     scope: BackfillScope | None = None,
 ) -> GeometryKindBackfillReport:
     """Label unlabeled geometries in the three geometry tables, optionally within a scope."""
     scope = scope or BackfillScope()
+    _require_boundary_links(session)
     report = GeometryKindBackfillReport()
     report.tables["substrate_location"] = _backfill_saved_table(
         session, SubstrateLocation, name="substrate_location", scope=scope
@@ -356,7 +407,11 @@ def backfill_geometry_kind(
 def main() -> int:
     engine = create_direct_engine()
     with Session(engine) as session:
-        report = backfill_geometry_kind(session)
+        try:
+            report = backfill_geometry_kind(session)
+        except MigrationMissingError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     for name, count in report.tables.items():
         print(
             f"{name}: labeled={count.labeled} by_kind={count.by_kind} "

@@ -36,6 +36,7 @@ from backfield_entities.canonical.plan_types import (
     CanonicalPersistDecision,
     CanonicalPersistPlan,
 )
+from backfield_entities.geo.place_shape import unlinked_shape
 from backfield_entities.ingest.geocode_cache.sanity import (
     canonical_location_self_consistency_blocked,
     named_location_identity_corroborated,
@@ -138,7 +139,7 @@ def _location_link_blocked(
         return VETO_CANONICAL_MISSING
     if (canon.status or "").strip().lower() != "active":
         return VETO_CANONICAL_INACTIVE
-    geometry_json = canon.geometry_json if isinstance(canon.geometry_json, dict) else None
+    geometry_json = unlinked_shape(canon)
     if canonical_location_self_consistency_blocked(
         status=canon.status,
         location_type=canon.location_type,
@@ -172,9 +173,7 @@ def _location_link_blocked(
         canonical_label=str(canon.label or ""),
         substrate_formatted_address=location.formatted_address,
         canonical_formatted_address=canon.formatted_address,
-        substrate_geometry_json=(
-            location.geometry_json if isinstance(location.geometry_json, dict) else None
-        ),
+        substrate_geometry_json=unlinked_shape(location),
         canonical_geometry_json=geometry_json,
     )
     sanity_components = comps

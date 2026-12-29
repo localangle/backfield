@@ -640,8 +640,8 @@ class StylebookLocationCanonical(SQLModel, table=True):
         sa_column=Column(JSONB_ON_POSTGRES, nullable=True),
     )
     geometry_kind: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    # The stored boundary this location stands for, such as a county. When it is set, a search by
-    # boundary uses the stored overlap table and not this row's geometry.
+    # The stored boundary this location stands for, such as a county. When it is set, the shape is
+    # the outline in backfield_boundary, and geometry and geometry_json here are empty.
     boundary_id: int | None = Field(
         default=None,
         foreign_key="backfield_boundary.id",

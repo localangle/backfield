@@ -32,7 +32,10 @@ from backfield_entities.cleanup.alias_ops import touch_canonical
 from backfield_entities.cleanup.before_state import RowJson, row_to_json
 from backfield_entities.cleanup.entity_models import CleanupEntityModels
 from backfield_entities.connections.lifecycle import close_open_connections_for_canonical
-from backfield_entities.entities.location.linked_locks import lock_places_linked_to_canonicals
+from backfield_entities.entities.location.linked_locks import (
+    lock_places_for_removal,
+    lock_places_linked_to_canonicals,
+)
 
 STATUS_ACTIVE = "active"
 STATUS_INACTIVE = "inactive"
@@ -164,6 +167,8 @@ def retire_canonical(
 ) -> RemovalOutcome:
     """Make a canonical inactive, release its linked records, and close its open connections."""
     canonical_id = str(canonical.id)
+    if models.substrate is SubstrateLocation:
+        lock_places_for_removal(session, canonical_id)
     outcome = RemovalOutcome(canonical_id=canonical_id, label=str(canonical.label))
     records = linked_records_for_canonical(
         session, models, organization_id=organization_id, canonical_id=canonical_id
@@ -258,8 +263,8 @@ def delete_canonical(
     canonical_id = str(canonical.id)
     locks_linked_places = models.substrate is SubstrateLocation
     if locks_linked_places:
-        # Lock order: the linked saved places first, then the canonical row (see linked_locks).
-        lock_places_linked_to_canonicals(session, [canonical_id])
+        # Before the lock on the canonical row: see linked_locks.
+        lock_places_for_removal(session, canonical_id)
     # The delete event covers the per-record evidence changes made below.
     suppress_canonical_evidence_events(
         session, entity_type=models.singular, canonical_ids=[canonical_id]

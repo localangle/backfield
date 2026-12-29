@@ -20,6 +20,123 @@ those rows stay `backfield_s3_ingestion`. The command uses `BACKFIELD_DATABASE_U
 public `external_source` filters and facets use outlet names; `backfield_s3_ingestion` is no
 longer a facet value for repaired rows.
 
+## Copies of stored outlines
+
+A place that is linked to a stored boundary reads its shape from the boundary store (see
+[boundary containment](../architecture/boundary-containment.md#the-shape-of-a-linked-place)). Rows
+from before that change still have a full copy of the outline. Revision `banner_010_cache_boundary`
+adds the link to the location cache and removes no copy. An operator command removes them:
+
+```bash
+backfield boundaries remove-copies --json > remove-copies-preview.json
+backfield boundaries remove-copies --apply
+```
+
+1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 6
+   is done.
+2. Run the migration.
+3. Run the command of the new version without `--apply`, and save its report to a file as above.
+   Read the counts, and keep the file. Do not write over it when you run a preview again.
+4. Run it with `--apply`.
+5. Start the new version of every service.
+6. Ask each editor to reload the open Backfield and Stylebook pages before they edit.
+
+A page from before the start still runs the old code, and sends the outline that it has in memory.
+
+- When an editor saves an unchanged map, nothing happens while the outline is the same. After a load
+  changed the outline, the old one goes on the row as a shape of its own and ends the link.
+- When an editor uses "Adopt", a record that had another shape gets a copy of the outline and no
+  link.
+
+Later loads then do not update the row. To correct a Stylebook record, open one of its saved
+places that is still linked, and use "Adopt for canonical". To correct a saved place, use "Apply to
+linked saved places" on a linked record, or process a story that names the place again.
+
+Stop all services first, because the old and the new version must not run together. The new APIs and
+the new worker write the link and no copy, and an older service reads only the copy. It would miss
+such a place in its searches and maps.
+
+Run the command before the new services start, because it also corrects the map cells that are older
+than the outline, and the type and the kind of a linked row that has those of another shape. A layer
+that was loaded again before this version left such cells. The new searches use the current outline
+at once, and the map would still count such a place in its old cell. A load between the migration and
+the command makes more copies differ from the outline, and the command then leaves those copies.
+
+The command is separate from the migration, because the migration has no way to know that the old
+services are gone. It covers saved places, Stylebook records, and location cache rows, commits after
+each batch, and is safe to repeat or to stop. It needs only the database and
+`BACKFIELD_DATABASE_URL_DIRECT`, and no running service.
+
+A saved place or a record changes only when its shape is exactly the stored outline. The report
+lists the ids of the rows with another shape, and they stay as they are. Such a shape is a copy from
+before a layer was loaded again, or one that a person wrote with SQL. No search or map reads it. The
+next story that links the place empties it. When a load removes the boundary, the row loses its link
+and keeps this shape, and the searches then read it. The report of the load lists these rows.
+
+A linked row has the type and the kind of the outline (`MultiPolygon`, `boundary`). When a row with
+another shape had others, the command replaces them. The file from step 3 is the only sure record of
+the old ones (`replaced_types`). The command prints the report of `--apply` at its end, so an
+interrupted run prints none, and the next run no longer finds the old values. Services and loads are
+stopped from step 1, so the file is still correct in step 4. The shape itself gives the type again later, but not the kind: a polygon then stays
+`boundary`. For a Stylebook record the kind matters, because the geocode agent does not replace the
+shape of a record that is a `boundary` or a `caller_box`. If the old kind was another one, such as
+`llm_box`, set `geometry_kind` again with SQL after the row lost its link or after `restore-copies`.
+
+A cache row gets its link from the geocoder's answer that it keeps, when that boundary still exists
+and the project can see it. Its shape goes, also when it is older than the stored outline, because
+no person edits the cache. When the boundary is gone, or the project cannot see it, and the shape is
+a MultiPolygon, the command deletes the row and reports the number. Every stored outline is a
+MultiPolygon, so the shape is most likely an outline that no layer has any more. The next lookup of
+the same text asks the geocoder again. A row with a point, a line, or a box stays, because that
+shape is from an earlier answer.
+
+The migration builds an index on `backfield_boundary` and blocks loads of boundaries while it does.
+With the 561 boundaries of one state it takes less than 0.1 seconds.
+
+PostgreSQL reuses the freed space. `VACUUM FULL` on the three tables returns it to the disk, and it
+locks each table while it runs.
+
+To run older code again, look at how far the rollout came:
+
+- **After step 2 or 3** nothing has changed but the schema, and the older code ignores the new
+  column. Start the older version.
+- **From step 4 on**, also when the command stopped halfway, put the copies back first:
+
+1. Stop every API and the worker. Leave the database running. Do not load boundaries until step 5 is
+   done.
+2. Run `backfield boundaries restore-copies` of the new version and read the counts.
+3. Run `backfield boundaries restore-copies --apply`.
+4. Downgrade the schema only if you want to. The older version works with the new schema. A
+   downgrade before step 3 loses the links of the cache rows.
+5. Start the older version of every service, and ask each editor to reload the open pages.
+
+A load during these steps can set the map cell of a changed outline on a row that the command has
+already done. The older version would then find the place by its old shape and count it in the new
+cell.
+
+The command needs only the database, and it is safe to repeat or to stop. It does these things:
+
+- It writes a copy of the outline, and the map cell of the outline, on each linked row that has no
+  shape. A row that already has a shape keeps it.
+- It completes a row that has its own shape in only one column. The other column is empty or holds a
+  copy of the outline, and gets that shape. The older version searches by `geometry` and shows
+  `geometry_json`. The command does not change a row whose shape cannot be converted. The report lists
+  it, and the command then ends with status 1. Correct these rows and run the command again, or
+  accept that the older version can miss them or show a wrong shape.
+- It keeps both shapes of a row that has two different ones, neither of them the outline. The older
+  version searches by one and shows the other, as it did before the upgrade. The report lists these
+  rows, and they do not change the status of the command.
+- It computes the map cell, the type, and the kind again for each linked row that kept another
+  shape. The older version searches by that shape, and `remove-copies` had set the cell of the
+  outline.
+- It removes the link of the cache rows, also when the schema stays. The older worker does not know
+  that link: it would store the shape of another boundary next to it. The link goes into the
+  geocoder's answer that the row keeps, and the next `remove-copies` reads it there.
+
+It does not bring back the cache rows that `remove-copies` deleted, or the shape of a place whose
+boundary a load removed. To move to the new version again, start with step 1 of the rollout. The
+migration step does nothing when the schema was not downgraded.
+
 ## Connection knowledge-graph cutover
 
 Phase A connection redesign landed as schema revisions `077_conn_kg_phase_a` and

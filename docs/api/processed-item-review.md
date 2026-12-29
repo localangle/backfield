@@ -69,9 +69,20 @@ Locations additionally support:
 - article-scoped removal;
 - explicit adoption of saved geometry by a linked canonical.
 
+A merged row that is a saved place shows the geography that the saved place has now. When the saved
+place has none, for example because its boundary was removed, the row shows none, also when the run
+had found one. A row that is not a saved place shows the geography of the run. When the run linked it
+to a stored boundary, its output has only the link, and the row shows the outline that the boundary
+has now, if the project can see it. An overlay clears that outline with `geometry: null`, at the top
+of the place or in `geocode.result`.
+
 For read-only review display, a fully linked canonical's Stylebook geometry takes precedence over
 the run's saved geography. The original run geometry remains unchanged for audit, editing, and
-explicit adoption into the Stylebook.
+explicit adoption into the Stylebook. Adoption names the saved place and sends no shape, so the
+Stylebook location gets the geography that the saved place has at that moment. The review also sends
+the shape that it had for the saved place before the editor confirmed, for a comparison only. When
+the saved place has another shape by then, Stylebook API answers 409, nothing changes, and the review
+loads the item again. The editor can then look at the place and adopt it again.
 
 Saved entity create, update, occurrence, geometry, link, and delete operations are owned by Stylebook API. Agate review keeps its overlay in step with those persisted edits.
 

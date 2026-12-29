@@ -22,16 +22,21 @@ from backfield_entities.catalog.search import catalog_label_alias_ilike_filter
 from backfield_entities.cleanup.edit_ops import UI_RENAME_ALIAS_PROVENANCE, apply_field_edits
 from backfield_entities.cleanup.entity_models import cleanup_entity_models
 from backfield_entities.entities.location.geometry_apply import (
+    NoGeographyToApplyError,
+    ShapeChangedError,
+    adopt_saved_place_geometry,
     apply_canonical_geometry_to_substrates,
     suggest_substrate_for_geometry_apply,
 )
 from backfield_entities.entities.location.persist import create_standalone_canonical
+from backfield_entities.geo.boundary_lock import lock_shapes
 from backfield_entities.geo.geometry_bind import (
     GeometryBindError,
     assign_geojson_geometry,
     assign_geojson_geometry_exact_kind,
 )
 from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_events import record_canonical_updated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -85,14 +90,16 @@ class CanonicalLocationResponse(BaseModel):
         *,
         linked_substrate_count: int,
         mention_count: int,
+        geometry_json: dict[str, Any] | None,
     ) -> CanonicalLocationResponse:
+        """``geometry_json`` is the outline of a linked record, or the record's own shape."""
         return cls(
             id=str(row.id),
             slug=str(row.slug),
             label=str(row.label),
             location_type=str(row.location_type) if row.location_type else None,
             formatted_address=row.formatted_address,
-            geometry_json=row.geometry_json,
+            geometry_json=geometry_json,
             geometry_type=row.geometry_type,
             status=str(row.status),
             linked_substrate_count=int(linked_substrate_count),
@@ -135,8 +142,26 @@ class PatchCanonicalGeometryBody(BaseModel):
     geometry_kind: Literal["caller_box"] | None = None
 
 
+class AdoptSavedPlaceGeometryBody(BaseModel):
+    substrate_location_id: int
+    shown_geometry_json: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The shape of the saved place that the editor saw. It is never stored. When the "
+            "saved place has another shape now, the answer is 409 and nothing changes."
+        ),
+    )
+
+
 class ApplyCanonicalGeometryBody(BaseModel):
     substrate_location_ids: list[int] = Field(min_length=1)
+    shown_geometry_json: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The shape of the location that the editor saw. It is never stored. When the "
+            "location has another shape now, the answer is 409 and nothing changes."
+        ),
+    )
 
 
 class ApplyCanonicalGeometrySkipped(BaseModel):
@@ -370,8 +395,9 @@ def list_canonical_locations(
             r,
             linked_substrate_count=lc.get(str(r.id), 0),
             mention_count=mc.get(str(r.id), 0),
+            geometry_json=shape,
         )
-        for r in rows
+        for r, shape in zip(rows, place_shapes(session, rows), strict=True)
     ]
     page = offset // limit + 1 if limit else 1
     return PaginatedCanonicalLocationResponse(
@@ -439,6 +465,7 @@ def get_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
     )
 
 
@@ -501,6 +528,7 @@ def create_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
     )
 
 
@@ -575,6 +603,31 @@ def patch_canonical_location(
         canon,
         linked_substrate_count=lc.get(cid, 0),
         mention_count=mc.get(cid, 0),
+        geometry_json=place_shape(session, canon),
+    )
+
+
+def _record_geometry_update(
+    session: Session, *, stylebook_id: int, auth: dict[str, Any], canon: StylebookLocationCanonical
+) -> None:
+    log_stylebook_activity_safe(
+        session,
+        stylebook_id=stylebook_id,
+        actor_type="user",
+        actor_user_id=_created_by_user_id(auth),
+        source="manual_ui",
+        event_type=EVENT_CANONICAL_UPDATED,
+        entity_type="location",
+        entity_id=str(canon.id),
+        entity_label=str(canon.label),
+        payload_json={"geometry_updated": True},
+    )
+    record_canonical_updated(
+        session,
+        stylebook_id=stylebook_id,
+        entity_type="location",
+        canonical_id=str(canon.id),
+        label=str(canon.label),
     )
 
 
@@ -596,48 +649,70 @@ def patch_canonical_location_geometry(
     canon = session.get(StylebookLocationCanonical, canonical_id)
     if canon is None or int(canon.stylebook_id) != int(sb.id):
         raise HTTPException(status_code=404, detail="Canonical location not found")
+    lock_shapes(session, records=[canon])
     try:
         # An unchanged shape keeps the kind it already has, whatever label the caller sends.
         # Dict equality ignores key order, so a reordered copy of the same shape counts as
         # unchanged. A changed shape takes the caller's label, or the shape's own kind.
         # An unchanged shape keeps its stored kind, NULL included. A derived kind would label a
         # legacy row, and only the backfill labels those.
-        unchanged = same_geometry_shape(body.geometry_json, canon.geometry_json)
-        if unchanged:
-            assign_geojson_geometry_exact_kind(
-                session,
-                canon,
-                body.geometry_json,
-                kind=canon.geometry_kind,
-                boundary_id=canon.boundary_id,
-            )
-        else:
+        # A linked record keeps everything, also a shape of its own that nobody sees now.
+        if not same_geometry_shape(body.geometry_json, place_shape(session, canon)):
             assign_geojson_geometry(
                 session, canon, body.geometry_json, geometry_kind=body.geometry_kind
+            )
+        elif canon.boundary_id is None:
+            assign_geojson_geometry_exact_kind(
+                session, canon, body.geometry_json, kind=canon.geometry_kind, boundary_id=None
             )
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     canon.updated_at = datetime.now(UTC)
-    log_stylebook_activity_safe(
-        session,
-        stylebook_id=int(sb.id),
-        actor_type="user",
-        actor_user_id=_created_by_user_id(auth),
-        source="manual_ui",
-        event_type=EVENT_CANONICAL_UPDATED,
-        entity_type="location",
-        entity_id=str(canon.id),
-        entity_label=str(canon.label),
-        payload_json={"geometry_updated": True},
-    )
-    record_canonical_updated(
-        session,
-        stylebook_id=int(sb.id),
-        entity_type="location",
-        canonical_id=str(canon.id),
-        label=str(canon.label),
-    )
+    _record_geometry_update(session, stylebook_id=int(sb.id), auth=auth, canon=canon)
     session.add(canon)
+    session.commit()
+    return {"message": "ok", "id": str(canon.id)}
+
+
+@router.post(
+    "/{stylebook_slug}/canonical-locations/{canonical_id}/geometry/adopt-from-substrate",
+    response_model=dict[str, str],
+)
+def adopt_canonical_location_geometry_from_substrate(
+    stylebook_slug: str,
+    canonical_id: str,
+    body: AdoptSavedPlaceGeometryBody,
+    session: Session = Depends(get_session),
+    auth: dict[str, Any] = Depends(get_auth),
+) -> dict[str, str]:
+    """Give the record the geography that one of its saved places has now."""
+    require_stylebook_edit_access(session, auth=auth, stylebook_slug=stylebook_slug)
+    sb = require_stylebook_by_slug_in_auth_org(session, auth=auth, stylebook_slug=stylebook_slug)
+    if sb.id is None:
+        raise HTTPException(status_code=404, detail="Stylebook not found")
+    canon = session.get(StylebookLocationCanonical, canonical_id)
+    if canon is None or int(canon.stylebook_id) != int(sb.id):
+        raise HTTPException(status_code=404, detail="Canonical location not found")
+    project_ids = optional_project_filter_to_ids(
+        session, auth=auth, project_slug=None, organization_id=int(sb.organization_id)
+    )
+    place = session.get(SubstrateLocation, body.substrate_location_id)
+    not_found = HTTPException(status_code=404, detail="Saved place not found for this location")
+    if place is None or int(place.project_id) not in project_ids:
+        raise not_found
+    try:
+        adopted = adopt_saved_place_geometry(
+            session, canon=canon, place=place, shown=body.shown_geometry_json
+        )
+    except LookupError as exc:
+        raise not_found from exc
+    except ShapeChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GeometryBindError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not adopted:
+        raise HTTPException(status_code=400, detail="This saved place has no geography")
+    _record_geometry_update(session, stylebook_id=int(sb.id), auth=auth, canon=canon)
     session.commit()
     return {"message": "ok", "id": str(canon.id)}
 
@@ -678,7 +753,10 @@ def apply_canonical_location_geometry_to_substrates(
             canon=canon,
             substrate_ids=body.substrate_location_ids,
             visible_project_ids=project_ids,
+            shown=body.shown_geometry_json,
         )
+    except (NoGeographyToApplyError, ShapeChangedError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     log_stylebook_activity_safe(
@@ -917,8 +995,9 @@ def list_canonical_location_mentions(
     mention_ids = [int(m.id) for m, _, _ in triples if m.id is not None]  # type: ignore[union-attr]
     texts = first_occurrence_mention_text_by_mention_id(session, mention_ids)
 
+    shapes = place_shapes(session, [loc for _, _, loc in triples])
     mentions_out: list[LinkedMention] = []
-    for mention, article, loc in triples:
+    for (mention, article, loc), shape in zip(triples, shapes, strict=True):
         mid = int(mention.id)  # type: ignore[arg-type]
         aid = int(article.id)  # type: ignore[arg-type]
         created = mention.created_at
@@ -938,8 +1017,8 @@ def list_canonical_location_mentions(
                 location_type=loc.location_type,
                 formatted_address=loc.formatted_address,
                 geometry_type=loc.geometry_type,
-                geometry_json=loc.geometry_json,
-                has_geometry=bool(loc.geometry_json),
+                geometry_json=shape,
+                has_geometry=bool(shape),
                 cache_id=None,
                 created_at=created.isoformat() if created else None,
                 link_location_cache_id=None,

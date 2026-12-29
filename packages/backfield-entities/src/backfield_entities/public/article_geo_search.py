@@ -35,11 +35,7 @@ from backfield_entities.geo.boundary_match import (
     boundary_match_join,
     require_search_boundary,
 )
-from backfield_entities.geo.radius_match import (
-    MATCHES_BY_DISTANCE_SQL,
-    SEARCH_CIRCLE_SQL,
-    administrative_unit_join,
-)
+from backfield_entities.geo.radius_match import SEARCH_CIRCLE_SQL, near_place_ctes
 from backfield_entities.public.article_hub import (
     PublicArticleLocationOut,
     location_mentions_out_by_ids,
@@ -348,8 +344,6 @@ def _postgres_matching_pairs(
         )
         """
         )
-        unit_join = administrative_unit_join("sl")
-        by_distance_sql = MATCHES_BY_DISTANCE_SQL
     else:
         assert params.min_lng is not None
         assert params.min_lat is not None
@@ -364,8 +358,6 @@ def _postgres_matching_pairs(
             }
         )
         distance_sql = "0"
-        unit_join = ""
-        by_distance_sql = "true"
         # The containment test below compares GEOMETRIES here, not geographies, and
         # that is deliberate. Cast to geography and the envelope's top and
         # bottom edges become great circles, which bow poleward of the
@@ -393,40 +385,29 @@ def _postgres_matching_pairs(
         )
         """
 
-    # Each location is tested once, and then joined to its mentions. The outline of a state has
-    # tens of thousands of points and thousands of mentions, so a test for each mention is slow.
+    # Each place is tested once, and then joined to its mentions. The outline of a state has tens
+    # of thousands of points and thousands of mentions, so a test for each mention is slow.
     stmt = text(
         area_cte
-        + """
-        , near_location AS MATERIALIZED (
-            SELECT sl.id, """
-        + by_distance_sql
-        + """ AS by_distance, """
-        + """ ST_CoveredBy(sl.geometry, sa.area) AS is_contained
-            FROM substrate_location sl
-            """
-        + unit_join
-        + """
-            CROSS JOIN search_area sa
-            WHERE sl.project_id = :project_id
-              AND sl.geometry IS NOT NULL
-              AND ST_DWithin(sl.geometry::geography, sa.geom, """
-        + distance_sql
-        + """)
-              """
-        + location_type_filter
-        + """
+        + ","
+        + near_place_ctes(
+            "substrate_location",
+            "sl",
+            where=f"sl.project_id = :project_id {location_type_filter}",
+            distance_sql=distance_sql,
+            units_must_fit=params.mode is PublicArticleGeoSearchMode.point,
         )
+        + """
         SELECT lm.id AS mention_id, lm.article_id
         FROM substrate_location_mention lm
         INNER JOIN substrate_article a ON a.id = lm.article_id
-        INNER JOIN near_location nl ON nl.id = lm.location_id
+        INNER JOIN near_place np ON np.id = lm.location_id
         WHERE a.project_id = :project_id
           AND a.deleted = false
           AND lm.deleted = false
           AND (
-                nl.is_contained
-                OR (nl.by_distance AND lm.extent IS DISTINCT FROM :extent_within_place)
+                np.is_contained
+                OR (np.by_distance AND lm.extent IS DISTINCT FROM :extent_within_place)
               )
         """
         + nature_filter
