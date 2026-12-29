@@ -23,14 +23,10 @@ from backfield_entities.entities.linking.substrate_actions import (
     requeue_substrate_after_story_remove,
     unlink_substrate_from_canonical,
 )
+from backfield_entities.entities.location.geometry_apply import save_edited_place_geometry
 from backfield_entities.entities.location.types import PLACE_EXTRACT_LOCATION_TYPES
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
-from backfield_entities.geo.geometry_bind import (
-    GeometryBindError,
-    assign_geojson_geometry,
-    assign_geojson_geometry_exact_kind,
-)
-from backfield_entities.geo.geometry_kind import same_geometry_shape
+from backfield_entities.geo.geometry_bind import GeometryBindError
 from backfield_entities.geo.place_shape import place_shape, place_shapes
 from backfield_entities.ingest.semantic_indexing.reindex import (
     location_patch_affects_semantic_index,
@@ -204,7 +200,10 @@ def _enqueue_location_reindex_for_articles(
 
 
 class PatchGeometryBody(BaseModel):
-    """Set GeoJSON geometry, or null to clear the saved place pin/footprint."""
+    """Set GeoJSON geometry, or null to clear the saved place pin/footprint.
+
+    Later stories keep a new shape. After a clear, the next story brings the geocoder's shape.
+    """
 
     geometry_json: dict[str, Any] | None  # required field; use explicit JSON null to clear
 
@@ -651,14 +650,7 @@ def patch_location_geometry(
         raise HTTPException(status_code=404, detail="Location not found")
     lock_shapes(session, places=[loc])
     try:
-        if not same_geometry_shape(body.geometry_json, place_shape(session, loc)):
-            assign_geojson_geometry(session, loc, body.geometry_json)
-        elif loc.boundary_id is None:
-            # Saving an unchanged shape keeps its kind. A linked place keeps everything, also a
-            # shape of its own that nobody sees now.
-            assign_geojson_geometry_exact_kind(
-                session, loc, body.geometry_json, kind=loc.geometry_kind, boundary_id=None
-            )
+        save_edited_place_geometry(session, loc, body.geometry_json)
     except GeometryBindError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     loc.updated_at = datetime.now(UTC)

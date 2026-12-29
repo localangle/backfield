@@ -812,10 +812,15 @@ def _apply_substrate_location_merge(
     boundary store.
     """
     now = _utcnow()
-    if location_type_str == "street_road" and substrate_has_editorial_geometry_override(loc):
-        # A street that was saved with no shape has the same identity as one in review. So an
-        # outage can find a row that an editor gave a shape, and must not clear it.
+    keep_editorial_geometry = substrate_has_editorial_geometry_override(loc)
+    if keep_editorial_geometry:
+        # A place that the geocoder could not find has the same identity each time. An editor then
+        # gives it a shape, and the next story brings the same rejection. The rejection says
+        # nothing about the shape of the editor, so it must not clear it.
         clear_geocode_identity = False
+    else:
+        # A mark with no shape protects nothing, and it must not protect the shape of this entry.
+        clear_geometry_editorial_override(loc)
     loc.name = display_name
     loc.normalized_name = normalized
     loc.location_type = location_type_str or loc.location_type
@@ -824,9 +829,6 @@ def _apply_substrate_location_merge(
     loc.source_kind = "agate_geocode"
     prev_details = loc.source_details_json if isinstance(loc.source_details_json, dict) else {}
     loc.source_details_json = {**prev_details, **details}
-    keep_editorial_geometry = (
-        not clear_geocode_identity and substrate_has_editorial_geometry_override(loc)
-    )
     if clear_geocode_identity:
         loc.external_source = None
         loc.external_id = None
@@ -840,7 +842,6 @@ def _apply_substrate_location_merge(
         loc.geometry_json = None
         loc.h3_cell = None
         loc.h3_resolution = None
-        clear_geometry_editorial_override(loc)
     else:
         loc.external_source = external_source or loc.external_source
         loc.external_id = external_id or loc.external_id

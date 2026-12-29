@@ -211,8 +211,26 @@ reflected in API query parameters and UI filters:
 Location catalog geography can be copied onto selected linked saved places from Stylebook.
 That override stays on the saved-place row (including PostGIS and H3) so article geo-search
 follows the catalog shape. The next ingest of the same geocode finds the existing row by
-identity fingerprint and keeps the editorial geometry unless an authoritative geocode
-rejection clears it.
+identity fingerprint and keeps the editorial geometry.
+
+A shape that an editor draws on a saved place (`PATCH /v1/locations/{id}/geometry`) is protected in
+the same way. The mark is `geometry_editorial_override` in `source_details_json`:
+
+- **The editor saves a new shape.** The place gets the mark. A save of the shape that the place has
+  already does not set it.
+- **The geocoder rejects the place, or finds no shape.** The place keeps the shape and the mark. The
+  status can still change to `needs_review`.
+- **The editor clears the shape.** The mark goes away, so the next story that names the place brings
+  the geocoder's shape. This is also how an editor gives a place back to the geocoder.
+- **A boundary load removes the outline of a linked place.** The mark goes away with the shape.
+
+The mark protects a saved place that a story finds again. When a story runs again and it is the only
+one with the place, its `replace` policy, or a new result without the place, can delete the saved
+place and its shape.
+
+Shapes that were drawn on a saved place before drawn shapes got the mark do not have it, and no
+column records who wrote a shape. A later story can still replace them. To protect one, change its
+shape and save it.
 
 A place that is linked to a stored boundary has a `boundary_id` and no shape on its row. Read the
 shape of a place with `backfield_entities.geo.place_shape`, never from `geometry` or `geometry_json`

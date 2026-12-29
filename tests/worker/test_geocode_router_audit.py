@@ -106,7 +106,7 @@ def test_merge_keeps_editorially_overridden_geometry() -> None:
     assert details.get("run_id") == "run-2"
 
 
-def test_merge_clears_editorial_override_on_authoritative_rejection() -> None:
+def test_merge_keeps_an_editors_shape_on_authoritative_rejection() -> None:
     from backfield_db import SubstrateLocation
 
     loc = SubstrateLocation(
@@ -119,8 +119,7 @@ def test_merge_clears_editorial_override_on_authoritative_rejection() -> None:
         source_details_json={GEOMETRY_EDITORIAL_OVERRIDE_KEY: True},
     )
     _apply_substrate_location_merge(loc, **_merge_kwargs(), clear_geocode_identity=True)
-    assert loc.geometry_json is None
-    assert loc.geometry is None
+    assert loc.geometry_json == {"type": "Point", "coordinates": [-87.6, 41.8]}
     details = loc.source_details_json if isinstance(loc.source_details_json, dict) else {}
-    assert GEOMETRY_EDITORIAL_OVERRIDE_KEY not in details
+    assert details.get(GEOMETRY_EDITORIAL_OVERRIDE_KEY) is True
 

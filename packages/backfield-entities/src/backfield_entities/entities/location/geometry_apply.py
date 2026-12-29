@@ -23,10 +23,13 @@ from backfield_entities.entities.location.linked_locks import (
 )
 from backfield_entities.entities.location.types import is_address_like_location_type
 from backfield_entities.geo.boundary_lock import hold_boundary_shapes, lock_shapes
-from backfield_entities.geo.geometry_bind import assign_geojson_geometry_exact_kind
+from backfield_entities.geo.geometry_bind import (
+    assign_geojson_geometry,
+    assign_geojson_geometry_exact_kind,
+)
 from backfield_entities.geo.geometry_kind import same_geometry_shape
 from backfield_entities.geo.h3_index import apply_h3_fields
-from backfield_entities.geo.place_shape import place_shape, place_shapes
+from backfield_entities.geo.place_shape import place_shape, place_shapes, row_has_shape
 from backfield_entities.ingest.geocode_cache.fingerprint import normalize_substrate_cache_query
 
 GEOMETRY_EDITORIAL_OVERRIDE_KEY = "geometry_editorial_override"
@@ -61,9 +64,13 @@ def suggest_substrate_for_geometry_apply(
 
 
 def substrate_has_editorial_geometry_override(location: SubstrateLocation) -> bool:
-    """True when an editor applied catalog geography onto this saved place."""
+    """True when an editor chose the shape of this saved place, so that no story may replace it.
+
+    The editor drew it on the place, or applied the geography of the Stylebook record. A mark with
+    no shape protects nothing: older versions left one when an editor cleared an applied shape.
+    """
     details = location.source_details_json if isinstance(location.source_details_json, dict) else {}
-    return details.get(GEOMETRY_EDITORIAL_OVERRIDE_KEY) is True
+    return details.get(GEOMETRY_EDITORIAL_OVERRIDE_KEY) is True and row_has_shape(location)
 
 
 def mark_geometry_editorial_override(location: SubstrateLocation) -> None:
@@ -94,6 +101,31 @@ def clear_geometry_editorial_override(location: SubstrateLocation) -> None:
     updated = dict(details)
     updated.pop(GEOMETRY_EDITORIAL_OVERRIDE_KEY, None)
     location.source_details_json = updated or None
+
+
+def save_edited_place_geometry(
+    session: Session, place: SubstrateLocation, geometry_json: dict[str, Any] | None
+) -> None:
+    """Save the shape that an editor sent for a saved place. Call ``lock_shapes`` first.
+
+    - A new shape is protected: a later story that names the place does not replace it.
+    - None clears the shape and ends the protection. So this is also how an editor gives the
+      place back to the geocoder: the next story that names it brings the geocoder's shape.
+    - The shape that the place has already changes nothing, and neither sets nor ends the
+      protection. A form can send the shape back when the editor changed only the name.
+    """
+    if not same_geometry_shape(geometry_json, place_shape(session, place)):
+        assign_geojson_geometry(session, place, geometry_json)
+        if geometry_json is None:
+            clear_geometry_editorial_override(place)
+        else:
+            mark_geometry_editorial_override(place)
+    elif place.boundary_id is None:
+        # Saving an unchanged shape keeps its kind. A linked place keeps everything, also a
+        # shape of its own that nobody sees now.
+        assign_geojson_geometry_exact_kind(
+            session, place, geometry_json, kind=place.geometry_kind, boundary_id=None
+        )
 
 
 def apply_canonical_geometry_to_substrates(
